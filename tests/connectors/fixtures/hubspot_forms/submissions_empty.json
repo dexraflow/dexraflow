@@ -1,0 +1,21 @@
+{
+  "description": "The form has no submissions.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/form-integrations/v1/submissions/forms/form-1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z"
+  }
+}

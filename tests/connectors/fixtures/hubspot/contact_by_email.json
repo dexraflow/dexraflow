@@ -1,0 +1,44 @@
+{
+  "description": "Find one contact by email.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search",
+        "json_contains": {
+          "filterGroups": [
+            {
+              "filters": [
+                {
+                  "propertyName": "email",
+                  "operator": "EQ"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "201",
+              "properties": {
+                "email": "ada.example@example.com",
+                "firstname": "",
+                "lastname": "",
+                "createdate": "2026-11-24T10:00:01.000Z",
+                "hubspot_owner_id": "101"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "email": "Ada.Example@example.com",
+    "id": "201"
+  }
+}

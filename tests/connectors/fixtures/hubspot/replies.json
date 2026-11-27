@@ -1,0 +1,70 @@
+{
+  "description": "One logged call after the request; no emails or meetings.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v4/objects/contacts/201/associations/emails"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v4/objects/contacts/201/associations/calls"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "toObjectId": 9001
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/calls/batch/read"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "9001",
+              "properties": {
+                "hs_timestamp": "2026-11-24T10:20:00.000Z"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v4/objects/contacts/201/associations/meetings"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "contact_id": "201",
+    "after": "2026-11-24T10:00:00Z",
+    "at": "2026-11-24T10:20:00+00:00",
+    "kind": "call"
+  }
+}

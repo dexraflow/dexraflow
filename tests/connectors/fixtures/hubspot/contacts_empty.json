@@ -1,0 +1,21 @@
+{
+  "description": "No contacts in the window.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z"
+  }
+}

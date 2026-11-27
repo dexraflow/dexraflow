@@ -1,0 +1,21 @@
+{
+  "description": "A plain text message is accepted.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/services/",
+        "json_contains": {
+          "text": "Owner assigned. A lead had no owner after 30 minutes."
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": null
+      }
+    }
+  ],
+  "expect": {
+    "text": "Owner assigned. A lead had no owner after 30 minutes."
+  }
+}

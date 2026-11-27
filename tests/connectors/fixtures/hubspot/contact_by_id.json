@@ -1,0 +1,28 @@
+{
+  "description": "Read one contact by id.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v3/objects/contacts/201"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "201",
+          "properties": {
+            "email": "ada.example@example.com",
+            "firstname": "",
+            "lastname": "",
+            "createdate": "2026-11-24T10:00:01.000Z",
+            "hubspot_owner_id": "101"
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "id": "201",
+    "email": "ada.example@example.com"
+  }
+}

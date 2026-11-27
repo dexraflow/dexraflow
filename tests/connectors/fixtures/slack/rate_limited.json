@@ -1,0 +1,19 @@
+{
+  "description": "Slack answers 429. An incoming webhook message is not retried.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/services/"
+      },
+      "response": {
+        "status": 429,
+        "json": null
+      }
+    }
+  ],
+  "expect": {
+    "text": "Owner assigned. A lead had no owner after 30 minutes.",
+    "returns": false
+  }
+}

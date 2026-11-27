@@ -1,0 +1,43 @@
+{
+  "description": "One submission has no email.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/form-integrations/v1/submissions/forms/form-1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "submittedAt": 1795521600000,
+              "values": [
+                {
+                  "name": "company",
+                  "value": "Example Co"
+                }
+              ]
+            },
+            {
+              "submittedAt": 1795518000000,
+              "values": [
+                {
+                  "name": "email",
+                  "value": "blake.sample@example.com"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "blake.sample@example.com"
+    ]
+  }
+}

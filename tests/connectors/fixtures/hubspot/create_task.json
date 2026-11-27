@@ -1,0 +1,51 @@
+{
+  "description": "Create a task for an owner, linked to a contact.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/account-info/v3/details"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "portalId": 424242
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/tasks",
+        "json_contains": {
+          "properties": {
+            "hs_task_subject": "Reply to this demo request",
+            "hubspot_owner_id": "101"
+          },
+          "associations": [
+            {
+              "to": {
+                "id": "201"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "900"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "call": {
+      "contact_id": "201",
+      "owner_id": "101",
+      "subject": "Reply to this demo request",
+      "body": "No logged reply after 60 minutes."
+    },
+    "id": "900"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "description": "A structured message is sent as one attachment.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/services/",
+        "json_contains": {
+          "attachments": [
+            {
+              "fallback": "Owner assigned. A lead had no owner after 30 minutes."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": null
+      }
+    }
+  ],
+  "expect": {
+    "text": "Owner assigned. A lead had no owner after 30 minutes."
+  }
+}

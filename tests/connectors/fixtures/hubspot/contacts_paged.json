@@ -1,0 +1,79 @@
+{
+  "description": "Two pages of contacts from the search API.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "201",
+              "properties": {
+                "email": "Ada.Example@example.com",
+                "firstname": "",
+                "lastname": "",
+                "createdate": "2026-11-24T10:00:01.000Z",
+                "hubspot_owner_id": "101"
+              }
+            },
+            {
+              "id": "202",
+              "properties": {
+                "email": "blake.sample@example.com",
+                "firstname": "",
+                "lastname": "",
+                "createdate": "2026-11-24T11:30:00.000Z",
+                "hubspot_owner_id": ""
+              }
+            }
+          ],
+          "paging": {
+            "next": {
+              "after": "2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search",
+        "json_contains": {
+          "after": "2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "203",
+              "properties": {
+                "email": "casey.placeholder@example.com",
+                "firstname": "",
+                "lastname": "",
+                "createdate": "2026-11-24T15:45:10.000Z",
+                "hubspot_owner_id": "102"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "ada.example@example.com",
+      "blake.sample@example.com",
+      "casey.placeholder@example.com"
+    ],
+    "first_created_at": "2026-11-24T10:00:01+00:00"
+  }
+}

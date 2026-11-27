@@ -1,0 +1,18 @@
+{
+  "description": "No contact has that email.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": []
+        }
+      }
+    }
+  ],
+  "expect": {}
+}

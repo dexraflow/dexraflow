@@ -1,0 +1,40 @@
+{
+  "description": "Assign a contact to an owner.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/account-info/v3/details"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "portalId": 424242
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PATCH",
+        "url": "/crm/v3/objects/contacts/201",
+        "json_contains": {
+          "properties": {
+            "hubspot_owner_id": "101"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": "201"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "call": {
+      "contact_id": "201",
+      "owner_id": "101"
+    }
+  }
+}

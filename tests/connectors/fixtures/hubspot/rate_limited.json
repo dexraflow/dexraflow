@@ -1,0 +1,48 @@
+{
+  "description": "HTTP 429 first, then the answer.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v3/owners"
+      },
+      "response": {
+        "status": 429,
+        "json": {
+          "status": "error",
+          "message": "You have reached your secondly limit.",
+          "errorType": "RATE_LIMIT"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/crm/v3/owners"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": 101,
+              "firstName": "Riley",
+              "lastName": "Example"
+            },
+            {
+              "id": 102,
+              "firstName": "Sam",
+              "lastName": "Sample"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "owners": {
+      "101": "Riley Example",
+      "102": "Sam Sample"
+    }
+  }
+}

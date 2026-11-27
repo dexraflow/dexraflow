@@ -1,0 +1,86 @@
+{
+  "description": "Two pages, newest first; one row is after the window and one is before it.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/form-integrations/v1/submissions/forms/form-1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "submittedAt": 1795593600000,
+              "values": [
+                {
+                  "name": "email",
+                  "value": "too.late@example.com"
+                }
+              ]
+            },
+            {
+              "submittedAt": 1795545000000,
+              "values": [
+                {
+                  "name": "email",
+                  "value": "Casey.Placeholder@example.com"
+                },
+                {
+                  "name": "company",
+                  "value": "Example Co"
+                }
+              ]
+            }
+          ],
+          "paging": {
+            "next": {
+              "after": "p2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/form-integrations/v1/submissions/forms/form-1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "submittedAt": 1795511700000,
+              "values": [
+                {
+                  "name": "email",
+                  "value": "ada.example@example.com"
+                }
+              ]
+            },
+            {
+              "submittedAt": 1795471200000,
+              "values": [
+                {
+                  "name": "email",
+                  "value": "too.early@example.com"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "casey.placeholder@example.com",
+      "ada.example@example.com"
+    ],
+    "check_email": "ada.example@example.com",
+    "check_submitted_at": "2026-11-24T09:15:00+00:00"
+  }
+}

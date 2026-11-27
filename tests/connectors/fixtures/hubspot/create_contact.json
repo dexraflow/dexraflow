@@ -1,0 +1,51 @@
+{
+  "description": "Create a contact.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/account-info/v3/details"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "portalId": 424242
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts",
+        "json_contains": {
+          "properties": {
+            "email": "alex.example@example.com"
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "401",
+          "properties": {
+            "email": "alex.example@example.com",
+            "firstname": "",
+            "lastname": "",
+            "createdate": "2026-11-24T12:00:00.000Z",
+            "hubspot_owner_id": ""
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "call": {
+      "properties": {
+        "email": "alex.example@example.com",
+        "firstname": "Alex",
+        "lastname": "Example"
+      }
+    },
+    "id": "401"
+  }
+}

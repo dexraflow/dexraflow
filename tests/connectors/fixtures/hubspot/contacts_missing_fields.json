@@ -1,0 +1,49 @@
+{
+  "description": "Contacts with no email and no owner.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/crm/v3/objects/contacts/search"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "results": [
+            {
+              "id": "301",
+              "properties": {
+                "createdate": "2026-11-24T09:00:00.000Z",
+                "email": null
+              }
+            },
+            {
+              "id": "302",
+              "properties": {
+                "email": "Blake.Sample@Example.com",
+                "createdate": "2026-11-24T09:05:00.000Z",
+                "hubspot_owner_id": ""
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "contacts": [
+      {
+        "id": "301",
+        "email": "",
+        "owner_id": null
+      },
+      {
+        "id": "302",
+        "email": "blake.sample@example.com",
+        "owner_id": null
+      }
+    ]
+  }
+}

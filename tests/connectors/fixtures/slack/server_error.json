@@ -1,0 +1,19 @@
+{
+  "description": "Slack is down.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "/services/"
+      },
+      "response": {
+        "status": 500,
+        "json": null
+      }
+    }
+  ],
+  "expect": {
+    "text": "Owner assigned. A lead had no owner after 30 minutes.",
+    "returns": false
+  }
+}

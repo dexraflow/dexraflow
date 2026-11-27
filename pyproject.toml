@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dexraflow"
+version = "0.1.0"
+description = "Catch and fix the demo requests nobody answered, then improve your lead setup by asking in plain words."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Dexraflow" }]
+keywords = ["hubspot", "revops", "speed-to-lead", "lead-routing", "slack", "crm"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+dependencies = [
+  "requests>=2.31",
+  "PyYAML>=6.0",
+  "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+ai = ["anthropic>=1.0"]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://www.dexraflow.com"
+Repository = "https://github.com/dexraflow/dexraflow"
+
+[project.scripts]
+dexraflow = "dexraflow.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dexraflow*"]
+
+[tool.setuptools.package-data]
+dexraflow = ["default_rules.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

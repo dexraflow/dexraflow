@@ -1,0 +1,27 @@
+# secrets and local state: never commit these
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.history.jsonl
+rules.yaml.tmp
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+
+# demo recordings
+*.cast
+demo.gif

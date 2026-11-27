@@ -1,0 +1,34 @@
+# Dexraflow rules. No secrets here; tokens and keys live in .env.
+#
+# Every action below starts "off": `dexraflow run` only reports what it would do.
+# Turn a rule on by setting it to "suggest" (tell people and wait for approval)
+# or "auto" (do it, log it, tell people). `dexraflow suggest` and `dexraflow ask`
+# can make these changes for you and undo them.
+
+timezone: UTC                     # used for weekends and business hours
+lookback_days: 7                  # how far back a run follows demo requests
+
+# When is a demo request stuck? Minutes since the form fill.
+form_to_contact_minutes: 15       # a form fill with no contact in the CRM
+grace_minutes_no_owner: 30        # a contact with no owner
+reply_window_minutes: 60          # no logged reply: remind the owner
+escalate_after_minutes: 120       # still no logged reply: tell the manager
+
+# Who gets leads. Owner ids come from your CRM.
+rotation_owner_ids: []            # reps who take new leads in turn
+fallback_owner_id: null           # used when the rotation is empty
+weekend_owner_id: null            # optional: leads that arrive on Saturday or Sunday
+after_hours_owner_id: null        # optional: leads that arrive outside business hours
+business_hours_start: 9
+business_hours_end: 18
+manager_slack_mention: ""         # for escalations, e.g. "<@U0123ABCD>"
+
+# Where demo requests come from.
+sources: [hubspot_forms, webhook]
+hubspot_form_ids: []              # the HubSpot forms that are demo requests
+
+actions:
+  create_contact: "off"           # a form fill never reached the CRM: create the contact
+  assign_owner: "off"             # no owner: assign the next rep in the rotation
+  remind_owner: "off"             # no logged reply: remind the owner and create a task
+  escalate: "off"                 # still no logged reply: tell the manager and reassign

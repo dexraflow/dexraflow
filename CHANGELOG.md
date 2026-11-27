@@ -6,6 +6,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A connector kit. Three documented interfaces (CRM connector, lead source, notifier), a
+  reusable contract test suite for each that runs on a fake HTTP layer, and the commands
+  `dexraflow connector new`, `check` and `list`. See CONNECTORS.md.
+- Connectors declare their capabilities and a status (official, community, experimental).
+  The engine skips a check the CRM connector cannot support and says which one and why.
+- AGENTS.md, CLAUDE.md and `prompts/add-connector.md` for building a connector with a
+  coding agent.
+- `generic_webhook`, an experimental lead source that reads submissions from any JSON
+  endpoint. Built with the kit as its first use.
+- `DEXRAFLOW_NOTIFIER` selects a notifier by name. Without it nothing changes: Slack when
+  `SLACK_WEBHOOK_URL` is set, the terminal otherwise.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

@@ -9,21 +9,29 @@ What is planned, roughly in order. Nothing here is a promise or a date.
 | Inbound webhook for any form tool | Done |
 | Suggest: rule changes from your history, no AI | Done |
 | Ask: change rules in plain words | Done |
+| Connector kit: contracts, contract tests, scaffold and check commands | Done |
 | **Salesforce connector** | **In progress** |
 | Say why a lead went missing (which sync or workflow failed) | Planned |
 | Postgres storage | Planned |
 | Routing by a CRM property (segments such as company size) | Planned |
 | More notifiers (Microsoft Teams, email) | Planned |
 
+## Connectors for other tools
+
+You do not have to wait for us. The connector kit lets you, or your coding agent, build a
+connector for your own tool and check it against the same contract tests HubSpot and Slack
+pass. See [CONNECTORS.md](CONNECTORS.md). Connectors that have not been confirmed on a real
+account are marked experimental.
+
 ## Good first issues
 
 Each of these is small, self-contained, and has a clear place in the code. Open an issue
 to say you are taking one, so two people do not do the same work.
 
-1. **A Microsoft Teams notifier.** One new file in `dexraflow/notify/` with a `Notifier`
-   subclass that posts to a Teams incoming webhook. Follow `slack.py`.
-2. **A Typeform lead source.** One new file in `dexraflow/sources/` that reads responses
-   from the Typeform API and returns submissions. Follow `hubspot_forms.py`.
+1. **A Microsoft Teams notifier.** Start with `dexraflow connector new teams --type notifier`
+   and follow [CONNECTORS.md](CONNECTORS.md).
+2. **A Typeform lead source.** Start with `dexraflow connector new typeform --type source`
+   and follow [CONNECTORS.md](CONNECTORS.md).
 3. **`dexraflow scorecard --html`.** Render the scorecard as one self-contained HTML page.
    The numbers already come from `scorecard.weekly()`.
 4. **A "stale lead" check.** One new file in `dexraflow/checks/`: a lead with an owner and

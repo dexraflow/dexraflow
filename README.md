@@ -86,6 +86,7 @@ dexraflow undo <id>        # put back the previous owner
 dexraflow scorecard        # requests, time to owner, time to reply, what was caught
 dexraflow suggest          # rule changes proposed from your history (no AI)
 dexraflow ask "remind reps after 30 minutes, not 60"
+dexraflow connector list   # connectors and their status
 ```
 
 `suggest` and `ask` both show the exact change to `rules.yaml` first, record it, and can undo
@@ -127,7 +128,8 @@ curl -X POST http://localhost:8010/hooks/lead \
 
 ## What it does not do yet
 
-- Salesforce (in progress) and other CRMs.
+- Salesforce (in progress) and other CRMs. You can build a connector for your own tool with
+  the [connector kit](CONNECTORS.md).
 - Say why a lead went missing. It finds the stuck lead and fixes it; it does not yet tell
   you which sync or workflow failed.
 - See form fills that HubSpot filed as spam. HubSpot's API does not return them.
@@ -143,8 +145,9 @@ dashboard and scheduled checks. See [dexraflow.com](https://www.dexraflow.com).
 
 ## Contributing and licence
 
-A new CRM connector, a new form source or a new check is one new file. Start with
-[CONTRIBUTING.md](CONTRIBUTING.md), and report security problems as described in
-[SECURITY.md](SECURITY.md).
+A new CRM connector, a new form source or a new check is one new file. To connect a tool
+of your own, with or without a coding agent, follow [CONNECTORS.md](CONNECTORS.md). For
+everything else start with [CONTRIBUTING.md](CONTRIBUTING.md), and report security problems
+as described in [SECURITY.md](SECURITY.md).
 
 Released under the [MIT licence](LICENSE).

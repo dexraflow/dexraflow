@@ -32,6 +32,9 @@ network calls, and neither may yours.
 | `dexraflow/rules_schema.py`, `rulesfile.py` | Which rule fields may change, and safe edits of `rules.yaml` with undo. |
 | `dexraflow/suggest.py`, `ask.py`, `providers.py` | Suggest (no AI) and ask (AI behind a provider interface). |
 | `dexraflow/cli.py`, `demo.py` | The `dexraflow` command and the built-in demo. |
+| `dexraflow/capabilities.py` | What a connector can declare it supports, and its status. |
+| `dexraflow/connector_kit.py`, `dexraflow/testing/` | The connector kit: scaffold, check, list, the fake HTTP layer and the contract suites. |
+| `tests/connectors/` | Each connector's contract test file and fixtures. |
 
 ## Add a check
 
@@ -54,27 +57,31 @@ class StaleLead(Check):
 The new action appears under `actions:` in `rules.yaml` and starts `off`. Add a test in
 `tests/test_checks.py`. The base class documents each method.
 
-## Add a CRM connector
+## Add a connector (CRM, lead source or notifier)
 
-Add one file in `dexraflow/crm/` with a `CRM` subclass and a `name`. Implement the reads
-(`owners`, `contacts_created_between`, `contact_by_email`, `contact_by_id`, `first_reply`) and
-the writes (`set_owner`, `create_contact`, `create_task`). Users pick it with
-`DEXRAFLOW_CRM=<name>`.
+Use the connector kit. [CONNECTORS.md](CONNECTORS.md) is the guide, and
+[AGENTS.md](AGENTS.md) holds the instructions if a coding agent is doing the work.
 
-Two rules for every connector:
+```bash
+dexraflow connector new <name> --type crm|source|notifier
+dexraflow connector check <name>
+dexraflow connector list
+```
 
+`new` creates the connector file, its fixtures, a test file wired to the contract suite, an
+`.env.example` entry and a docs page. `check` runs the contract tests and prints a pass or
+fail list.
+
+Rules for every connector:
+
+- **It passes its contract suite** in `dexraflow/testing/contracts.py`, unchanged.
 - **Every write goes through a write guard** that refuses unless the account id is in
   `ALLOWED_WRITE_PORTALS`. See `HubSpotCRM.write` in `hubspot.py`.
 - **A missing permission raises `MissingScope`** with the name of the permission, so the
   action is logged as blocked instead of crashing.
-
-Test it with a fake HTTP session, as `tests/test_hubspot.py` does.
-
-## Add a form source
-
-Add one file in `dexraflow/sources/` with a `LeadSource` subclass and a `name`. `fetch`
-returns submissions: `{email, submitted_at, source, values}`. Users switch it on under
-`sources:` in `rules.yaml`.
+- **It declares its capabilities and its status.** A new connector is `experimental` until
+  its author confirms a real run on a sandbox account.
+- **Its docs page lists the permissions it needs**, the narrowest the vendor offers.
 
 ## Rules that are never broken
 

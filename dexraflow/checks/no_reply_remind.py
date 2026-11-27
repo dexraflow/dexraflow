@@ -1,0 +1,38 @@
+"""No logged reply inside the reply window: remind the owner and create a task."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from ..util import fmt_minutes
+from .base import Check, start_of
+
+NO_REPLY = "no logged reply"    # only replies logged in the CRM can be seen
+
+
+class NoReplyRemind(Check):
+    name, action, order = "no_reply_remind", "remind_owner", 30
+    meaning = "No logged reply after the reply window: remind the owner and create a task."
+
+    def due(self, lead: dict, rules: dict, now: datetime) -> str | None:
+        window = float(rules["reply_window_minutes"])
+        if lead.get("contact_id") and lead.get("owner_id") and not lead.get("replied_at") \
+                and start_of(lead) <= now - timedelta(minutes=window):
+            return f"{NO_REPLY} after {fmt_minutes(window)}"
+        return None
+
+    def plan(self, ctx: Any, lead: dict) -> tuple[dict, dict, str | None]:
+        owner = {"owner_id": lead["owner_id"], "owner_name": ctx.owner_name(lead["owner_id"])}
+        return dict(owner), {**owner, "task_id": None}, None
+
+    def apply(self, ctx: Any, row: dict) -> dict:
+        after = row["after_value"]
+        task_id = ctx.crm.create_task(row["contact_id"], after["owner_id"], subject="Reply to this demo request",
+                                      body=f"Dexraflow: {row['reason']}. Reply and log it on the contact.")
+        return {"after_value": {**after, "task_id": task_id}}
+
+    def wording(self, row: dict, lead_link: str, ctx: Any) -> tuple[str, str]:
+        who = f"*{row['after_value'].get('owner_name')}*"
+        if row["status"] == "suggested":
+            return "Approval needed: remind the owner", f"{lead_link} has {row['reason']}. Suggested: remind {who} and create a task."
+        return "Reminder sent", f"{lead_link} has {row['reason']}. {who} was reminded and has a new task in the CRM."

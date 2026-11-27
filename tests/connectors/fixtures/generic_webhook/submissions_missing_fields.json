@@ -1,0 +1,43 @@
+{
+  "description": "Rows with no email, no time, an unreadable time, and no fields at all.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "leads.example.com/submissions"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "submitted_at": "2026-11-24T10:00:00Z",
+              "fields": {
+                "company": "Example Co"
+              }
+            },
+            {
+              "email": "no.time@example.com"
+            },
+            {
+              "email": "bad.time@example.com",
+              "submitted_at": "yesterday"
+            },
+            {
+              "email": "blake.sample@example.com",
+              "submitted_at": "2026-11-24T10:00:00Z"
+            },
+            "not a row"
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "blake.sample@example.com"
+    ]
+  }
+}

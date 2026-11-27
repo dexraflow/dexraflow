@@ -1,0 +1,77 @@
+{
+  "description": "Two pages. Times in three forms (offset, Z, Unix seconds). One row is outside the window.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "leads.example.com/submissions",
+        "params_contains": {
+          "since": "2026-11-24T00:00:00+00:00",
+          "until": "2026-11-25T00:00:00+00:00"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "email": "Ada.Example@example.com",
+              "submitted_at": "2026-11-24T04:15:00-05:00",
+              "source": "Example form: demo request",
+              "fields": {
+                "company": "Example Co"
+              }
+            },
+            {
+              "email": "blake.sample@example.com",
+              "submitted_at": "2026-11-24T10:00:00Z",
+              "source": "Example form: demo request",
+              "fields": {}
+            }
+          ],
+          "next_cursor": "page-2"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "leads.example.com/submissions",
+        "params_contains": {
+          "cursor": "page-2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "email": "casey.placeholder@example.com",
+              "submitted_at": 1795521600,
+              "source": "Example form: demo request",
+              "fields": {}
+            },
+            {
+              "email": "too.early@example.com",
+              "submitted_at": "2026-11-20T10:00:00Z",
+              "source": "Example form: demo request",
+              "fields": {}
+            }
+          ],
+          "next_cursor": null
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "ada.example@example.com",
+      "blake.sample@example.com",
+      "casey.placeholder@example.com"
+    ],
+    "check_email": "ada.example@example.com",
+    "check_submitted_at": "2026-11-24T09:15:00+00:00"
+  }
+}

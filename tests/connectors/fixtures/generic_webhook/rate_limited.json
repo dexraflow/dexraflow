@@ -1,0 +1,43 @@
+{
+  "description": "HTTP 429 first, then the answer.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "leads.example.com/submissions"
+      },
+      "response": {
+        "status": 429,
+        "json": {
+          "error": "slow down"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "leads.example.com/submissions"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "email": "blake.sample@example.com",
+              "submitted_at": "2026-11-24T10:00:00Z",
+              "source": "Example form: demo request",
+              "fields": {}
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "blake.sample@example.com"
+    ]
+  }
+}

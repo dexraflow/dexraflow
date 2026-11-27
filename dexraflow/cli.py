@@ -7,6 +7,9 @@
   dexraflow scorecard            what happened over the last days
   dexraflow suggest              rule changes proposed from your history (no AI)
   dexraflow ask "<request>"      change the rules in plain words
+  dexraflow connector list       connectors and their status
+  dexraflow connector new <name> --type crm|source|notifier
+  dexraflow connector check <name>
 
 Every action is "off" until rules.yaml turns it on, so `run` only reports at first.
 """
@@ -180,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true")
     sub.add_parser("suggest", help="rule changes proposed from your history").add_argument("args", nargs="*")
     sub.add_parser("ask", help="change the rules in plain words").add_argument("words", nargs="*")
+    k = sub.add_parser("connector", help="list connectors, scaffold a new one, or check one against its contract")
+    k.add_argument("action", choices=["list", "new", "check"])
+    k.add_argument("name", nargs="?")
+    k.add_argument("--type", dest="kind", choices=["crm", "source", "notifier"])
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     load_dotenv()
@@ -187,6 +194,23 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "demo":
             from .demo import run_demo
             return run_demo()
+        if a.command == "connector":
+            from . import connector_kit as kit
+            try:
+                if a.action == "list":
+                    return kit.cmd_list()
+                if not a.name:
+                    print(f"Use: dexraflow connector {a.action} <name>" + (" --type crm|source|notifier" if a.action == "new" else ""))
+                    return 1
+                if a.action == "new":
+                    if not a.kind:
+                        print("Say what kind of connector it is: --type crm, --type source or --type notifier")
+                        return 1
+                    return kit.cmd_new(a.name, a.kind)
+                return kit.cmd_check(a.name)
+            except kit.KitError as e:
+                print(f"dexraflow: {e}")
+                return 1
         path = rules_path()
         if a.command == "scorecard":
             data = weekly(open_storage(), load_rules(path), days=a.days)

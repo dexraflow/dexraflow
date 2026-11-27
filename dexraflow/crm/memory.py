@@ -5,11 +5,14 @@ import itertools
 from datetime import datetime
 
 from ..util import utcnow
+from ..capabilities import CRM_ALL
 from .base import CRM, MissingScope, WriteRefused
 
 
 class MemoryCRM(CRM):
     name = "memory"
+    status = "official"            # built in: used by the demo and the tests, not for real data
+    capabilities = CRM_ALL
 
     def __init__(self, owners: dict[str, str] | None = None, account_id: str = "demo",
                  writes_allowed: bool = True, missing_scopes: tuple[str, ...] = ()):

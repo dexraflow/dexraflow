@@ -49,6 +49,8 @@ def build_engine() -> Engine:
 def cmd_run(engine: Engine, dry_run: bool, out: Out = print) -> int:
     report = engine.run(dry_run=dry_run)
     out(f"Followed {len(report['leads'])} demo request(s) from the last {engine.ctx.rules['lookback_days']} days.")
+    for s in report["skipped"]:
+        out(f"  skipped the check {s['check']} ({s['action'].replace('_', ' ')}): {s['reason']}")
     for row in report["acted"]:
         out(f"  action {row['id']} [{row['status']}] {row['email']}: {engine.describe(row)}")
     for w in report["would"]:

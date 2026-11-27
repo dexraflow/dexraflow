@@ -5,9 +5,10 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
+from ..capabilities import NotSupported
 from .base import CRM, CRMError, MissingScope, WriteRefused
 
-__all__ = ["CRM", "CRMError", "MissingScope", "WriteRefused", "connectors", "get_crm"]
+__all__ = ["CRM", "CRMError", "MissingScope", "NotSupported", "WriteRefused", "connectors", "get_crm"]
 
 
 def connectors() -> dict[str, type[CRM]]:

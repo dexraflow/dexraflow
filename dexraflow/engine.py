@@ -18,6 +18,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import checks as checks_pkg
+from .capabilities import IN_WORDS, READ_REPLIES
 from .checks import Check, NotUndoable
 from .crm import CRM, CRMError, MissingScope, WriteRefused
 from .notify import Notifier
@@ -127,7 +128,7 @@ def build_leads(ctx: Context, sources: list, now: datetime) -> list[dict]:
                 lead["owner_name"] = ctx.owner_name(lead["owner_id"])
             if previous.get("replied_at"):
                 lead.update(replied_at=parse_ts(previous["replied_at"]), reply_kind=previous.get("reply_kind"))
-            else:      # a reply counts from the request (or from contact creation, whichever is later)
+            elif ctx.crm.supports(READ_REPLIES):      # a reply counts from the request (or from contact creation, whichever is later)
                 after = max(contact["created_at"], lead["submitted_at"] - timedelta(minutes=15))
                 reply = ctx.crm.first_reply(contact["id"], after)
                 if reply:
@@ -149,15 +150,25 @@ class Engine:
 
     # -- the run ---------------------------------------------------------------
     def run(self, now: datetime | None = None, dry_run: bool = False) -> dict:
-        """Returns {"leads": [...], "acted": [action rows], "would": [what an off rule or a dry run would do]}."""
+        """Returns {"leads": [...], "acted": [action rows], "would": [what an off rule or a dry
+        run would do], "skipped": [checks the CRM connector cannot support, and why]}."""
         now = now or utcnow()
         leads = build_leads(self.ctx, self.sources, now)
         if not dry_run:
             for lead in leads:
                 self.ctx.storage.upsert_lead(to_row(lead))
-        report: dict[str, Any] = {"leads": leads, "acted": [], "would": []}
+        report: dict[str, Any] = {"leads": leads, "acted": [], "would": [], "skipped": []}
+        usable = []
+        for check in self.checks:        # a check the connector cannot support is skipped, and said so
+            missing = self.ctx.crm.missing(*check.requires)
+            if missing:
+                report["skipped"].append({"check": check.name, "action": check.action, "missing": missing,
+                                          "reason": f"the {self.ctx.crm.name} connector cannot "
+                                                    f"{' or '.join(IN_WORDS.get(m, m) for m in missing)}"})
+            else:
+                usable.append(check)
         for lead in leads:
-            for check in self.checks:
+            for check in usable:
                 reason = check.due(lead, self.ctx.rules, now)
                 if reason:
                     self._handle(lead, check, reason, dry_run, report)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..capabilities import CREATE_TASK, READ_REPLIES
 from ..util import fmt_minutes
 from .base import Check, start_of
 
@@ -13,6 +14,7 @@ NO_REPLY = "no logged reply"    # only replies logged in the CRM can be seen
 class NoReplyRemind(Check):
     name, action, order = "no_reply_remind", "remind_owner", 30
     meaning = "No logged reply after the reply window: remind the owner and create a task."
+    requires = (READ_REPLIES, CREATE_TASK)
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:
         window = float(rules["reply_window_minutes"])

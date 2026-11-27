@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..capabilities import CREATE_CONTACT
 from ..util import fmt_minutes, utcnow
 from .base import Check
 
@@ -14,6 +15,7 @@ CONTACT_FIELDS = ("email", "firstname", "lastname", "company", "jobtitle", "phon
 class FormNoContact(Check):
     name, action, order = "form_no_contact", "create_contact", 10
     meaning = "A form fill has no contact: create the contact from the form fields."
+    requires = (CREATE_CONTACT,)
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:
         wait = float(rules["form_to_contact_minutes"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..capabilities import ASSIGN_OWNER, READ_REPLIES
 from ..util import fmt_minutes, utcnow
 from .base import Check, NotUndoable, start_of
 from .no_reply_remind import NO_REPLY
@@ -12,6 +13,7 @@ from .no_reply_remind import NO_REPLY
 class NoReplyEscalate(Check):
     name, action, order, undoable = "no_reply_escalate", "escalate", 40, True
     meaning = "Still no logged reply: tell the manager and reassign to the next rep."
+    requires = (READ_REPLIES,)       # reassigning also needs assign_owner; without it the manager is only told
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:
         after = float(rules["escalate_after_minutes"])
@@ -22,7 +24,7 @@ class NoReplyEscalate(Check):
 
     def plan(self, ctx: Any, lead: dict) -> tuple[dict, dict, str | None]:
         current = lead["owner_id"]
-        target = ctx.next_owner(exclude=current)
+        target = ctx.next_owner(exclude=current) if ctx.crm.supports(ASSIGN_OWNER) else None
         return ({"owner_id": current, "owner_name": ctx.owner_name(current)},
                 {"owner_id": target, "owner_name": ctx.owner_name(target) if target else None}, None)
 

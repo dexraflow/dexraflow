@@ -10,6 +10,7 @@ import os
 
 import requests
 
+from ..capabilities import RICH_MESSAGES, SEND_MESSAGE
 from .base import Notifier
 
 log = logging.getLogger("dexraflow.slack")
@@ -30,12 +31,15 @@ def attachment(text: str, card: dict) -> dict:
 
 class SlackNotifier(Notifier):
     name = "slack"
+    status = "official"
+    capabilities = frozenset({SEND_MESSAGE, RICH_MESSAGES})   # an incoming webhook posts to its own channel
+    env_vars = ("SLACK_WEBHOOK_URL",)
 
     def __init__(self, webhook_url: str | None = None, post=requests.post):
         self.url = webhook_url or os.environ.get("SLACK_WEBHOOK_URL", "")
         self._post = post
 
-    def send(self, text: str, card: dict | None = None) -> bool:
+    def send(self, text: str, card: dict | None = None, to: str | None = None) -> bool:
         if not self.url:
             return False
         if card:

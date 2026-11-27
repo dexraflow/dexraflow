@@ -5,9 +5,9 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
-from .base import LeadSource
+from .base import LeadSource, SourceError
 
-__all__ = ["LeadSource", "available", "get_sources"]
+__all__ = ["LeadSource", "SourceError", "available", "get_sources"]
 
 
 def available() -> dict[str, type[LeadSource]]:

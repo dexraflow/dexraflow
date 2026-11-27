@@ -9,6 +9,8 @@ from .base import LeadSource
 
 class HubSpotForms(LeadSource):
     name = "hubspot_forms"
+    status = "official"
+    env_vars = ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_PORTAL_ID")
 
     def fetch(self, since: datetime, until: datetime, ctx: Any) -> list[dict]:
         if not hasattr(ctx.crm, "form_submissions"):

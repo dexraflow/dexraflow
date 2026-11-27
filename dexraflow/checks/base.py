@@ -29,6 +29,7 @@ class Check(ABC):
     order = 100        # checks run in this order for each lead
     undoable = False
     meaning = ""       # one sentence for the rules schema and the README
+    requires: tuple[str, ...] = ()   # CRM capabilities this check cannot work without
 
     @abstractmethod
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:

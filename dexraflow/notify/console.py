@@ -8,10 +8,11 @@ from .base import Notifier
 
 class ConsoleNotifier(Notifier):
     name = "console"
+    status = "official"
 
     def __init__(self, out: Callable[[str], None] = print, prefix: str = "  [message] "):
         self.out, self.prefix = out, prefix
 
-    def send(self, text: str, card: dict | None = None) -> bool:
+    def send(self, text: str, card: dict | None = None, to: str | None = None) -> bool:
         self.out(self.prefix + text)
         return True

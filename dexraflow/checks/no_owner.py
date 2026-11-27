@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..capabilities import ASSIGN_OWNER
 from ..util import fmt_minutes, utcnow
 from .base import Check, start_of
 
@@ -11,6 +12,7 @@ from .base import Check, start_of
 class NoOwner(Check):
     name, action, order, undoable = "no_owner", "assign_owner", 20, True
     meaning = "No owner after the grace time: assign the next rep in the rotation."
+    requires = (ASSIGN_OWNER,)
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:
         grace = float(rules["grace_minutes_no_owner"])

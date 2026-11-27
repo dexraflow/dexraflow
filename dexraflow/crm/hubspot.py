@@ -17,6 +17,7 @@ from typing import Any
 
 import requests
 
+from ..capabilities import CRM_ALL
 from ..config import allowed_write_accounts
 from ..util import parse_ts
 from .base import CRM, CRMError, MissingScope, WriteRefused
@@ -57,6 +58,9 @@ def scopes_from_error(body: Any, action: str) -> list[str]:
 
 class HubSpotCRM(CRM):
     name = "hubspot"
+    status = "official"
+    capabilities = CRM_ALL
+    env_vars = ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_PORTAL_ID", "ALLOWED_WRITE_PORTALS", "HUBSPOT_APP_DOMAIN")
 
     def __init__(self, token: str, portal_id: str, allowed_writes: set[str] | None = None,
                  app_domain: str = "app.hubspot.com", session: Any = None, timeout: int = 30):

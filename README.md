@@ -47,19 +47,19 @@ Every hour (or however often you run it), Dexraflow looks at each recent demo re
 asks four questions. A "no" means the request is stuck, and Dexraflow does the fix next to it.
 
 ```mermaid
-flowchart LR
-    A([Form filled in]) --> B{Contact in the CRM<br/>within 15 min?}
-    B -- no --> B1[Create the contact<br/>from the form fields]
+flowchart TD
+    A([Someone fills in your demo form]) --> B(Is there a contact in the CRM after 15 minutes?)
+    B -- no --> B1[Dexraflow creates the contact from the form fields]
     B -- yes --> C
-    B1 --> C{Owner within<br/>30 min?}
-    C -- no --> C1[Assign the next rep<br/>in your rotation]
+    B1 --> C(Does it have an owner after 30 minutes?)
+    C -- no --> C1[Dexraflow assigns the next rep in your rotation]
     C -- yes --> D
-    C1 --> D{Logged reply<br/>within 60 min?}
-    D -- yes --> E([Answered])
-    D -- no --> D1[Remind the owner<br/>and create a task]
-    D1 --> F{Logged reply<br/>within 120 min?}
+    C1 --> D(Is there a logged reply after 60 minutes?)
+    D -- yes --> E([Answered: nothing to do])
+    D -- no --> D1[Dexraflow reminds the owner and creates a task]
+    D1 --> F(Is there a logged reply after 120 minutes?)
     F -- yes --> E
-    F -- no --> F1[Tell the manager<br/>and reassign]
+    F -- no --> F1[Dexraflow tells the manager and reassigns the lead]
 ```
 
 The times are yours to change in `rules.yaml`. A reply is an email, call or meeting logged
@@ -89,22 +89,10 @@ keeps its log of actions in a file on your machine.
 
 ```mermaid
 flowchart LR
-    subgraph In["Where demo requests come from"]
-        HF[HubSpot forms]
-        WH[Any form tool,<br/>by webhook]
-    end
-    subgraph DX["Dexraflow, on your machine"]
-        R[rules.yaml] --> EN[The four checks]
-        EN --> LOG[(Action log)]
-    end
-    subgraph Out["Where it acts and reports"]
-        CRM[HubSpot:<br/>contacts, owners, tasks]
-        SL[Slack, or<br/>the terminal]
-    end
-    HF --> EN
-    WH --> EN
-    EN -- "only rules you turned on,<br/>only accounts you allowed" --> CRM
-    EN --> SL
+    HF[HubSpot forms] --> DX
+    WH[Any other form tool,<br/>by webhook] --> DX
+    DX["Dexraflow, on your machine<br/>rules.yaml and the action log"] -- "only rules you turned on,<br/>only accounts you allowed" --> CRM[HubSpot:<br/>contacts, owners, tasks]
+    DX --> SL[Slack, or the terminal]
 ```
 
 ## Try it in one minute
@@ -160,11 +148,6 @@ words, and a look back at what was lost before Dexraflow was installed.
 </details>
 
 ## Run it on your HubSpot
-
-```mermaid
-flowchart LR
-    S1[1. Create a<br/>HubSpot key] --> S2[2. Fill in .env] --> S3[3. Copy rules.yaml] --> S4[4. dexraflow doctor] --> S5[5. dexraflow run<br/>report only] --> S6[6. Turn rules on]
-```
 
 1. **Create a HubSpot private app (or service key)** with the scopes for what you want.
 

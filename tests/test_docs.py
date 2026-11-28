@@ -26,3 +26,36 @@ def test_no_page_claims_a_hosted_version_or_a_live_dashboard_exists():
         for line in text.splitlines():
             if re.search(r"hosted version", line, re.I) and not line.startswith("#"):
                 assert "planned" in line, f"{page.name}: {line.strip()}"
+
+
+def _slug(heading: str) -> str:
+    """The anchor GitHub gives a heading."""
+    return re.sub(r"[^a-z0-9 -]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def test_every_link_in_the_readme_goes_somewhere():
+    readme = re.sub(r"<!--.*?-->", "", (ROOT / "README.md").read_text(encoding="utf-8"), flags=re.S)   # a comment is not shown
+    anchors = {_slug(h) for h in re.findall(r"^#{1,6} (.+)$", readme, re.M)}
+    for target in re.findall(r"""(?:href="|\]\()#([\w-]+)""", readme):
+        assert target in anchors, f"the README links to #{target}, which is not a heading"
+    for target in re.findall(r"\]\((?!https?://|#)([^)#\s]+)", readme):
+        assert (ROOT / target).exists(), f"the README links to {target}, which does not exist"
+
+
+def test_every_command_in_the_readme_exists():
+    from dexraflow import cli
+    parser = cli._parser()
+    commands = set(next(a for a in parser._actions if a.dest == "command").choices)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"\bdexraflow ([a-z][a-z-]+)", readme))
+    assert named - commands == set(), f"the README names commands that do not exist: {sorted(named - commands)}"
+    for flag in re.findall(r"\bdexraflow [a-z-]+(?: [^`\n|]*?)?(--[a-z-]+)", readme):
+        assert flag in parser.format_help() or any(flag in sub.format_help()
+                                                   for sub in next(a for a in parser._actions if a.dest == "command").choices.values()), flag
+
+
+def test_the_readme_diagrams_are_mermaid_blocks_that_close():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.count("```mermaid") >= 3
+    assert readme.count("```") % 2 == 0, "a code block is not closed"
+    assert readme.count("<details>") == readme.count("</details>"), "a folding section is not closed"

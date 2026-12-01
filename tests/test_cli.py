@@ -52,6 +52,7 @@ def test_run_and_action_commands_on_the_memory_crm(world):
     world.lead("stuck@example.com", 45)
     out = []
     engine = world.engine()
+    engine.run = lambda dry_run=False: world.run(dry_run=dry_run)     # the fixed test clock, not today's date
     assert cli.cmd_run(engine, True, out.append) == 0
     assert out[0] == "Dry run: 1 request is stuck; nothing was changed, logged or posted."      # the verdict comes first
     assert "would assign owner for stuck@example.com" in "\n".join(out) and "Dry run: nothing was changed" in "\n".join(out)

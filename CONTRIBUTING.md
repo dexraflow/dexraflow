@@ -62,6 +62,29 @@ class StaleLead(Check):
 The new action appears under `actions:` in `rules.yaml` and starts `off`. Add a test in
 `tests/test_checks.py`. The base class documents each method.
 
+## Describe a failure mode
+
+You do not need to write code to help. Dexraflow grows from a catalogue of the ways GTM
+systems fail silently: [FAILURE_MODES.md](FAILURE_MODES.md).
+
+1. Read the catalogue first; your case may be a variant of an existing entry.
+2. Open an issue with the **GTM failure mode** template. Describe what should happen, what
+   happens instead, why nobody notices, and how it could be detected.
+3. Use made-up data only. Do not share real company figures; describe the impact in words.
+
+A maintainer gives it the next free ID (GTM-011 and on) and adds it with status
+**Proposed**. The status changes only when the code and tests justify it:
+
+| Status | When |
+|---|---|
+| Proposed | Described; Dexraflow does not detect it. |
+| Reproduced but not yet supported | A reproduction exists (a test, fixture or script), but no check detects it. |
+| Experimental | A check detects it and has tests, but it is not confirmed on a real account or not run by a command. |
+| Supported | A check run by `dexraflow run` or `dexraflow audit` detects it, with tests. |
+
+A pull request that adds or changes a check updates the matching entry in FAILURE_MODES.md,
+including its related tests and source files.
+
 ## Add a connector (CRM, lead source or notifier)
 
 Use the connector kit. [CONNECTORS.md](CONNECTORS.md) is the guide, and
@@ -172,7 +195,8 @@ directly, and force-pushes to `main` are not allowed.
 3. Make your change, with tests.
 4. Run `pytest`, `dexraflow demo` and `dexraflow doctor`. CI runs all three on Linux: Python
    3.12 while a pull request is a draft, and 3.10 to 3.12 once it is ready for review and on
-   main. A change to documentation or images only runs the tests that read those files. For
+   main. Every pull request runs the full suite; a push to main that changes only
+   documentation or images runs only the tests that read those files. For
    a change to paths, terminals or encodings, run the CI workflow by hand ("Run workflow")
    with "Also run on macOS and Windows" ticked.
 5. Add a `CHANGELOG.md` entry under "Unreleased".
@@ -180,7 +204,21 @@ directly, and force-pushes to `main` are not allowed.
 
 Every pull request needs passing tests and a changelog entry before it is merged.
 
-The maintainer reviews every pull request before it is merged (`.github/CODEOWNERS`).
+## How pull requests are reviewed
+
+The maintainer reviews every pull request before it is merged (`.github/CODEOWNERS`). The
+review looks at, in order:
+
+1. **Safety.** Defaults stay off, writes stay behind the write guard, and no lead or contact
+   data reaches a model, a log or a message.
+2. **Tests.** New behaviour has tests that run offline; CI is green.
+3. **Accuracy.** The README, FAILURE_MODES.md and the docs say only what the code does.
+4. **Scope.** One logical change, no unrelated refactoring, no new dependency without a
+   reason.
+5. **Commits.** Conventional Commits, summary 72 characters or fewer.
+
+Small fixes may be merged as they are. Larger changes usually get comments first, so open an
+issue before starting one.
 
 A pull request that touches a write path, the write guard, or anything that handles lead
 data needs extra care: the code that writes to a CRM, `ALLOWED_WRITE_PORTALS` and

@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..util import utcnow
 from .base import ACTION_FIELDS, LEAD_FIELDS, Storage, StorageError
@@ -14,7 +15,8 @@ from .base import ACTION_FIELDS, LEAD_FIELDS, Storage, StorageError
 class SqliteStorage(Storage):
     backend = "sqlite"
 
-    def __init__(self, path: Path | str = "dexraflow.db"):
+    def __init__(self, path: Path | str = "dexraflow.db", *, clock: Callable[[], datetime] | None = None):
+        self._clock = utcnow if clock is None else clock
         self._lock = threading.Lock()
         self.path = str(path)
         try:
@@ -54,7 +56,7 @@ class SqliteStorage(Storage):
         with self._lock:
             try:
                 self._c.execute("insert into outbox (key, created_at, data) values (?,?,?)",
-                                (key, utcnow().isoformat(), json.dumps({"text": text, "card": card}, default=str)))
+                                (key, self._clock().isoformat(), json.dumps({"text": text, "card": card}, default=str)))
                 self._c.commit()
             except sqlite3.IntegrityError:        # already kept
                 self._c.rollback()
@@ -80,11 +82,11 @@ class SqliteStorage(Storage):
 
     def add_action(self, row: dict) -> tuple[dict, bool]:
         clean = {k: row.get(k) for k in ACTION_FIELDS}
-        clean["updated_at"] = utcnow().isoformat()
+        clean["updated_at"] = self._clock().isoformat()
         with self._lock:
             try:
                 cur = self._c.execute("insert into actions (lead_key, check_name, created_at, data) values (?,?,?,?)",
-                                      (clean["lead_key"], clean["check_name"], utcnow().isoformat(), json.dumps(clean, default=str)))
+                                      (clean["lead_key"], clean["check_name"], self._clock().isoformat(), json.dumps(clean, default=str)))
                 self._c.commit()
             except sqlite3.IntegrityError:        # this lead already has an action for this check
                 self._c.rollback()
@@ -102,7 +104,7 @@ class SqliteStorage(Storage):
         row = self.get_action(action_id)
         if not row:
             raise StorageError(f"action {action_id} not found")
-        body = {k: v for k, v in {**row, **data, "updated_at": utcnow().isoformat()}.items()
+        body = {k: v for k, v in {**row, **data, "updated_at": self._clock().isoformat()}.items()
                 if k not in ("id", "lead_key", "check_name", "created_at")}
         with self._lock:
             self._c.execute("update actions set data=? where id=?", (json.dumps(body, default=str), row["id"]))
@@ -120,7 +122,7 @@ class SqliteStorage(Storage):
 
     def upsert_lead(self, row: dict) -> dict:
         old = self.get_lead(row["lead_key"]) or {}
-        clean = {**old, **{k: row[k] for k in LEAD_FIELDS if k in row}, "updated_at": utcnow().isoformat()}
+        clean = {**old, **{k: row[k] for k in LEAD_FIELDS if k in row}, "updated_at": self._clock().isoformat()}
         with self._lock:
             self._c.execute("insert into leads (lead_key, started_at, data) values (?,?,?) "
                             "on conflict(lead_key) do update set started_at=excluded.started_at, data=excluded.data",

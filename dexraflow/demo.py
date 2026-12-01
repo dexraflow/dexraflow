@@ -29,6 +29,9 @@ from .sources.memory import MemorySource
 from .storage import SqliteStorage
 from .suggest import find_proposals, format_proposal
 
+# This reference time reproduces the figures shown in the README screenshots.
+_DEMO_NOW = datetime(2026, 11, 28, 15, tzinfo=timezone.utc)
+
 OWNERS = {"101": "Riley Example", "102": "Sam Sample", "103": "Jo Placeholder"}
 SLACK_PREFIX = "   [slack] "
 MAX_WIDTH = 100                  # wider terminals still get lines short enough to read
@@ -224,9 +227,10 @@ def run_demo(out: Callable[[str], None] = print, now: datetime | None = None, sh
              width: int | None = None, pace: bool = False, sleep: Callable[[float], None] = time.sleep,
              write: Callable[[str], None] = _stdout_write) -> int:
     """`short` stops after step 3 (report, act, approve and undo): the part the README recording shows.
+    `now`: reference time for the synthetic data, defaulting to a fixed UTC time.
     `width`: wrap every line to fit a terminal that many columns wide (None: whole lines).
     `pace`: unfold step by step (see Pacer); `sleep` and `write` are for the tests."""
-    now = now or datetime.now(timezone.utc)
+    now = _DEMO_NOW if now is None else now
     out = fitted(out, width)
     pacer = Pacer(out, sleep, write) if pace else None
     tmp = Path(tempfile.mkdtemp(prefix="dexraflow-demo-"))
@@ -244,9 +248,13 @@ def _demo(out: Callable[[str], None], now: datetime, tmp: Path, short: bool = Fa
     def step(n: int, title: str) -> None:
         out(f"\n{'=' * 72}\n {n}. {title}\n{'=' * 72}")
 
+    def clock() -> datetime:
+        return now
+
     rules_path = tmp / "rules.yaml"
     rules_path.write_text((Path(__file__).parent / "default_rules.yaml").read_text(encoding="utf-8"), encoding="utf-8")
-    storage = SqliteStorage(tmp / "demo.db")
+    # New actions must fall inside the same scorecard window as the seeded data.
+    storage = SqliteStorage(tmp / "demo.db", clock=clock)
     crm, source = MemoryCRM(OWNERS), MemorySource()
     _seed_history(storage, now)
     _live_leads(crm, source, now)
@@ -346,7 +354,7 @@ def _demo(out: Callable[[str], None], now: datetime, tmp: Path, short: bool = Fa
     from . import audit, audit_report
     old_crm, old_source = _audit_world(now)
     old_rules = {**load_rules(rules_path), "audit": {"exclude_emails": ["qa.tester@example.com"]}}
-    result = audit.run_audit(old_crm, [old_source], SqliteStorage(tmp / "audit.db"), old_rules, days=90, now=now,
+    result = audit.run_audit(old_crm, [old_source], SqliteStorage(tmp / "audit.db", clock=clock), old_rules, days=90, now=now,
                              progress=lambda line: out("   " + line))
     out("\n   " + audit_report.render(result, with_next=False).replace("\n", "\n   "))
     out(f"\n   The audit made {len(old_crm.writes)} changes to the CRM and sent nothing.")

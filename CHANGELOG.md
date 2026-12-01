@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `dexraflow demo` shows the same figures every day by using a fixed reference date.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

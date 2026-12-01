@@ -90,7 +90,7 @@ With the rules on, it creates the missing contact, assigns the owner and reminds
 
 <sub>Runs on made-up data. No accounts, no keys, nothing leaves your machine.</sub>
 
-Some figures in the demo shift slightly depending on the day of the week.
+The demo uses a fixed reference date, so it shows the same figures every day.
 
 ## Contents
 

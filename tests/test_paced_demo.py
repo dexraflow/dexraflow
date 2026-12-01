@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from dexraflow import cli, demo, ui
+from dexraflow import cli, demo, ui, util
 
 NOW = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
 
@@ -147,3 +147,28 @@ def test_ctrl_c_through_the_command_line_exits_130(monkeypatch, capsys):
         raise KeyboardInterrupt
     monkeypatch.setattr(demo, "run_demo", stop)
     assert cli.main(["demo", "--short"]) == 130 and "Stopped." in capsys.readouterr().out
+
+
+def test_demo_command_prints_the_same_output_on_different_days(monkeypatch, capsys, tmp_path):
+    class WallClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return today.astimezone(tz)
+
+    # Simulate both the demo entry point and the shared clock used by storage.
+    monkeypatch.setattr(demo, "datetime", WallClock)
+    monkeypatch.setattr(util, "datetime", WallClock)
+    output = []
+    for today in (datetime(2025, 11, 22, 10, tzinfo=timezone.utc),  # Saturday
+                  datetime(2027, 11, 24, 18, tzinfo=timezone.utc)):  # Wednesday
+        work = tmp_path / today.date().isoformat()
+        work.mkdir()
+        monkeypatch.chdir(work)
+        assert cli.main(["demo"]) == 0
+        captured = capsys.readouterr()
+        assert "Dexraflow scorecard" in captured.out
+        assert not captured.err
+        assert not list(work.iterdir())
+        output.append(captured.out)
+
+    assert output[0] == output[1]

@@ -3,44 +3,56 @@
   <img src="docs/assets/banner-light.png" width="800" alt="Dexraflow. Catch and fix the demo requests nobody answered.">
 </picture>
 
-**Catch and fix the demo requests nobody answered. Then improve your setup by asking in plain words.**
+**Dexraflow — Open-source reliability infrastructure for GTM engineers.**
+
+Detect silent failures across your GTM workflows, starting with HubSpot inbound leads.
 
 <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dexraflow/dexraflow/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1a1f&color=0b6e69" alt="CI"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-0b6e69?style=flat-square&labelColor=0f1a1f" alt="MIT licence"></a>
 <img src="https://img.shields.io/badge/python-3.10%20to%203.12-0b6e69?style=flat-square&labelColor=0f1a1f" alt="Python 3.10 to 3.12">
 
-**A lead comes in.** Someone fills in your demo form, or another tool sends the request by webhook.
-
-**It breaks silently.** It never becomes a contact, never gets an owner, or never gets a reply.
-
-**Dexraflow catches it.** It follows every request against your rules, reports the stuck ones, and fixes them once you switch a rule on.
-
-Nothing errored. Nobody noticed.
-
 **What it is:** a command-line tool that follows each demo request from the form to the first
-logged reply, and fixes or reports the ones that got stuck.<br>
-**Who it is for:** teams that take demo requests through HubSpot forms, or through any tool that
-can send a webhook, and reply from HubSpot.<br>
-**Status:** developer preview, version 0.4.0. It runs on your own machine.
+logged reply, and reports or fixes the ones that got stuck.<br>
+**Who it is for:** GTM and RevOps engineers whose demo requests arrive through HubSpot forms,
+or through any tool that can send a webhook, and who reply from HubSpot.<br>
+**Status:** developer preview, version 0.4.0. It runs on your own machine. It is not on PyPI
+yet: install it from a clone.
 
-## Try it in a minute
+## Contents
 
-You need Python 3.10, 3.11 or 3.12. Check with `python3 --version`. A stock Mac's `python3`
-may be 3.9, which fails to install (with an error about `setup.py` and editable mode); use
-`python3.12` instead (`brew install python@3.12` if you do not have it).
+- [The problem](#the-problem)
+- [See it work](#see-it-work)
+- [Quick start](#quick-start)
+- [Supported capabilities](#supported-capabilities)
+- [Supported integrations](#supported-integrations)
+- [How it works](#how-it-works)
+- [Who gets the lead](#who-gets-the-lead)
+- [Architecture overview](#architecture-overview)
+- [Example failure scenarios](#example-failure-scenarios)
+- [Security and permissions](#security-and-permissions)
+- [Set up with HubSpot](#set-up-with-hubspot)
+- [What is planned](#what-is-planned)
+- [Reference](#reference)
+- [Contribute](#contribute)
+- [Community](#community)
+- [FAQ](#faq)
+- [License](#license)
 
-```bash
-git clone https://github.com/dexraflow/dexraflow.git
-cd dexraflow
-python3.12 -m venv ~/.venvs/dexraflow
-source ~/.venvs/dexraflow/bin/activate
-pip install -e ".[ai,dev]"
-dexraflow demo
-```
+## The problem
 
-The demo needs no account, no key and no network, and writes nothing. Keep the virtualenv
-outside iCloud-synced folders such as ~/Documents: macOS can hide files there and break the
-install.
+AI is making GTM systems easier to build: a workflow, an integration or an agent can be wired
+up in an afternoon. Building a system and knowing that it works are two different things.
+
+GTM systems rarely fail loudly. Someone fills in your demo form, and then nothing happens. The
+form fill never becomes a contact, the contact never gets an owner, or the owner never replies.
+Every tool involved still reports that it is working, so nobody notices until the lead has gone
+cold. In a third-party study, Clay's September 2026 test of 6,346 demo forms found that about
+two-thirds got no reply ([source](https://www.clay.com/blog/claygent-experiment-speed-to-lead)).
+
+Dexraflow checks the outcome, not the status: did this request become a contact, get an owner
+and get a reply in time? It starts with HubSpot inbound leads. Other failure modes are
+catalogued in [FAILURE_MODES.md](FAILURE_MODES.md), with what is supported today and what is
+only proposed.
 
 ## See it work
 
@@ -92,38 +104,72 @@ With the rules on, it creates the missing contact, assigns the owner and reminds
 
 The demo uses a fixed reference date, so it shows the same figures every day.
 
-## Contents
+## Quick start
 
-- [Try it in a minute](#try-it-in-a-minute)
-- [See it work](#see-it-work)
-- [The problem](#the-problem)
-- [How it works](#how-it-works)
-  - [Detect](#detect)
-  - [Act](#act)
-  - [Measure](#measure)
-  - [Suggest](#suggest)
-  - [Ask](#ask)
-  - [Audit](#audit)
-  - [Promises](#promises)
-- [Who gets the lead](#who-gets-the-lead)
-- [What works today](#what-works-today)
-- [What is planned](#what-is-planned)
-- [Install and first run](#install-and-first-run)
-  - [The guided terminal](#the-guided-terminal)
-- [Reference](#reference)
-- [Building on Dexraflow](#building-on-dexraflow)
-  - [Adding a connector](#adding-a-connector)
-  - [Consultants and agencies](#consultants-and-agencies)
-  - [Contributing](#contributing)
-- [FAQ](#faq)
+You need Python 3.10, 3.11 or 3.12. Check with `python3 --version`. A stock Mac's `python3`
+may be 3.9, which fails to install (with an error about `setup.py` and editable mode); use
+`python3.12` instead (`brew install python@3.12` if you do not have it).
 
-## The problem
+```bash
+git clone https://github.com/dexraflow/dexraflow.git
+cd dexraflow
+python3.12 -m venv ~/.venvs/dexraflow
+source ~/.venvs/dexraflow/bin/activate
+pip install -e ".[ai,dev]"
+dexraflow demo
+```
 
-Someone fills in your demo form, and then nothing happens. The form fill never becomes a
-contact, the contact never gets an owner, or the owner never replies. Every tool involved
-still reports that it is working, so nobody notices until the lead has gone cold. In a
-third-party study, Clay's September 2026 test of 6,346 demo forms found that about two-thirds
-got no reply ([source](https://www.clay.com/blog/claygent-experiment-speed-to-lead)).
+The demo needs no account, no key and no network, and writes nothing. Keep the virtualenv
+outside iCloud-synced folders such as ~/Documents: macOS can hide files there and break the
+install.
+
+`pip install dexraflow` will work once the package is published; it is not on PyPI yet. To
+connect your own HubSpot account, continue with [Set up with HubSpot](#set-up-with-hubspot).
+
+## Supported capabilities
+
+"Works" means it is built and tested. "Experimental" means it is built and passes its tests
+but has not been confirmed against the real service. "Library only" means the code exists
+and is tested, but no command runs it yet.
+
+| Capability | Status | Notes |
+|---|---|---|
+| `dexraflow` (guided terminal) | Works | Type `/` for the command list (needs a terminal and the `terminal` extra); the numbered menu otherwise. Its run is always a dry run. |
+| Setup wizard | Works | Opens from `dexraflow` when there is no `.env`. Never switches writes on. |
+| `dexraflow demo` | Works | Made-up data, no account, no key. `--short` shows the first three steps. |
+| `dexraflow doctor` | Works | Read-only setup check. `--send-test` posts one test message to Slack. |
+| `dexraflow run` | Works | Every action starts off. `--dry-run` reports only. |
+| `dexraflow apply <id>` and `dexraflow undo <id>` | Works | Undo covers owner changes. |
+| `dexraflow scorecard` | Works | |
+| `dexraflow audit` | Works | Read-only; keeps a local history file. |
+| `dexraflow suggest` | Works | Plain code, no AI. |
+| `dexraflow ask` | Experimental | Needs a HubSpot connection and your own Anthropic key. The project's tests use a stand-in model, not a live one. |
+| `dexraflow connector list`, `dexraflow connector new <name>`, `dexraflow connector check <name>` | Works | `new` and `check` need a clone of the repository. |
+| `dexraflow owners` and `dexraflow owners pick` | Works | Lists owners (name, ID, active), never their emails; `pick` writes `rotation_owner_ids` after asking. |
+| `dexraflow report-bug` | Works | Holds no keys, account ids or lead data. |
+| `dexraflow rules init` | Works | Never overwrites a rules.yaml. |
+| Promise checks | Library only | Tested; not yet run on a schedule. |
+
+The failure modes these commands detect are listed under [Example failure scenarios](#example-failure-scenarios).
+
+## Supported integrations
+
+The connectors, with the status `dexraflow connector list` shows. "official" means maintained
+in this repository; "experimental" means it passes its contract tests but has not been
+confirmed against the real service.
+
+| Connector | Kind | Status | Notes |
+|---|---|---|---|
+| `hubspot` | CRM | official | Reads contacts, owners, logged replies and deals; writes behind the write guard. |
+| `hubspot_forms` | Lead source | official | The forms listed in `hubspot_form_ids`. |
+| `webhook` | Lead source | official | The inbound webhook, `python -m dexraflow.webhook`. |
+| `generic_webhook` | Lead source | experimental | Reads submissions from any JSON endpoint. |
+| `slack` | Notifier | official | An incoming webhook. |
+| `console` | Notifier | official | Prints messages in the terminal. |
+| `memory` | CRM and lead source | official | Built in, for the demo and the tests; not for real data. |
+
+Other tools can send leads to the inbound webhook, or get their own connector (see
+[Contribute](#contribute)).
 
 ## How it works
 
@@ -305,54 +351,71 @@ findings are not yet posted anywhere.
   them. After `escalate_after_minutes` (120), `escalate` tells the manager and gives the
   request to the next rep in turn.
 
-## What works today
+## Architecture overview
 
-"Works" means it is built and tested. "Experimental" means it is built and passes its tests
-but has not been confirmed against the real service. "Library only" means the code exists
-and is tested, but no command runs it yet.
+Dexraflow is a Python package with no server component. A run reads **lead sources**
+(`dexraflow/sources/`), looks each request up in the **CRM** (`dexraflow/crm/`), and asks
+each **check** (`dexraflow/checks/`) whether the request is stuck. The **engine**
+(`dexraflow/engine.py`) follows the mode in `rules.yaml`, records every action in local
+SQLite **storage** (`dexraflow/storage/`) and tells people through a **notifier**
+(`dexraflow/notify/`). Every write goes through the CRM connector's write guard.
 
-| Capability | Status | Notes |
-|---|---|---|
-| `dexraflow` (guided terminal) | Works | Type `/` for the command list (needs a terminal and the `terminal` extra); the numbered menu otherwise. Its run is always a dry run. |
-| Setup wizard | Works | Opens from `dexraflow` when there is no `.env`. Never switches writes on. |
-| `dexraflow demo` | Works | Made-up data, no account, no key. `--short` shows the first three steps. |
-| `dexraflow doctor` | Works | Read-only setup check. `--send-test` posts one test message to Slack. |
-| `dexraflow run` | Works | Every action starts off. `--dry-run` reports only. |
-| `dexraflow apply <id>` and `dexraflow undo <id>` | Works | Undo covers owner changes. |
-| `dexraflow scorecard` | Works | |
-| `dexraflow audit` | Works | Read-only; keeps a local history file. |
-| `dexraflow suggest` | Works | Plain code, no AI. |
-| `dexraflow ask` | Experimental | Needs a HubSpot connection and your own Anthropic key. The project's tests use a stand-in model, not a live one. |
-| `dexraflow connector list`, `dexraflow connector new <name>`, `dexraflow connector check <name>` | Works | `new` and `check` need a clone of the repository. |
-| `dexraflow owners` and `dexraflow owners pick` | Works | Lists owners (name, ID, active), never their emails; `pick` writes `rotation_owner_ids` after asking. |
-| `dexraflow report-bug` | Works | Holds no keys, account ids or lead data. |
-| `dexraflow rules init` | Works | Never overwrites a rules.yaml. |
-| Promise checks | Library only | Tested; not yet run on a schedule. |
+A check is one file with a `Check` subclass, and a connector is one file that passes the
+shared contract tests, so neither needs a change to the engine. The full picture, with a
+diagram, what each part does and how to add a check or a connector, is in
+[docs/architecture.md](docs/architecture.md).
 
-Connectors, with the status `dexraflow connector list` shows:
+## Example failure scenarios
 
-| Connector | Kind | Status | Notes |
+What Dexraflow detects today, each with an ID from [FAILURE_MODES.md](FAILURE_MODES.md):
+
+| ID | Failure | Detected when | Action it leads to |
 |---|---|---|---|
-| `hubspot` | CRM | official | Reads contacts, owners, logged replies and deals; writes behind the write guard. |
-| `hubspot_forms` | Lead source | official | The forms listed in `hubspot_form_ids`. |
-| `webhook` | Lead source | official | The inbound webhook, `python -m dexraflow.webhook`. |
-| `generic_webhook` | Lead source | experimental | Reads submissions from any JSON endpoint. |
-| `slack` | Notifier | official | An incoming webhook. |
-| `console` | Notifier | official | Prints messages in the terminal. |
-| `memory` | CRM and lead source | official | Built in, for the demo and the tests; not for real data. |
+| GTM-001 | A form was filled in, but no contact exists | 15 minutes after the form fill | `create_contact` |
+| GTM-002 | The contact has no owner | 30 minutes after the request | `assign_owner` |
+| GTM-003 | The owner has not logged a reply | 60 minutes after the request | `remind_owner` |
+| GTM-004 | Still no logged reply | 120 minutes after the request | `escalate` |
 
-## What is planned
+All four are shown on made-up data by `dexraflow demo`, and by
+[examples/synthetic-failures](examples/synthetic-failures/), which prints each one with its ID
+and makes no CRM writes. Six more failure modes (a stopped sync, wrong data written by an AI
+agent, a stopped enrichment, duplicates, wrong routing, and automations that report success
+without the outcome) are described but not detected yet. They are open for discussion and
+contributions.
 
-These are plans, not features. None of them exists in the code today, and there are no dates.
+More examples: [examples/](examples/), including a [custom check](examples/custom-check/) and
+[connector development](examples/connector-development/).
 
-- **Goal mode:** say an outcome in plain words and get a plan of rule changes to reach it.
-- **A local dashboard** to see the same results in a browser on your machine.
-- **A Salesforce connector.**
-- **A hosted version is planned,** for teams that would rather not run it themselves.
-- **Assignment by territory, company size or capacity,** beyond taking turns through a list.
-- **More connectors,** each one only once it has been asked for at least twice.
+## Security and permissions
 
-## Install and first run
+- **Read-only by default.** Every action starts off; `run` only reports until you turn a rule
+  on. `doctor` and `audit` never change anything in your tools.
+- **Every write is behind a rule and the allowlist.** A write needs its rule on and the account
+  id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account.
+- **Undo.** Owner changes can be undone with `dexraflow undo <id>`, and any rule change with
+  `dexraflow suggest undo [n]` (or `dexraflow ask undo [n]`, the same). An undone action is
+  never retried.
+- **Nothing twice.** One action per demo request and check, ever; a failed action records what
+  was and was not done.
+- **No lead or contact data to any AI model.** Only `ask` calls a model, and it sends rules,
+  the schema, reps' display names and scorecard totals.
+- **No telemetry.** Nothing is sent anywhere except the calls you configure: HubSpot, your Slack
+  webhook, and the AI provider when you use `ask`.
+- **Secrets only in .env.** They are masked in errors, in `--debug` output and in the log file.
+
+The HubSpot key needs these scopes (from the code's own checks and calls):
+
+| Use | Scopes |
+|---|---|
+| Reading demo requests, contacts, calls and meetings (needed) | `crm.objects.contacts.read`, `crm.objects.owners.read`, `forms` |
+| Reading logged emails (optional; without it, an email reply can look like no reply) | `sales-email-read` |
+| The audit telling which lost requests later became a deal (optional) | `crm.objects.deals.read` |
+| Writes: create a contact, assign an owner, create a task (only when a rule is on) | `crm.objects.contacts.write` |
+
+Dexraflow never deletes records and never edits workflows, properties or settings. To report a vulnerability, follow [SECURITY.md](SECURITY.md); please
+do not open a public issue.
+
+## Set up with HubSpot
 
 You need Python 3.10, 3.11 or 3.12.
 
@@ -388,14 +451,7 @@ Then:
 Nothing is written to HubSpot until you switch a rule on in rules.yaml **and** add your
 account id to `ALLOWED_WRITE_PORTALS`. Until then `dexraflow run` only reports.
 
-The HubSpot key needs these scopes (from the code's own checks and calls):
-
-| Use | Scopes |
-|---|---|
-| Reading demo requests, contacts, calls and meetings (needed) | `crm.objects.contacts.read`, `crm.objects.owners.read`, `forms` |
-| Reading logged emails (optional; without it, an email reply can look like no reply) | `sales-email-read` |
-| The audit telling which lost requests later became a deal (optional) | `crm.objects.deals.read` |
-| Writes: create a contact, assign an owner, create a task (only when a rule is on) | `crm.objects.contacts.write` |
+The HubSpot key needs the scopes listed under [Security and permissions](#security-and-permissions).
 
 ### The guided terminal
 
@@ -439,6 +495,19 @@ and the write guard allow it.
 | `dexraflow connector new <name> --type crm|source|notifier` | `/connector new` | Scaffold a new connector. |
 | `dexraflow report-bug` | `/report-bug` | A summary that is safe to paste into an issue. |
 | `dexraflow rules init` | `/rules init` | Write the default rules.yaml to this folder. |
+
+## What is planned
+
+These are plans, not features. None of them exists in the code today, and there are no dates.
+The longer list, with status, is [ROADMAP.md](ROADMAP.md).
+
+- **Promise checks from a command** ([#36](https://github.com/dexraflow/dexraflow/issues/36)), so failures such as a stopped sync can be detected.
+- **A Salesforce connector** ([#37](https://github.com/dexraflow/dexraflow/issues/37), help wanted).
+- **Assignment by territory, company size or capacity** ([#38](https://github.com/dexraflow/dexraflow/issues/38)), beyond taking turns through a list.
+- **Goal mode:** say an outcome in plain words and get a plan of rule changes to reach it.
+- **A local dashboard** to see the same results in a browser on your machine.
+- **A hosted version is planned,** for teams that would rather not run it themselves.
+- **More connectors,** each one only once it has been asked for at least twice.
 
 ## Reference
 
@@ -552,27 +621,30 @@ promise, so that promise was not checked.
 
 </details>
 
-<details>
-<summary><b>Safety</b></summary>
 
-- **Read-only by default.** Every action starts off; `run` only reports until you turn a rule
-  on. `doctor` and `audit` never change anything in your tools.
-- **Every write is behind a rule and the allowlist.** A write needs its rule on and the account
-  id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account.
-- **Undo.** Owner changes can be undone with `dexraflow undo <id>`, and any rule change with
-  `dexraflow suggest undo [n]` (or `dexraflow ask undo [n]`, the same). An undone action is
-  never retried.
-- **Nothing twice.** One action per demo request and check, ever; a failed action records what
-  was and was not done.
-- **No lead or contact data to any AI model.** Only `ask` calls a model, and it sends rules,
-  the schema, reps' display names and scorecard totals.
-- **No telemetry.** Nothing is sent anywhere except the calls you configure: HubSpot, your Slack
-  webhook, and the AI provider when you use `ask`.
-- **Secrets only in .env.** They are masked in errors, in `--debug` output and in the log file.
+## Contribute
 
-</details>
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). Contributions that help most right now:
 
-## Building on Dexraflow
+- **Describe a failure mode.** No code needed: open an issue with the failure mode template,
+  or improve an entry in [FAILURE_MODES.md](FAILURE_MODES.md).
+- **Build a connector** for a CRM, form tool or notifier you use (see below).
+- **Add a check** for a failure Dexraflow does not detect yet
+  ([docs/architecture.md](docs/architecture.md#adding-a-check)).
+- **Pick up a good first issue:** [labelled issues](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue)
+  and the list in [ROADMAP.md](ROADMAP.md#good-first-issues).
+- **Improve the docs**, especially install notes for Windows and Linux
+  ([#33](https://github.com/dexraflow/dexraflow/issues/33)).
+
+To run the tests (offline; no account or key needed):
+
+```bash
+pip install -e ".[ai,dev]"
+pytest
+```
+
+Commit messages follow Conventional Commits. To report a bug, paste the output of
+`dexraflow report-bug` into an issue; it holds no keys, account ids or lead data.
 
 ### Adding a connector
 
@@ -597,20 +669,13 @@ The code is MIT licensed: you may install it for clients and change it for them.
 setting it up, or with running an audit, can be requested through
 [dexraflow.com](https://www.dexraflow.com).
 
-### Contributing
+## Community
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). Commit messages follow Conventional Commits.
-To run the tests, install the extras first:
-
-```bash
-pip install -e ".[ai,dev]"
-pytest
-```
-
-To report a bug, paste the output of `dexraflow report-bug` into an issue; it holds no keys,
-account ids or lead data. Report security problems as described in [SECURITY.md](SECURITY.md).
-
-Released under the [MIT licence](LICENSE).
+- **Questions and ideas:** [GitHub Discussions](https://github.com/dexraflow/dexraflow/discussions).
+- **Bugs and feature requests:** [issues](https://github.com/dexraflow/dexraflow/issues), with the templates provided.
+- **Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **Security problems:** [SECURITY.md](SECURITY.md), not a public issue.
+- **Changes in each release:** [CHANGELOG.md](CHANGELOG.md).
 
 ## FAQ
 
@@ -670,5 +735,9 @@ forms or tools that are not connected. Every report says so in its coverage.
 
 ---
 
-The code is [MIT licensed](LICENSE). The Dexraflow name and logo are not covered by that licence: you may use them
-to refer to this project, but not to suggest that a fork is the official one. See [docs/brand.md](docs/brand.md).
+## License
+
+The code is released under the [MIT licence](LICENSE). The licence covers the code, not the
+Dexraflow name or logo: please don't use them in a way that suggests a fork or product is the
+official one. Projects built on Dexraflow can say so plainly, for example "built on
+Dexraflow". See [docs/brand.md](docs/brand.md).

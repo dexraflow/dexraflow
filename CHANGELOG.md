@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dexraflow demo` closes its temporary SQLite connections before removing the temporary folder, fixing cleanup on Windows.
 - `dexraflow demo` shows the same figures every day by using a fixed reference date.
 
 ## [0.4.0] - 2026-11-29

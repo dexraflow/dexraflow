@@ -11,10 +11,11 @@ What is planned, roughly in order. Nothing here is a promise or a date.
 | Ask: change rules in plain words | Done |
 | Connector kit: contracts, contract tests, scaffold and check commands | Done |
 | Look-back audit: what was lost before Dexraflow was installed | Done |
-| **Salesforce connector** | **In progress** |
+| Salesforce connector ([#37](https://github.com/dexraflow/dexraflow/issues/37), help wanted) | Planned |
 | Say why a lead went missing (which sync or workflow failed) | Planned |
 | Postgres storage | Planned |
-| Routing by a CRM property (segments such as company size) | Planned |
+| Routing by a CRM property (segments such as company size, [#38](https://github.com/dexraflow/dexraflow/issues/38)) | Planned |
+| Run promise checks from a command ([#36](https://github.com/dexraflow/dexraflow/issues/36)) | Planned |
 | More notifiers (Microsoft Teams, email) | Planned |
 
 ## Connectors for other tools

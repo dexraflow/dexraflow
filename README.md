@@ -124,6 +124,7 @@ outside iCloud-synced folders such as ~/Documents: macOS can hide files there an
 install.
 
 `pip install dexraflow` will work once the package is published; it is not on PyPI yet. To
+check an install or upgrade one, follow [docs/install-check.md](docs/install-check.md). To
 connect your own HubSpot account, continue with [Set up with HubSpot](#set-up-with-hubspot).
 
 ## Supported capabilities
@@ -151,6 +152,8 @@ and is tested, but no command runs it yet.
 | Promise checks | Library only | Tested; not yet run on a schedule. |
 
 The failure modes these commands detect are listed under [Example failure scenarios](#example-failure-scenarios).
+What Dexraflow does not do, and which platforms are tested, is in
+[docs/known-limitations.md](docs/known-limitations.md).
 
 ## Supported integrations
 

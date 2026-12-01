@@ -6,7 +6,34 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `FAILURE_MODES.md`: a catalogue of ten silent GTM failure modes (GTM-001 to GTM-010), each
+  with how to detect it, how to reproduce it, its limits and its status. GTM-001 to GTM-004
+  are supported by the four checks; the other six are proposed. A test keeps it in step with
+  the checks and the tests it cites.
+- `docs/architecture.md`: the parts of Dexraflow, one run step by step, the safety boundaries,
+  and how to add a check or a connector.
+- `examples/`: synthetic failure detection and a custom check, both runnable and tested, plus
+  guides for HubSpot inbound leads and connector development.
+- Issue templates for a failure mode, a connector request and a documentation problem;
+  questions go to GitHub Discussions and security reports to SECURITY.md.
+- `docs/known-limitations.md` and `docs/install-check.md`.
+
+### Changed
+
+- The README is reorganised around Dexraflow as reliability infrastructure for GTM
+  engineers, with sections for capabilities, integrations, architecture, failure scenarios,
+  security and permissions, and community. It says plainly that the package is not on PyPI
+  yet.
+- The package metadata uses an SPDX licence string and the new description.
+- CONTRIBUTING describes how to contribute a failure mode and how pull requests are reviewed.
+
 ### Fixed
+
+- ROADMAP listed a Salesforce connector as in progress; no code exists, so it is planned (#37).
+- The HubSpot connector page said deals are not supported; the audit reads them.
+- Two tests depended on today's date and failed on some days; they use the fixed test clock (#47).
 
 - `dexraflow demo` closes its temporary SQLite connections before removing the temporary folder, fixing cleanup on Windows.
 - `dexraflow demo` shows the same figures every day by using a fixed reference date.

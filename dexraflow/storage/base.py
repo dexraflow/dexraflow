@@ -77,3 +77,12 @@ class Storage(ABC):
     def delete_message(self, message_id: int | str) -> None:
         box = self.__dict__.get("_outbox", [])
         box[:] = [m for m in box if str(m["id"]) != str(message_id)]
+
+    def close(self) -> None:
+        """Release any resources held by this storage."""
+
+    def __enter__(self) -> "Storage":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

@@ -52,7 +52,17 @@ def test_lead_history_upsert_merges_and_orders(storage):
 
 def test_data_survives_reopening_and_default_path(tmp_path, monkeypatch):
     path = tmp_path / "keep.db"
-    SqliteStorage(path).add_action(ACTION)
+    with SqliteStorage(path) as store:
+        store.add_action(ACTION)
     assert SqliteStorage(path).find_action(ACTION["lead_key"], "no_owner")["status"] == "suggested"
     monkeypatch.setenv("DEXRAFLOW_DB", str(tmp_path / "env.db"))
     assert isinstance(open_storage(), SqliteStorage) and (tmp_path / "env.db").exists()
+
+
+def test_close_releases_sqlite_file_and_is_idempotent(tmp_path):
+    path = tmp_path / "demo.db"
+    with SqliteStorage(path) as store:
+        store.add_action(ACTION)
+    store.close()
+    path.unlink()
+    assert not path.exists()

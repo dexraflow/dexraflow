@@ -134,3 +134,10 @@ class SqliteStorage(Storage):
         rows = self._c.execute("select data from leads where coalesce(started_at, '') >= ? order by started_at desc limit ?",
                                (since or "", limit)).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    def close(self) -> None:
+        """Close the SQLite connection. Safe to call more than once."""
+        with self._lock:
+            if getattr(self, "_c", None) is not None:
+                self._c.close()
+                self._c = None

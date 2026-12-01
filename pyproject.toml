@@ -1,22 +1,22 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dexraflow"
 version = "0.4.0"
-description = "Catch and fix the demo requests nobody answered, then improve your lead setup by asking in plain words."
+description = "Open-source reliability infrastructure for GTM engineers: detect silent failures in GTM workflows, starting with HubSpot inbound leads."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Dexraflow" }]
-keywords = ["hubspot", "revops", "speed-to-lead", "lead-routing", "slack", "crm"]
+keywords = ["gtm", "reliability", "hubspot", "revops", "speed-to-lead", "lead-routing", "slack", "crm"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -34,6 +34,8 @@ dev = ["pytest>=8.0", "prompt_toolkit>=3.0.36"]
 [project.urls]
 Homepage = "https://www.dexraflow.com"
 Repository = "https://github.com/dexraflow/dexraflow"
+Issues = "https://github.com/dexraflow/dexraflow/issues"
+Changelog = "https://github.com/dexraflow/dexraflow/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dexraflow = "dexraflow.cli:main"

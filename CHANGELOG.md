@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Tests calling `cli.cmd_run` now pin the run clock to the test fixture date instead of using wall-clock time.
 - `dexraflow demo` closes its temporary SQLite connections before removing the temporary folder, fixing cleanup on Windows.
 - `dexraflow demo` shows the same figures every day by using a fixed reference date.
 

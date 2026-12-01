@@ -1,0 +1,12 @@
+# Examples
+
+| Example | Runs without an account | What it shows |
+|---|---|---|
+| [synthetic-failures](synthetic-failures/) | Yes: `python examples/synthetic-failures/run.py` | The four supported inbound-lead failures detected on made-up data, read-only. |
+| [custom-check](custom-check/) | Yes: `python examples/custom-check/stale_lead.py` | Adding your own reliability check next to the built-in ones. |
+| [connector-development](connector-development/) | Yes, in a clone: `dexraflow connector new` and `check` | Building a connector for a tool Dexraflow does not support yet. |
+| [hubspot-inbound](hubspot-inbound/) | No: needs a HubSpot token | The read-only setup on a real HubSpot account, then turning fixes on. |
+
+Every example uses made-up data with example.com addresses. The two scripts are run by
+`tests/test_examples.py`, so their expected output stays true. Run them from the root of a
+clone, after installing Dexraflow as in the README's quick start.

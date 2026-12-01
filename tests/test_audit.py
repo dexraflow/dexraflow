@@ -166,7 +166,10 @@ def test_backfilled_requests_never_trigger_actions_reminders_or_messages(world):
     assert report["backfilled"] == 7 and report["acted"] == [] and report["would"] == []
     assert world.storage.list_actions() == [] and world.crm.writes == [] and world.said == []
     out = []
-    cli.cmd_run(world.engine(), False, out.append)
+    engine = world.engine()
+    real_run = engine.run
+    engine.run = lambda dry_run=False: real_run(NOW, dry_run=dry_run)
+    cli.cmd_run(engine, False, out.append)
     assert "left alone: 7 older requests" in "\n".join(out)
 
 

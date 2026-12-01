@@ -9,7 +9,7 @@ from dexraflow import cli, owners, setup_wizard, ui
 from dexraflow.crm.hubspot import HubSpotCRM
 from dexraflow.crm.memory import MemoryCRM
 
-from tests.conftest import OWNERS
+from tests.conftest import NOW, OWNERS
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 
@@ -213,7 +213,10 @@ def test_a_deactivated_owner_is_passed_over_and_reported(world):
     assert row["action"] == "assign_owner" and row["after_value"]["owner_id"] == "22"
     assert report["owners_passed_over"] == {"11": "deactivated"}
     out = []
-    cli.cmd_run(world.engine(), dry_run=True, out=out.append)
+    engine = world.engine()
+    real_run = engine.run
+    engine.run = lambda dry_run=False: real_run(NOW, dry_run=dry_run)
+    cli.cmd_run(engine, dry_run=True, out=out.append)
     assert any("passed over: Riley Example (11) is deactivated in the CRM" in l for l in out)
 
 

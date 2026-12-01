@@ -91,7 +91,10 @@ def test_with_every_rule_off_it_says_the_rules_are_off(world):
     world.rules["actions"] = {k: "off" for k in world.rules["actions"]}
     world.lead("new@example.com", 45)
     out = []
-    cli.cmd_run(world.engine(), False, out.append)
+    engine = world.engine()
+    real_run = engine.run
+    engine.run = lambda dry_run=False: real_run(NOW, dry_run=dry_run)
+    cli.cmd_run(engine, False, out.append)
     assert out[0] == "1 request is stuck; nothing was changed because the rules for it are off."
     assert re.search(r"Would do \(not done\)\s+0\b", "\n".join(out))
 

@@ -8,7 +8,7 @@ from dexraflow import __version__, cli, rulesfile
 from dexraflow.config import load_rules
 from dexraflow.demo import run_demo
 from dexraflow.notify.slack import SlackNotifier, attachment
-from tests.conftest import OWNERS
+from tests.conftest import NOW, OWNERS
 from tests.test_rules import TEXT
 from tests.test_suggest import history
 
@@ -52,12 +52,13 @@ def test_run_and_action_commands_on_the_memory_crm(world):
     world.lead("stuck@example.com", 45)
     out = []
     engine = world.engine()
+    real_run = engine.run
+    engine.run = lambda dry_run=False: real_run(NOW, dry_run=dry_run)   # the fixed test clock
     assert cli.cmd_run(engine, True, out.append) == 0
     assert out[0] == "Dry run: 1 request is stuck; nothing was changed, logged or posted."      # the verdict comes first
     assert "would assign owner for stuck@example.com" in "\n".join(out) and "Dry run: nothing was changed" in "\n".join(out)
     assert out[-1] == "Next: dexraflow run  (do it for real)"
     out.clear()
-    engine.run = lambda dry_run=False: world.run()                 # the fixed test clock
     assert cli.cmd_run(engine, False, out.append) == 0 and "[suggested] stuck@example.com" in "\n".join(out)
     assert out[-1].startswith("Next: dexraflow apply ")
     out.clear()

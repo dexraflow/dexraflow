@@ -1,0 +1,15 @@
+# Contributors
+
+Thank you to everyone who helps build Dexraflow.
+
+## Maintainers
+
+- Sayyad Shakil ([@deshakil](https://github.com/deshakil))
+
+## Contributors
+
+| Contributor | Contribution |
+| --- | --- |
+| [@jamesyshd19-cmyk](https://github.com/jamesyshd19-cmyk) | Made `dexraflow demo` show the same figures on every day ([#42](https://github.com/dexraflow/dexraflow/pull/42)) |
+
+Want to see your name here? Read [CONTRIBUTING.md](CONTRIBUTING.md) and pick an issue labelled [good first issue](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue).

@@ -245,16 +245,18 @@ def run_demo(out: Callable[[str], None] = print, now: datetime | None = None, sh
 
 
 def _demo(out: Callable[[str], None], now: datetime, tmp: Path, short: bool = False) -> int:
-    def step(n: int, title: str) -> None:
-        out(f"\n{'=' * 72}\n {n}. {title}\n{'=' * 72}")
-
-    def clock() -> datetime:
-        return now
-
     rules_path = tmp / "rules.yaml"
     rules_path.write_text((Path(__file__).parent / "default_rules.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     # New actions must fall inside the same scorecard window as the seeded data.
-    storage = SqliteStorage(tmp / "demo.db", clock=clock)
+    with SqliteStorage(tmp / "demo.db", clock=lambda: now) as storage:
+        return _demo_steps(out, now, tmp, rules_path, storage, short)
+
+
+def _demo_steps(out: Callable[[str], None], now: datetime, tmp: Path, rules_path: Path,
+                storage: SqliteStorage, short: bool = False) -> int:
+    def step(n: int, title: str) -> None:
+        out(f"\n{'=' * 72}\n {n}. {title}\n{'=' * 72}")
+
     crm, source = MemoryCRM(OWNERS), MemorySource()
     _seed_history(storage, now)
     _live_leads(crm, source, now)
@@ -354,8 +356,9 @@ def _demo(out: Callable[[str], None], now: datetime, tmp: Path, short: bool = Fa
     from . import audit, audit_report
     old_crm, old_source = _audit_world(now)
     old_rules = {**load_rules(rules_path), "audit": {"exclude_emails": ["qa.tester@example.com"]}}
-    result = audit.run_audit(old_crm, [old_source], SqliteStorage(tmp / "audit.db", clock=clock), old_rules, days=90, now=now,
-                             progress=lambda line: out("   " + line))
+    with SqliteStorage(tmp / "audit.db", clock=lambda: now) as audit_storage:
+        result = audit.run_audit(old_crm, [old_source], audit_storage, old_rules, days=90, now=now,
+                                 progress=lambda line: out("   " + line))
     out("\n   " + audit_report.render(result, with_next=False).replace("\n", "\n   "))
     out(f"\n   The audit made {len(old_crm.writes)} changes to the CRM and sent nothing.")
 

@@ -56,7 +56,10 @@ only proposed.
 
 ## See it work
 
-These come from `dexraflow demo`. Run it yourself, or `dexraflow demo --short` for steps 1 to 3.
+<img src="docs/assets/demo.gif" width="800" alt="Screen recording of dexraflow demo --short in a terminal: five made-up demo requests, four stuck. A first run only reports what it would do; with the rules on, a second run creates the missing contact, assigns an owner, sends two reminders and asks to approve an escalation; then dexraflow apply 5 approves it, dexraflow undo 2 reverts the owner change, and a final run makes 0 new actions.">
+
+These come from `dexraflow demo`. Run it yourself, or `dexraflow demo --short` for steps 1 to 3,
+which the recording above shows.
 
 ### 1. Detect
 

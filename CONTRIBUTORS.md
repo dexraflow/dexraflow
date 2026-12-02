@@ -11,6 +11,6 @@ Thank you to everyone who helps build Dexraflow.
 | Contributor | Contribution |
 | --- | --- |
 | [@jamesyshd19-cmyk](https://github.com/jamesyshd19-cmyk) | Made `dexraflow demo` show the same figures on every day ([#42](https://github.com/dexraflow/dexraflow/pull/42)) |
-| [@extremecoder-rgb](https://github.com/extremecoder-rgb) | Tested the Windows install and fixed the demo leaving its temporary database open after Ctrl+C ([#45](https://github.com/dexraflow/dexraflow/pull/45)); fixed two tests that broke when the date changed ([#48](https://github.com/dexraflow/dexraflow/pull/48)) |
+| [@extremecoder-rgb](https://github.com/extremecoder-rgb) | Tested the Windows install and fixed the demo leaving its temporary database open after Ctrl+C ([#45](https://github.com/dexraflow/dexraflow/pull/45)); fixed two tests that broke when the date changed ([#48](https://github.com/dexraflow/dexraflow/pull/48)); wrote the Tally webhook recipe ([#52](https://github.com/dexraflow/dexraflow/pull/52)) |
 
 Want to see your name here? Read [CONTRIBUTING.md](CONTRIBUTING.md) and pick an issue labelled [good first issue](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue).

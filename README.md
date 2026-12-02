@@ -716,8 +716,9 @@ machine, the HubSpot API calls it makes within your HubSpot plan's limits, and, 
 <summary><b>My tool is not supported. What now?</b></summary>
 
 Any tool that can send a web request can send leads to the inbound webhook
-(`python -m dexraflow.webhook`). For anything else, build a connector with the steps under
-[Adding a connector](#adding-a-connector), with or without a coding agent.
+(`python -m dexraflow.webhook`); see the
+[Tally webhook recipe](docs/tally-webhook.md) for a step-by-step example. For anything else,
+build a connector with the steps under [Adding a connector](#adding-a-connector), with or without a coding agent.
 
 </details>
 

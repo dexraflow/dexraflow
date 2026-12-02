@@ -19,6 +19,8 @@ All notable changes to this project are recorded here. The format follows
 - Issue templates for a failure mode, a connector request and a documentation problem;
   questions go to GitHub Discussions and security reports to SECURITY.md.
 - `docs/known-limitations.md` and `docs/install-check.md`.
+- `docs/tally-webhook.md`: step-by-step recipe for sending Tally form fills to the inbound
+  webhook (`python -m dexraflow.webhook`), linked from the README.
 - A screen recording of `dexraflow demo --short` at the top of the README's "See it work".
 
 ### Changed

@@ -173,7 +173,7 @@ scripts/check-commits.sh origin/main..HEAD
 - The brand files (tokens, logos, patterns and fonts) live in `docs/brand/`; the rules are in [docs/brand.md](docs/brand.md).
 - The README images are built from HTML in `docs/assets/src/`, using only those files; never edit the PNGs by hand.
 - Rebuild them with `pip install playwright`, `python -m playwright install chromium`, then `python scripts/build-brand-assets.py`.
-- A terminal recording of `dexraflow demo --short` can be made with `scripts/record-demo.sh` (needs [asciinema](https://asciinema.org) and [agg](https://github.com/asciinema/agg)). Commit only a real recording of the current demo, never an edited one.
+- A terminal recording of `dexraflow demo --short` can be made with `scripts/record-demo.sh` (needs [asciinema](https://asciinema.org) and [agg](https://github.com/asciinema/agg)), or any screen recorder converted with ffmpeg. The README's `docs/assets/demo.gif` is such a recording; replace it when the demo's output changes. Commit only a real recording of the current demo, never an edited one.
 - The social preview is `docs/assets/social-preview.png`; upload it in the repository's Settings, General, Social preview.
 
 ## Open a pull request

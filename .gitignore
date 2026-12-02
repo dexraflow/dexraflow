@@ -32,7 +32,7 @@ venv/
 
 # demo recordings
 *.cast
-demo.gif
+/demo.gif
 
 # more files that can hold secrets or contact data (from the pre-release scan)
 *.sqlite

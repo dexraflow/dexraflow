@@ -33,8 +33,7 @@ All notable changes to this project are recorded here. The format follows
 
 - ROADMAP listed a Salesforce connector as in progress; no code exists, so it is planned (#37).
 - The HubSpot connector page said deals are not supported; the audit reads them.
-- Two tests depended on today's date and failed on some days; they use the fixed test clock (#47).
-
+- Tests calling `cli.cmd_run` now pin the run clock to the test fixture date instead of using wall-clock time.
 - `dexraflow demo` closes its temporary SQLite connections before removing the temporary folder, fixing cleanup on Windows.
 - `dexraflow demo` shows the same figures every day by using a fixed reference date.
 

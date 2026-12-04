@@ -1,0 +1,42 @@
+{
+  "description": "A lead with no email and owned by a queue: returned with blanks.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Lead"
+              },
+              "Id": "00Q000000000301AAA",
+              "Email": null,
+              "FirstName": null,
+              "LastName": "Unknown",
+              "CreatedDate": "2026-11-24T09:00:00.000+0000",
+              "OwnerId": "00G000000000001AAA"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "contacts": [
+      {
+        "id": "00Q000000000301AAA",
+        "email": "",
+        "owner_id": null
+      }
+    ]
+  }
+}

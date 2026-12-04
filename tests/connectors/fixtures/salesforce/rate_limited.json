@@ -1,0 +1,53 @@
+{
+  "description": "The first answer is HTTP 429; the retry succeeds.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 429,
+        "json": [
+          {
+            "message": "Too many requests",
+            "errorCode": "REQUEST_LIMIT_EXCEEDED"
+          }
+        ],
+        "headers": {
+          "Retry-After": "1"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 2,
+          "done": true,
+          "records": [
+            {
+              "Id": "005000000000101AAA",
+              "Name": "Riley Example",
+              "IsActive": true
+            },
+            {
+              "Id": "005000000000102AAA",
+              "Name": "Former Placeholder",
+              "IsActive": false
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "owners": {
+      "005000000000101AAA": "Riley Example"
+    }
+  }
+}

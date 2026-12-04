@@ -1,0 +1,30 @@
+{
+  "description": "One lead read by id.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/sobjects/Lead/00Q000000000201AAA"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "attributes": {
+            "type": "Lead",
+            "url": "/services/data/v62.0/sobjects/Lead/00Q000000000201AAA"
+          },
+          "Id": "00Q000000000201AAA",
+          "Email": "ada.example@example.com",
+          "FirstName": "Ada",
+          "LastName": "Example",
+          "CreatedDate": "2026-11-24T10:00:01.000+0000",
+          "OwnerId": "005000000000101AAA"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "id": "00Q000000000201AAA",
+    "email": "ada.example@example.com"
+  }
+}

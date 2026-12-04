@@ -1,0 +1,85 @@
+{
+  "description": "Leads created in the window, over two pages joined by nextRecordsUrl. The second lead sits in a queue, so it has no owner.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query",
+        "params_contains": {
+          "q": "SELECT Id, Email, FirstName, LastName, CreatedDate, OwnerId FROM Lead WHERE CreatedDate >= 2026-11-24T00:00:00Z AND CreatedDate <= 2026-11-25T00:00:00Z ORDER BY CreatedDate ASC"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 2,
+          "done": false,
+          "records": [
+            {
+              "attributes": {
+                "type": "Lead",
+                "url": "/services/data/v62.0/sobjects/Lead/00Q000000000201AAA"
+              },
+              "Id": "00Q000000000201AAA",
+              "Email": "Ada.Example@example.com",
+              "FirstName": "Ada",
+              "LastName": "Example",
+              "CreatedDate": "2026-11-24T10:00:01.000+0000",
+              "OwnerId": "005000000000101AAA"
+            },
+            {
+              "attributes": {
+                "type": "Lead",
+                "url": "/services/data/v62.0/sobjects/Lead/00Q000000000202AAA"
+              },
+              "Id": "00Q000000000202AAA",
+              "Email": "blake.sample@example.com",
+              "FirstName": "Blake",
+              "LastName": "Sample",
+              "CreatedDate": "2026-11-24T11:30:00.000+0000",
+              "OwnerId": "00G000000000001AAA"
+            }
+          ],
+          "nextRecordsUrl": "/services/data/v62.0/query/01g000000000001AAA-2000"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query/01g000000000001AAA-2000"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Lead",
+                "url": "/services/data/v62.0/sobjects/Lead/00Q000000000203AAA"
+              },
+              "Id": "00Q000000000203AAA",
+              "Email": "casey.placeholder@example.com",
+              "FirstName": "Casey",
+              "LastName": "Placeholder",
+              "CreatedDate": "2026-11-24T15:45:10.000+0000",
+              "OwnerId": "005000000000101AAA"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "ada.example@example.com",
+      "blake.sample@example.com",
+      "casey.placeholder@example.com"
+    ],
+    "first_created_at": "2026-11-24T10:00:01+00:00"
+  }
+}

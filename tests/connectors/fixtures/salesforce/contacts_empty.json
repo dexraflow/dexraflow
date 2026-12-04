@@ -1,0 +1,23 @@
+{
+  "description": "No leads were created in the window.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 0,
+          "done": true,
+          "records": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z"
+  }
+}

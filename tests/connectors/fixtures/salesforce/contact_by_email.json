@@ -1,0 +1,39 @@
+{
+  "description": "One lead found by email.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query",
+        "params_contains": {
+          "q": "SELECT Id, Email, FirstName, LastName, CreatedDate, OwnerId FROM Lead WHERE Email = 'Ada.Example@example.com' ORDER BY CreatedDate ASC"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Lead",
+                "url": "/services/data/v62.0/sobjects/Lead/00Q000000000201AAA"
+              },
+              "Id": "00Q000000000201AAA",
+              "Email": "ada.example@example.com",
+              "FirstName": "Ada",
+              "LastName": "Example",
+              "CreatedDate": "2026-11-24T10:00:01.000+0000",
+              "OwnerId": "005000000000101AAA"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "email": "Ada.Example@example.com",
+    "id": "00Q000000000201AAA"
+  }
+}

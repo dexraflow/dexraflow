@@ -1,0 +1,48 @@
+{
+  "description": "A call logged as a Task after the request; no meeting.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Task"
+              },
+              "Id": "00T000000009001AAA",
+              "TaskSubtype": "Call",
+              "CreatedDate": "2026-11-24T10:20:00.000+0000"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 0,
+          "done": true,
+          "records": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "contact_id": "00Q000000000201AAA",
+    "after": "2026-11-24T10:00:00Z",
+    "at": "2026-11-24T10:20:00+00:00",
+    "kind": "call"
+  }
+}

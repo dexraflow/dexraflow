@@ -1,0 +1,47 @@
+{
+  "description": "Move a lead from its queue to a rep.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query",
+        "params_contains": {
+          "q": "SELECT Id FROM Organization LIMIT 1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Organization"
+              },
+              "Id": "424242"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PATCH",
+        "url": "/services/data/v62.0/sobjects/Lead/00Q000000000201AAA",
+        "json_contains": {
+          "OwnerId": "005000000000101AAA"
+        }
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "expect": {
+    "call": {
+      "contact_id": "00Q000000000201AAA",
+      "owner_id": "005000000000101AAA"
+    }
+  }
+}

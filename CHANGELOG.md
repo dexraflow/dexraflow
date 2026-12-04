@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- An experimental Salesforce CRM connector (`DEXRAFLOW_CRM=salesforce`): reads Leads, or
+  Contacts with `SALESFORCE_OBJECT=Contact`, owners and logged replies (Email and Call
+  Tasks, and Events); a lead owned by a queue counts as having no owner. Assigning an owner,
+  creating a lead and creating a reminder task go through the write guard, which also checks
+  that the token belongs to `SALESFORCE_ORG_ID`. Declares the `contact_to_owner` and
+  `owner_to_reply` promises. Not yet confirmed on a real org. Refs #37.
 - `FAILURE_MODES.md`: a catalogue of ten silent GTM failure modes (GTM-001 to GTM-010), each
   with how to detect it, how to reproduce it, its limits and its status. GTM-001 to GTM-004
   are supported by the four checks; the other six are proposed. A test keeps it in step with

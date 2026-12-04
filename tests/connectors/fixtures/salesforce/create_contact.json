@@ -1,0 +1,58 @@
+{
+  "description": "Create a missing lead. Company is required on a Lead; the form gave none.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query",
+        "params_contains": {
+          "q": "SELECT Id FROM Organization LIMIT 1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 1,
+          "done": true,
+          "records": [
+            {
+              "attributes": {
+                "type": "Organization"
+              },
+              "Id": "424242"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "/services/data/v62.0/sobjects/Lead",
+        "json_contains": {
+          "Email": "dana.demo@example.com",
+          "LastName": "Demo",
+          "Company": "[not provided]"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "00Q000000000401AAA",
+          "success": true,
+          "errors": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "call": {
+      "properties": {
+        "email": "dana.demo@example.com",
+        "firstname": "Dana",
+        "lastname": "Demo"
+      }
+    },
+    "id": "00Q000000000401AAA"
+  }
+}

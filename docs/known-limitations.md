@@ -20,8 +20,9 @@ ends with what it could not see.
 
 ## Integrations
 
-- **One CRM: HubSpot.** Other CRMs need a connector; Salesforce is open for contribution
-  ([#37](https://github.com/dexraflow/dexraflow/issues/37)).
+- **One confirmed CRM: HubSpot.** The Salesforce connector is experimental: it passes its
+  contract tests but has not been confirmed on a real org
+  ([#37](https://github.com/dexraflow/dexraflow/issues/37)). Other CRMs need a connector.
 - **`generic_webhook` and `dexraflow ask` are experimental.** `ask` is tested with a stand-in
   model, not a live one, and needs your own Anthropic key.
 - **The inbound webhook** runs on Python's built-in server. Put it behind HTTPS (a reverse

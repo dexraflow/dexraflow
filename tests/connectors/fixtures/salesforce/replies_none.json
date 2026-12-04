@@ -1,0 +1,37 @@
+{
+  "description": "No email, call or meeting logged after the request.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 0,
+          "done": true,
+          "records": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 0,
+          "done": true,
+          "records": []
+        }
+      }
+    }
+  ],
+  "expect": {
+    "contact_id": "00Q000000000201AAA",
+    "after": "2026-11-24T10:00:00Z"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "description": "Standard users from a SOQL query; the deactivated one is left out of owners().",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/services/data/v62.0/query",
+        "params_contains": {
+          "q": "SELECT Id, Name, IsActive FROM User WHERE UserType = 'Standard' ORDER BY Name"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "totalSize": 2,
+          "done": true,
+          "records": [
+            {
+              "Id": "005000000000101AAA",
+              "Name": "Riley Example",
+              "IsActive": true
+            },
+            {
+              "Id": "005000000000102AAA",
+              "Name": "Former Placeholder",
+              "IsActive": false
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "owners": {
+      "005000000000101AAA": "Riley Example"
+    }
+  }
+}

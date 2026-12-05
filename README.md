@@ -109,9 +109,10 @@ The demo uses a fixed reference date, so it shows the same figures every day.
 
 ## Quick start
 
-You need Python 3.10, 3.11 or 3.12. Check with `python3 --version`. A stock Mac's `python3`
-may be 3.9, which fails to install (with an error about `setup.py` and editable mode); use
-`python3.12` instead (`brew install python@3.12` if you do not have it).
+You need Python 3.10, 3.11 or 3.12. Check with `python3 --version`. If it is older than 3.10,
+installing from a checkout stops with a clear message such as `Dexraflow needs Python 3.10
+or newer. You have 3.9.` On a Mac, install a supported version with `brew install
+python@3.12` and use `python3.12`.
 
 ```bash
 git clone https://github.com/dexraflow/dexraflow.git

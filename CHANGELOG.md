@@ -40,6 +40,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Checkout installs on Python versions below 3.10 select a compatible build backend so the
+  setup script can show the minimum-version error. Refs #32.
 - ROADMAP listed a Salesforce connector as in progress; no code exists, so it is planned (#37).
 - The HubSpot connector page said deals are not supported; the audit reads them.
 - Tests calling `cli.cmd_run` now pin the run clock to the test fixture date instead of using wall-clock time.

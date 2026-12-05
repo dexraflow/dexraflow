@@ -5,6 +5,7 @@ anything that only works from a checkout. It needs no network. Where the build t
 missing the test is skipped, unless DEXRAFLOW_REQUIRE_PACKAGE_TEST is set (CI sets it).
 """
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,7 @@ def installed(tmp_path_factory):
     work = tmp_path_factory.mktemp("package")
     src = work / "src"
     src.mkdir()
-    for name in ("pyproject.toml", "README.md", "LICENSE"):
+    for name in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
         shutil.copy(ROOT / name, src / name)
     shutil.copytree(ROOT / "dexraflow", src / "dexraflow", ignore=shutil.ignore_patterns("__pycache__", "* 2.py"))
     built = run(["-m", "pip", "wheel", str(src), "--no-deps", "--no-build-isolation", "--no-index", "-w", str(work / "dist")], work)
@@ -43,6 +44,22 @@ def installed(tmp_path_factory):
     done = run(["-m", "pip", "install", "--no-deps", "--no-index", "--target", str(site), str(wheel)], work)
     assert done.returncode == 0, done.stdout + done.stderr
     return site, wheel
+
+
+@pytest.mark.parametrize(
+    ("version_info", "version"),
+    [
+        ((3, 7, 17), "3.7"),
+        ((3, 8, 18), "3.8"),
+        ((3, 9, 18), "3.9"),
+    ],
+)
+def test_setup_stops_with_clear_message_on_unsupported_python(monkeypatch, capsys, version_info, version):
+    monkeypatch.setattr(sys, "version_info", version_info)
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(ROOT / "setup.py"))
+    assert error.value.code == 1
+    assert capsys.readouterr().err.strip() == f"Dexraflow needs Python 3.10 or newer. You have {version}."
 
 
 def test_the_built_file_holds_every_part(installed):

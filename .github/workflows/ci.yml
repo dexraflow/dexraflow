@@ -2,7 +2,7 @@ name: CI
 
 # What runs, to keep the minutes of a private repository low (each job is billed in whole
 # minutes; macOS minutes count 10 times and Windows minutes twice):
-#   * a pull request marked ready for review, and every push to main: Python 3.10, 3.11, 3.12;
+#   * a pull request marked ready for review, and every push to main: Python 3.10, 3.11, 3.12, 3.13;
 #   * a draft pull request: Python 3.12 only;
 #   * Linux only. "Run workflow" (workflow_dispatch) with "all systems" ticked adds macOS and
 #     Windows, for a release or a change that touches paths, terminals or encodings;
@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.all_systems && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-        python-version: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.draft) && '["3.12"]' || '["3.10", "3.11", "3.12"]') }}
+        python-version: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.draft) && '["3.12"]' || '["3.10", "3.11", "3.12", "3.13"]') }}
     defaults:
       run:
         shell: bash

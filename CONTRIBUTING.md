@@ -195,7 +195,7 @@ directly, and force-pushes to `main` are not allowed.
    Push the branch to your fork, then open the pull request against `main` here.
 3. Make your change, with tests.
 4. Run `pytest`, `dexraflow demo` and `dexraflow doctor`. CI runs all three on Linux: Python
-   3.12 while a pull request is a draft, and 3.10 to 3.12 once it is ready for review and on
+   3.12 while a pull request is a draft, and 3.10 to 3.13 once it is ready for review and on
    main. Every pull request runs the full suite; a push to main that changes only
    documentation or images runs only the tests that read those files. For
    a change to paths, terminals or encodings, run the CI workflow by hand ("Run workflow")

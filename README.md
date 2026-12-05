@@ -9,7 +9,7 @@ Detect silent failures across your GTM workflows, starting with HubSpot inbound 
 
 <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dexraflow/dexraflow/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1a1f&color=0b6e69" alt="CI"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-0b6e69?style=flat-square&labelColor=0f1a1f" alt="MIT licence"></a>
-<img src="https://img.shields.io/badge/python-3.10%20to%203.12-0b6e69?style=flat-square&labelColor=0f1a1f" alt="Python 3.10 to 3.12">
+<img src="https://img.shields.io/badge/python-3.10%20to%203.13-0b6e69?style=flat-square&labelColor=0f1a1f" alt="Python 3.10 to 3.13">
 
 **What it is:** a command-line tool that follows each demo request from the form to the first
 logged reply, and reports or fixes the ones that got stuck.<br>
@@ -109,7 +109,7 @@ The demo uses a fixed reference date, so it shows the same figures every day.
 
 ## Quick start
 
-You need Python 3.10, 3.11 or 3.12. Check with `python3 --version`. If it is older than 3.10,
+You need Python 3.10, 3.11, 3.12 or 3.13. Check with `python3 --version`. If it is older than 3.10,
 installing from a checkout stops with a clear message such as `Dexraflow needs Python 3.10
 or newer. You have 3.9.` On a Mac, install a supported version with `brew install
 python@3.12` and use `python3.12`.
@@ -424,7 +424,7 @@ do not open a public issue.
 
 ## Set up with HubSpot
 
-You need Python 3.10, 3.11 or 3.12.
+You need Python 3.10, 3.11, 3.12 or 3.13.
 
 ```bash
 git clone https://github.com/dexraflow/dexraflow.git

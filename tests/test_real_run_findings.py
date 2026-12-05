@@ -195,13 +195,14 @@ def test_the_tested_python_versions_agree_everywhere():
     assert all(f"Python :: {v}\"" in pyproject for v in tested)
 
 
-@pytest.mark.parametrize("version, status", [((3, 12, 4), doctor.PASS), ((3, 10, 0), doctor.PASS),
+@pytest.mark.parametrize("version, status", [((3, 13, 0), doctor.PASS), ((3, 12, 4), doctor.PASS),
+                                              ((3, 10, 0), doctor.PASS),
                                               ((3, 15, 0), doctor.WARN), ((3, 9, 18), doctor.FAIL)])
 def test_the_setup_check_judges_python_by_the_tested_versions(version, status):
     f = doctor.Facts()
     doctor.check_python(f, version)
     (line,) = f.lines
-    assert line.status == status and "3.10 to 3.12" in line.text
+    assert line.status == status and "3.10 to 3.13" in line.text
 
 
 # ---------------------------------------------------------------- 9: every rules change asks first

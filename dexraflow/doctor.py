@@ -96,7 +96,12 @@ def _line(facts: Facts, status: str, name: str, text: str, code: str | None = No
 
 
 # ---------------------------------------------------------------- the checks, in order
-TESTED_PYTHON = ((3, 10), (3, 11), (3, 12))      # the versions CI runs the tests on (.github/workflows/ci.yml)
+TESTED_PYTHON = (
+    (3, 10),
+    (3, 11),
+    (3, 12),
+    (3, 13),
+)  # the versions CI runs the tests on (.github/workflows/ci.yml)
 
 
 def check_python(f: Facts, version: tuple = tuple(sys.version_info[:3])) -> None:

@@ -51,8 +51,8 @@ ends with what it could not see.
 
 | Platform | How it is checked |
 |---|---|
-| Linux, Python 3.10, 3.11 and 3.12 | Every pull request and every push to `main`, in CI. |
+| Linux, Python 3.10, 3.11, 3.12 and 3.13 | Every pull request and every push to `main`, in CI. |
 | macOS | By the maintainer, locally; in CI only when the workflow is run by hand with "Also run on macOS and Windows". |
 | Windows | In CI only when the workflow is run by hand. There are no Windows install notes yet ([#33](https://github.com/dexraflow/dexraflow/issues/33)). |
-| Python 3.9 and older | Not supported. The install fails with an unclear message ([#32](https://github.com/dexraflow/dexraflow/issues/32)). |
-| Python 3.13 and newer | Allowed by the package, but not tested in CI and not claimed. |
+| Python 3.9 and older | Not supported. Checkout installs explain that Python 3.10 or newer is required ([#32](https://github.com/dexraflow/dexraflow/issues/32)). |
+| Python 3.14 and newer | Allowed by the package, but not tested in CI and not claimed. |

@@ -149,7 +149,7 @@ connector is `experimental` until someone confirms it on a sandbox account. The 
 `pytest` runs the whole suite offline. The CRM, sources and notifiers are replaced by the
 in-memory versions or by recorded, made-up HTTP exchanges
 ([`testing/fake_http.py`](../dexraflow/testing/fake_http.py)). No test calls HubSpot, Slack or
-an AI model. CI runs the suite on Linux with Python 3.10, 3.11 and 3.12.
+an AI model. CI runs the suite on Linux with Python 3.10, 3.11, 3.12 and 3.13.
 
 ## Planned, not built
 

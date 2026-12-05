@@ -31,6 +31,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Python 3.13 is included in the tested range while keeping Python 3.10 as the minimum.
+  Refs #56.
 - The README is reorganised around Dexraflow as reliability infrastructure for GTM
   engineers, with sections for capabilities, integrations, architecture, failure scenarios,
   security and permissions, and community. It says plainly that the package is not on PyPI

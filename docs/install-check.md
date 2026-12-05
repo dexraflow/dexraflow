@@ -8,7 +8,7 @@ read-only or uses made-up data, unless it says otherwise.
 Run these in a new virtual environment, from a folder outside the clone so nothing is picked up
 by accident.
 
-1. **Python version.** `python --version` shows 3.10, 3.11 or 3.12.
+1. **Python version.** `python --version` shows 3.10, 3.11, 3.12 or 3.13.
 2. **Install.** From a clone: `pip install -e ".[ai,dev]"`. It finishes without errors.
 3. **The command exists.** `dexraflow --version` prints the version in `pyproject.toml`.
 4. **The demo runs.** `dexraflow demo --no-delay` ends with "That is the whole flow." and

@@ -30,6 +30,8 @@ RULES_DEFAULTS: dict[str, Any] = {
     "sources": ["hubspot_forms", "webhook"],
     "hubspot_form_ids": [],
     "actions": {},                     # filled per check; a missing action is "off"
+    "checks": {},                      # a check set to false here is not run at all
+    "monitor": {"every_minutes": 60, "alert_new_findings": True, "stale_after_minutes": None},
 }
 
 
@@ -77,7 +79,8 @@ def check_rules(path: Path | None = None) -> list:
         text = p.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         return [rules_check.Problem(None, "", f"the file cannot be read ({type(e).__name__}). Save it as UTF-8 text")]
-    return rules_check.problems(text, [c.action for c in checks.all_checks()], list(sources.available()))
+    found = checks.all_checks()
+    return rules_check.problems(text, [c.action for c in found], list(sources.available()), [c.name for c in found])
 
 
 def settings_in_file(path: Path | None = None) -> set[str]:

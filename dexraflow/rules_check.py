@@ -18,8 +18,10 @@ MINUTES = {"form_to_contact_minutes": 240, "grace_minutes_no_owner": 1440, "repl
            "escalate_after_minutes": 2880}
 OWNER_FIELDS = ("fallback_owner_id", "weekend_owner_id", "after_hours_owner_id")
 FIELDS = ("timezone", "lookback_days", *MINUTES, *OWNER_FIELDS, "rotation_owner_ids", "business_hours_start",
-          "business_hours_end", "manager_slack_mention", "slack_user_ids", "sources", "hubspot_form_ids", "audit", "actions")
+          "business_hours_end", "manager_slack_mention", "slack_user_ids", "sources", "hubspot_form_ids", "audit", "actions",
+          "checks", "monitor")
 AUDIT_FIELDS = ("internal_domains", "exclude_emails", "late_owner_hours")
+MONITOR_FIELDS = {"every_minutes": (5, 1440), "stale_after_minutes": (10, 10080), "alert_new_findings": None}
 SLACK_USER_ID = re.compile(r"[UW][A-Z0-9]+")         # a Slack member id, such as U0123ABCD
 
 
@@ -46,7 +48,7 @@ def _lines(text: str) -> dict[str, int]:
         return out
     for key, value in root.value:
         out[str(key.value)] = key.start_mark.line + 1
-        if key.value in ("actions", "audit", "slack_user_ids") and isinstance(value, yaml.MappingNode):
+        if key.value in ("actions", "audit", "slack_user_ids", "checks", "monitor") and isinstance(value, yaml.MappingNode):
             for k, _ in value.value:
                 out[f"{key.value}.{k.value}"] = k.start_mark.line + 1
     return out
@@ -57,8 +59,9 @@ def _did_you_mean(word: str, known: list[str]) -> str:
     return f" Did you mean `{close[0]}`?" if close else ""
 
 
-def problems(text: str, actions: list[str] | None = None, sources: list[str] | None = None) -> list[Problem]:
-    """Every mistake in the rules text. `actions` and `sources` are the names that exist."""
+def problems(text: str, actions: list[str] | None = None, sources: list[str] | None = None,
+             checks: list[str] | None = None) -> list[Problem]:
+    """Every mistake in the rules text. `actions`, `sources` and `checks` are the names that exist."""
     try:
         data = yaml.safe_load(text)
         lines = _lines(text)
@@ -148,4 +151,28 @@ def problems(text: str, actions: list[str] | None = None, sources: list[str] | N
             bad(f"actions.{name}", f"this is not an action Dexraflow knows.{_did_you_mean(name, actions)}")
         elif mode not in MODES:
             bad(f"actions.{name}", f"must be one of {', '.join(MODES)}, not {mode!r}")
+    chk = data.get("checks")
+    if chk is not None and not isinstance(chk, dict):
+        bad("checks", "must be a list of `check: true` or `check: false` lines, indented under `checks:`")
+    for name, on in (chk or {}).items() if isinstance(chk, dict) else []:
+        if checks is not None and name not in checks:
+            bad(f"checks.{name}", f"this is not a check Dexraflow knows.{_did_you_mean(name, checks)} Available: {', '.join(checks)}")
+        elif not isinstance(on, bool):
+            bad(f"checks.{name}", f"must be true (run this check) or false (do not run it), not {on!r}")
+    mon = data.get("monitor")
+    if mon is not None and not isinstance(mon, dict):
+        bad("monitor", "must be a list of settings indented under `monitor:`")
+    for name, v in (mon or {}).items() if isinstance(mon, dict) else []:
+        if name not in MONITOR_FIELDS:
+            bad(f"monitor.{name}", f"this is not a monitor setting Dexraflow knows.{_did_you_mean(name, list(MONITOR_FIELDS))}")
+        elif name == "alert_new_findings":
+            if not isinstance(v, bool):
+                bad("monitor.alert_new_findings", f"must be true or false, not {v!r}")
+        elif v is not None:
+            lo, hi = MONITOR_FIELDS[name]
+            if not _is_int(v) or not lo <= v <= hi:
+                bad(f"monitor.{name}", f"must be a whole number of minutes from {lo} to {hi}, not {v!r}")
+    if isinstance(mon, dict) and _is_int(mon.get("every_minutes")) and _is_int(mon.get("stale_after_minutes")) \
+            and mon["stale_after_minutes"] <= mon["every_minutes"]:
+        bad("monitor.stale_after_minutes", "must be longer than every_minutes, or every check would look late")
     return sorted(out, key=lambda p: (p.line or 0, p.field))

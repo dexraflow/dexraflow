@@ -15,7 +15,7 @@ import re
 import traceback
 from dataclasses import dataclass
 
-TROUBLESHOOTING = "TROUBLESHOOTING.md"
+TROUBLESHOOTING = "https://github.com/dexraflow/dexraflow/blob/main/TROUBLESHOOTING.md"   # works without a clone
 
 CONFIGURATION, CREDENTIALS, PERMISSIONS = "configuration", "credentials", "permissions"
 RATE_LIMIT, UNAVAILABLE, BAD_DATA, INTERNAL = "rate limit", "service unavailable", "bad data", "internal"

@@ -1,6 +1,12 @@
 """The `dexraflow` command.
 
   dexraflow                      the home screen: a menu of the commands below (the setup wizard on first run)
+  dexraflow init                 set up this folder: rules.yaml (every action off), then connect HubSpot
+  dexraflow connect hubspot      the guided HubSpot setup: permissions explained, key checked, forms picked
+  dexraflow check [--json]       find stuck demo requests now; read-only
+  dexraflow report [--all]       the problems found by the last checks (no network)
+  dexraflow status               is monitoring working? last check, last success, stale or failing
+  dexraflow monitor [--every N]  check every N minutes until stopped (--once: one round, for cron)
   dexraflow demo [--short]       the whole flow on built-in made-up data (no accounts, no keys); in a
                                  terminal it unfolds step by step, --no-delay prints it at once
   dexraflow doctor [--send-test] check the setup: settings, keys, scopes, Slack, storage, clock
@@ -30,6 +36,9 @@ Every action is "off" until rules.yaml turns it on, so `run` only reports at fir
 
 Exit codes: 0 done; 1 an error, or a failed setup check; 2 `ask` has no AI key;
 3 a run finished but skipped items because something outside failed.
+`dexraflow check`: 0 no reliability failures detected; 5 failures detected; 4 not enough data
+to verify anything; 3 partly failed; 1 the check failed. `dexraflow status`: 0 only when
+monitoring is working.
 """
 from __future__ import annotations
 
@@ -65,7 +74,14 @@ EXIT_SKIPPED = 3      # a run finished, but left items out because something out
 def build_engine() -> Engine:
     rules = load_rules()
     ctx = Context(get_crm(os.environ.get("DEXRAFLOW_CRM") or "hubspot"), open_storage(), get_notifier(), rules)
-    return Engine(ctx, get_sources(rules.get("sources") or []))
+    return Engine(ctx, get_sources(rules.get("sources") or []), checks=enabled_checks(rules))
+
+
+def enabled_checks(rules: dict) -> list:
+    """Every check except those turned off under `checks:` in rules.yaml."""
+    from . import checks as checks_pkg
+    off = {name for name, on in (rules.get("checks") or {}).items() if on is False}
+    return [c for c in checks_pkg.all_checks() if c.name not in off]
 
 
 # ---------------------------------------------------------------- run / apply / undo
@@ -144,8 +160,15 @@ def _run_next(report: dict, dry_run: bool) -> tuple[str, str]:
     return "dexraflow scorecard", "see how requests did over the last days"
 
 
-def cmd_run(engine: Engine, dry_run: bool, out: Out = print) -> int:
-    report = engine.run(dry_run=dry_run)
+def cmd_run(engine: Engine, dry_run: bool, out: Out = print, record: bool = False) -> int:
+    if record:              # stored with its outcome, so `dexraflow status` sees runs started by cron too
+        from . import monitoring
+        done = monitoring.execute(engine, "run", dry_run=dry_run)
+        if done["error"] is not None:
+            raise done["error"]
+        report = done["report"]
+    else:
+        report = engine.run(dry_run=dry_run)
     report.setdefault("days", engine.ctx.rules["lookback_days"])
     acted, would = report["acted"], report["would"]
     items, attention = report.get("skipped_items") or [], report.get("attention") or []
@@ -477,7 +500,34 @@ def start_run(dry_run: bool, out: Out = print) -> int:
     if dry_run:
         return cmd_run(engine, True, out)
     with RunLock(engine.ctx.storage.lock_path()):
-        return cmd_run(engine, False, out)
+        return cmd_run(engine, False, out, record=True)
+
+
+def start_check(as_json: bool = False, out: Out = print) -> int:
+    """`dexraflow check`: the setup checks first (so a wrong key is a failed check, not a quiet
+    one), then a read-only check of every demo request."""
+    from . import doctor, health, monitoring
+    facts = doctor.examine(ai_probe=None)
+    if facts.failed:
+        if not as_json:
+            for text in doctor.render(facts, only_failures=True):
+                out(text)
+            out("The check did not run, so nothing was verified. `dexraflow doctor` shows the full setup check.")
+        else:
+            out(json.dumps({"outcome": health.FAILED, "why": "the setup check failed",
+                            "failed": [x.name for x in facts.failed]}, indent=2))
+        try:
+            with open_storage() as storage:           # recorded, so `status` shows the failure
+                now = utcnow()
+                storage.add_run(health.run_row("check", now, now, health.FAILED, "the setup check failed", None,
+                                               code=facts.failed[0].code))
+        except Exception:
+            pass
+        return health.EXIT_CODES[health.FAILED]
+    if not as_json:
+        for text in doctor.limits(facts):
+            out(f"  - {text}")
+    return monitoring.cmd_check(build_engine(), out=out, as_json=as_json)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -530,6 +580,19 @@ def _parser() -> argparse.ArgumentParser:
     ow = add("owners", "list the CRM's owners (name, ID, active) or pick who gets new demo requests")
     ow.add_argument("action", nargs="?", choices=["list", "pick"], default="list",
                     help="list (read-only, the default) or pick (writes rotation_owner_ids in rules.yaml, after asking)")
+    add("init", "set up this folder: the rules file, then the HubSpot connection")
+    cn = add("connect", "connect a CRM, with the permissions explained (read-only detection)")
+    cn.add_argument("crm", choices=["hubspot"])
+    ck = add("check", "find stuck demo requests now; read-only, the result is stored for report and status")
+    ck.add_argument("--json", action="store_true", help="print the result as JSON")
+    rp = add("report", "the problems found by the last checks (no network)")
+    rp.add_argument("--json", action="store_true", help="print the findings as JSON")
+    rp.add_argument("--all", action="store_true", help="include resolved problems")
+    st = add("status", "is monitoring working: last check, last success, stale or failing (no network)")
+    st.add_argument("--json", action="store_true", help="print the status as JSON")
+    mo = add("monitor", "check every few minutes until stopped (as `run`, following rules.yaml)")
+    mo.add_argument("--every", type=int, metavar="MINUTES", help="minutes between checks, 5 to 1440 (rules.yaml: monitor.every_minutes, default 60)")
+    mo.add_argument("--once", action="store_true", help="one round, then stop: for cron or a scheduler")
     add("report-bug", "print a summary that is safe to paste into an issue")
     rl = add("rules", "create the rules file")
     rl.add_argument("action", choices=["init"], help="init: write the default rules.yaml to this folder")
@@ -579,7 +642,33 @@ def _dispatch(a: argparse.Namespace) -> int:
                 return 1
             return kit.cmd_new(a.name, a.kind)
         return kit.cmd_check(a.name)
+    if a.command == "init":
+        from . import connect
+        return connect.init()
+    if a.command == "connect":
+        from . import connect
+        return connect.connect_hubspot()
     path = rules_path()
+    if a.command in ("report", "status"):
+        from . import monitoring
+        if not db_path().exists():           # looking creates nothing
+            print("Nothing has run here yet. Run `dexraflow check`, or start `dexraflow monitor`.")
+            return 1
+        storage = open_storage()
+        if a.command == "report":
+            return monitoring.cmd_report(storage, as_json=a.json, include_resolved=a.all)
+        return monitoring.cmd_status(storage, load_rules(path), as_json=a.json)
+    if a.command == "check":
+        from . import monitoring
+        return start_check(as_json=a.json)
+    if a.command == "monitor":
+        from . import monitoring
+        every = a.every
+        if every is not None and not monitoring.MIN_EVERY <= every <= monitoring.MAX_EVERY:
+            print(f"--every must be {monitoring.MIN_EVERY} to {monitoring.MAX_EVERY} minutes, not {every}.")
+            return 1
+        return monitoring.monitor(build_engine, load_rules(path), every_minutes=every, once=a.once,
+                                  lock=lambda storage: RunLock(storage.lock_path()))
     if a.command == "scorecard":
         data = weekly(open_storage(), load_rules(path), days=a.days)
         print(json.dumps(data, indent=2, default=str) if a.json else present(data))

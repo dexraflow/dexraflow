@@ -38,8 +38,8 @@ PASS, WARN, FAIL = "pass", "warn", "fail"
 HUBSPOT_API = "https://api.hubapi.com"
 SCOPE_CONTACTS_READ, SCOPE_OWNERS_READ = "crm.objects.contacts.read", "crm.objects.owners.read"
 SCOPE_FORMS, SCOPE_EMAILS, SCOPE_WRITE = "forms", "sales-email-read", "crm.objects.contacts.write"
-GUIDED_SETUP = ("Run `dexraflow` with no arguments for the guided setup, or copy .env.example to .env and fill in "
-                "the settings. To try Dexraflow without an account, run `dexraflow demo`.")
+GUIDED_SETUP = ("Run `dexraflow connect hubspot` for the guided setup, or set HUBSPOT_ACCESS_TOKEN and "
+                "HUBSPOT_PORTAL_ID in .env or the environment. To try Dexraflow without an account, run `dexraflow demo`.")
 TEST_MESSAGE = "Dexraflow test message. If you can read this, Slack is connected. Nothing else was sent."
 CLOCK_TOLERANCE = 300        # seconds the machine's clock may differ from HubSpot's
 
@@ -576,11 +576,11 @@ def run(*, send_test: bool = False, http: Any = None, ai_probe: Callable[[str], 
     if found and not f.failed:
         details += ["", "With this setup, a run will work with these limits:"] + [f"  - {t}" for t in found]
     if any(x.fix == GUIDED_SETUP for x in f.failed):
-        command, why = "dexraflow", "with no arguments: the guided setup connects HubSpot"
+        command, why = "dexraflow connect hubspot", "the guided setup connects HubSpot"
     elif f.failed:
         command, why = "dexraflow doctor", "again, after fixing the lines marked FAIL"
     else:
-        command, why = "dexraflow run --dry-run", "see what a run would do without changing anything"
+        command, why = "dexraflow check", "find stuck demo requests now; read-only"
     for line in ui.result(text, tone, summary_lines, summary_title="Setup check", follow=("Worth following up", follow),
                           details=details, next_command=command, next_why=why):
         out(line)

@@ -55,7 +55,7 @@ def test_the_list_filters_by_what_is_typed():
     assert [c.name for c in commands.matching("")] == [c.name for c in commands.COMMANDS]
     assert [c.name for c in commands.matching("doc")] == ["doctor"]
     assert [c.name for c in commands.matching("con")][:3] == ["connector list", "connector check", "connector new"]
-    assert [c.name for c in commands.matching("check")] == ["connector check"]          # inside a name too
+    assert [c.name for c in commands.matching("check")] == ["check", "connector check"]   # a name, then inside a name
     assert palette.rows("doctor") == [] and palette.rows("/audit --days") == []         # no list without "/", or for arguments
     assert [c.name for c, _ in palette.rows("/su")] == ["suggest"]
 

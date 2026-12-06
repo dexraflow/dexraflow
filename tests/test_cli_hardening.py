@@ -103,7 +103,7 @@ def test_skipped_items_are_printed_at_the_end_with_their_code(world):
     assert "The run finished with skipped items (exit code 3)." in out and out[-1].startswith("Next: dexraflow doctor")
     assert out[0] == "The run finished, but 2 items were skipped because a service failed; nothing was half-changed."
     assert "Skipped 2 items because something outside failed. Nothing was half-changed" in text
-    assert "lead blake.sample@example.com: HubSpot is limiting requests [DX401, rate limit] See TROUBLESHOOTING.md#dx401" in text
+    assert "lead blake.sample@example.com: HubSpot is limiting requests [DX401, rate limit] See https://github.com/dexraflow/dexraflow/blob/main/TROUBLESHOOTING.md#dx401" in text
     assert world.crm.writes == []
     doc = (Path(__file__).resolve().parent.parent / "TROUBLESHOOTING.md").read_text(encoding="utf-8")
     assert "| 3 |" in doc and "skipped" in doc.split("| 3 |")[1].splitlines()[0]          # the code is documented

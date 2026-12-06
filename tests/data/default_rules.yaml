@@ -37,6 +37,19 @@ audit:
   exclude_emails: []              # single test addresses to leave out
   late_owner_hours: 24            # an owner assigned later than this counts as late
 
+# Which checks look for stuck requests. Set one to false to stop it entirely.
+checks:
+  form_no_contact: true           # GTM-001: a form fill with no contact in the CRM
+  no_owner: true                  # GTM-002: a contact with no owner
+  no_reply_remind: true           # GTM-003: no logged reply after reply_window_minutes
+  no_reply_escalate: true         # GTM-004: still no logged reply after escalate_after_minutes
+
+# `dexraflow monitor`: how often it checks, and what it says.
+monitor:
+  every_minutes: 60               # 5 to 1440
+  alert_new_findings: true        # one message per newly stuck request, once, even when its rule is off
+  stale_after_minutes: null       # `dexraflow status` says stale after this; default 2 x every_minutes + 10
+
 actions:
   create_contact: "off"           # a form fill never reached the CRM: create the contact
   assign_owner: "off"             # no owner: assign the next rep in the rotation

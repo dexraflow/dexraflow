@@ -78,7 +78,7 @@ def test_with_no_keys_it_fails_helpfully_and_touches_nothing(monkeypatch, tmp_pa
     assert "Cause:" in text and "Fix:" in text and "TROUBLESHOOTING.md#dx102" in text and "Traceback" not in text
     assert "PASS  Python" in text and text.splitlines()[0] == "Not ready: 2 checks failed."
     counts = "  4 passed, 5 warnings, 2 failed." if ai_installed else "  5 passed, 4 warnings, 2 failed."
-    assert counts in text and text.splitlines()[-1] == "Next: dexraflow  (with no arguments: the guided setup connects HubSpot)"
+    assert counts in text and text.splitlines()[-1] == "Next: dexraflow connect hubspot  (the guided setup connects HubSpot)"
     assert ("WARN  AI key: is not set" in text) == ai_installed and ("PASS  AI key: is not set up" in text) != ai_installed
     assert list(tmp_path.iterdir()) == []                                   # no database, no log, no lock was created
 
@@ -86,7 +86,7 @@ def test_with_no_keys_it_fails_helpfully_and_touches_nothing(monkeypatch, tmp_pa
 def test_a_good_setup_passes_and_checks_each_scope(setup):
     code, text, http = check([token_info(), *owners()])
     assert code == 0 and not lines(text, "fail") and text.startswith("Ready")
-    assert text.splitlines()[-1] == "Next: dexraflow run --dry-run  (see what a run would do without changing anything)"
+    assert text.splitlines()[-1] == "Next: dexraflow check  (find stuck demo requests now; read-only)"
     for scope in ALL:
         assert f"PASS  HubSpot scope {scope}: is granted" in text
     assert "PASS  HubSpot key: is valid" in text and "in step with HubSpot's clock" in text
@@ -276,8 +276,8 @@ def test_with_nothing_set_up_it_points_to_the_guided_setup_and_says_each_fix_onc
     code, text, _ = check([])
     assert code == 1
     assert text.count(doctor.GUIDED_SETUP) == 1                              # once, not once per setting and block
-    assert ("FAIL  Setting HUBSPOT_ACCESS_TOKEN, Setting HUBSPOT_PORTAL_ID: Run `dexraflow` with no arguments for the guided "
-            "setup, or copy .env.example to .env and fill in the settings.") in text
+    assert ("FAIL  Setting HUBSPOT_ACCESS_TOKEN, Setting HUBSPOT_PORTAL_ID: Run `dexraflow connect hubspot` for the guided "
+            "setup, or set HUBSPOT_ACCESS_TOKEN and HUBSPOT_PORTAL_ID in .env or the environment.") in text
     details = text.split("\nDetails\n", 1)[1]
     assert "FAIL  Setting HUBSPOT_ACCESS_TOKEN: is not set. [DX102]" in details    # each setting is still named
     assert "FAIL  Setting HUBSPOT_PORTAL_ID: is not set. [DX102]" in details
@@ -298,4 +298,4 @@ def test_the_run_check_keeps_the_full_fix(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     f = doctor.examine(network=False)
     shown = "\n".join(doctor.render(f, only_failures=True))                  # what `dexraflow run` prints before stopping
-    assert "Fix: Run `dexraflow` with no arguments for the guided setup" in shown and "see \"Worth following up\"" not in shown
+    assert "Fix: Run `dexraflow connect hubspot` for the guided setup" in shown and "see \"Worth following up\"" not in shown

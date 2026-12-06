@@ -78,6 +78,55 @@ class Storage(ABC):
         box = self.__dict__.get("_outbox", [])
         box[:] = [m for m in box if str(m["id"]) != str(message_id)]
 
+    # Run history and findings, for `dexraflow status`, `report` and `monitor`. The defaults
+    # keep them in memory only; a backend that should survive a restart stores them (SQLite does).
+    def add_run(self, row: dict) -> dict:
+        """Record one finished check or run: {started_at, finished_at, kind, outcome, ...}."""
+        runs = self.__dict__.setdefault("_runs", [])
+        stored = {**row, "id": len(runs) + 1}
+        runs.append(stored)
+        return stored
+
+    def list_runs(self, limit: int = 20) -> list[dict]:
+        """Newest first."""
+        return list(reversed(self.__dict__.get("_runs", [])))[:limit]
+
+    def list_findings(self, open_only: bool = True) -> list[dict]:
+        """Findings, oldest first: {key, email, check_name, reason, first_seen, last_seen, resolved_at, alerted_at}."""
+        rows = list(self.__dict__.get("_findings", {}).values())
+        return [dict(r) for r in rows if not (open_only and r.get("resolved_at"))]
+
+    def save_finding(self, row: dict) -> None:
+        """Insert or replace the finding with this `key`."""
+        self.__dict__.setdefault("_findings", {})[row["key"]] = dict(row)
+
+    def record_findings(self, found: list[dict], now: str, resolve_missing: bool) -> tuple[list[dict], list[dict]]:
+        """Merge this run's findings into the stored ones. Returns (new, resolved).
+
+        A finding seen before keeps its first_seen and alerted_at; one that comes back after it
+        was resolved counts as new again. With `resolve_missing`, open findings this run did not
+        see are marked resolved; pass False when the run could not read everything, because a
+        finding it did not see may still be there."""
+        stored = {r["key"]: r for r in self.list_findings(open_only=False)}
+        new, seen = [], set()
+        for f in found:
+            seen.add(f["key"])
+            old = stored.get(f["key"])
+            if old and not old.get("resolved_at"):
+                row = {**old, **f, "first_seen": old["first_seen"], "alerted_at": old.get("alerted_at"), "last_seen": now}
+            else:
+                row = {**f, "first_seen": now, "last_seen": now, "resolved_at": None, "alerted_at": None}
+                new.append(row)
+            self.save_finding(row)
+        resolved = []
+        if resolve_missing:
+            for key, old in stored.items():
+                if key not in seen and not old.get("resolved_at"):
+                    row = {**old, "resolved_at": now}
+                    self.save_finding(row)
+                    resolved.append(row)
+        return new, resolved
+
     def close(self) -> None:
         """Release any resources held by this storage."""
 

@@ -80,10 +80,11 @@ def set_value(text: str, path: str, value: Any) -> str:
         new_body = line.sub(lambda x: _aligned(x, _scalar(value)), body, count=1) if line.search(body) \
             else body + f"  {key}: {_scalar(value)}\n"
         return text[:m.start(2)] + new_body + text[m.end(2):]
+    shown = "[" + ", ".join(_scalar(x) for x in value) + "]" if isinstance(value, list) else _scalar(value)   # a list such as hubspot_form_ids
     line = re.compile(rf"(?m)^({re.escape(path)}:[ \t]*)([^#\n]*?)([ \t]*(?:#.*)?)$")
     if line.search(text):
-        return line.sub(lambda x: _aligned(x, _scalar(value)), text, count=1)
-    return text + f"{path}: {_scalar(value)}\n"
+        return line.sub(lambda x: _aligned(x, shown), text, count=1)
+    return text + f"{path}: {shown}\n"
 
 
 def render(old_text: str, changes: list[dict]) -> str:

@@ -34,6 +34,10 @@ class SqliteStorage(Storage):
               lead_key text primary key, started_at text, data text not null);
             create table if not exists outbox (
               id integer primary key autoincrement, key text not null unique, created_at text not null, data text not null);
+            create table if not exists runs (
+              id integer primary key autoincrement, started_at text not null, data text not null);
+            create table if not exists findings (
+              key text primary key, data text not null);
         """)
         self._c.commit()
 
@@ -134,6 +138,27 @@ class SqliteStorage(Storage):
         rows = self._c.execute("select data from leads where coalesce(started_at, '') >= ? order by started_at desc limit ?",
                                (since or "", limit)).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    def add_run(self, row: dict) -> dict:
+        with self._lock:
+            cur = self._c.execute("insert into runs (started_at, data) values (?,?)",
+                                  (str(row.get("started_at") or self._clock().isoformat()), json.dumps(row, default=str)))
+            self._c.commit()
+        return {**row, "id": cur.lastrowid}
+
+    def list_runs(self, limit: int = 20) -> list[dict]:
+        rows = self._c.execute("select id, data from runs order by id desc limit ?", (limit,)).fetchall()
+        return [{**json.loads(r[1]), "id": r[0]} for r in rows]
+
+    def list_findings(self, open_only: bool = True) -> list[dict]:
+        rows = [json.loads(r[0]) for r in self._c.execute("select data from findings order by rowid").fetchall()]
+        return [r for r in rows if not (open_only and r.get("resolved_at"))]
+
+    def save_finding(self, row: dict) -> None:
+        with self._lock:
+            self._c.execute("insert into findings (key, data) values (?,?) on conflict(key) do update set data=excluded.data",
+                            (row["key"], json.dumps(row, default=str)))
+            self._c.commit()
 
     def close(self) -> None:
         """Close the SQLite connection. Safe to call more than once."""

@@ -323,6 +323,22 @@ class HubSpotCRM(CRM):
             raise
         return str(name).strip() or None if name else None
 
+    def list_forms(self, limit: int = 500) -> list[dict]:
+        """The account's forms as [{id, name}], for choosing which ones are demo requests.
+        GET /marketing/v3/forms (scope `forms`), every page up to `limit` forms. Read-only."""
+        out, after = [], None
+        while len(out) < limit:
+            params: dict[str, Any] = {"limit": 100}
+            if after:
+                params["after"] = after
+            j = self._call("GET", f"{API}/marketing/v3/forms", params=params)
+            out += [{"id": str(r.get("id")), "name": str(r.get("name") or "").strip() or f"form {r.get('id')}"}
+                    for r in j.get("results", []) if r.get("id")]
+            after = (j.get("paging") or {}).get("next", {}).get("after")
+            if not after:
+                break
+        return out[:limit]
+
     def form_submissions(self, form_id: str, since: datetime, until: datetime) -> list[dict]:
         """Submissions to one form. Spam-blocked submissions are not returned by HubSpot."""
         out, after = [], None

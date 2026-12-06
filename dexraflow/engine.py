@@ -237,7 +237,7 @@ class Engine:
         self.checks = checks if checks is not None else checks_pkg.all_checks()
 
     def _check(self, name: str) -> Check:
-        check = next((c for c in self.checks if c.name == name), None)
+        check = next((c for c in [*self.checks, *checks_pkg.all_checks()] if c.name == name), None)    # a check turned off can still be applied or undone
         if not check:
             raise ActionError(f"no check named '{name}' is installed")
         return check
@@ -340,8 +340,8 @@ class Engine:
                                           "reason": reason, "note": existing.get("note")})
             return
         if mode == "off" or dry_run:
-            report["would"].append({"email": lead["email"], "check": check.name, "action": check.action,
-                                    "reason": reason, "mode": mode})
+            report["would"].append({"email": lead["email"], "lead_key": lead["lead_key"], "check": check.name,
+                                    "action": check.action, "reason": reason, "mode": mode})
             return
         before, after, problem = check.plan(self.ctx, lead)
         row, created = self.ctx.storage.add_action({

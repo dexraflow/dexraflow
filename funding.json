@@ -41,7 +41,7 @@
         "guid": "foss-united-2027",
         "status": "active",
         "name": "Maintainer grant, 12 months (2027)",
-        "description": "Pays for maintainer time over 12 months, plus small payments to outside contributors for connector work. Milestones we set for ourselves: Q1 - publish v1.0 on PyPI; test and document the install on Windows and macOS (#33); move the Salesforce connector out of experimental after a sandbox test. Q2 - run the promise checks inside dexraflow run (#36); add undo for remind_owner (#35); design lead assignment by territory, company size or capacity (#38). Q3 - ship a read-only MCP server that returns counts, check names and record IDs only, never lead data; add one more CRM connector chosen by users. Q4 - publish a documented library of the silent-failure patterns the checks catch. Every quarter: a public progress update on the FOSS United forum, and a talk or workshop at a FOSS United or Python community event.",
+        "description": "12 months of maintainer time, plus small payments to outside contributors. Milestones: Q1 - v1.0 on PyPI; Windows and macOS install docs (#33); Salesforce connector out of experimental. Q2 - promise checks in dexraflow run (#36); undo for remind_owner (#35); assignment by territory or capacity (#38). Q3 - read-only MCP server (counts and record IDs only, no lead data); one more CRM connector. Q4 - a library of silent-failure patterns. Every quarter: a forum update and a community talk.",
         "amount": 500000,
         "currency": "INR",
         "frequency": "one-time",

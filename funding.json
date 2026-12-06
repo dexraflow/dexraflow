@@ -1,0 +1,52 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
+  "version": "v1.0.0",
+  "entity": {
+    "type": "group",
+    "role": "owner",
+    "name": "Dexraflow",
+    "email": "shakil@dexraflow.com",
+    "description": "Dexraflow is a three-person team from Hyderabad, India: Sayyad Shakil (founder, maintainer), Nisa Afreen (co-founder) and Madu Dheeksha (go-to-market). We build Dexraflow, an MIT-licensed tool that catches the leads a company's sales systems silently lose. Shakil writes and maintains the code and reviews every outside pull request. The project is developed in the open on GitHub, and outside contributors have already shipped fixes, documentation, a Salesforce connector and Python 3.13 support.",
+    "webpageUrl": {
+      "url": "https://github.com/dexraflow",
+      "wellKnown": "https://github.com/dexraflow/dexraflow/blob/main/.well-known/funding-manifest-urls"
+    }
+  },
+  "projects": [
+    {
+      "guid": "dexraflow",
+      "name": "Dexraflow",
+      "description": "Dexraflow is an open-source command-line tool that checks whether a company's lead workflows actually did their job. Automation tools report that a run succeeded even when the lead never got an owner or a reply. Dexraflow follows each demo request from the form to the first logged reply, and reports or fixes the ones that got stuck: leads with no owner, hot leads with no follow-up, and workflows that stopped without an error. It runs on the user's own machine, reads the CRM read-only by default, and every write (assigning an owner, creating a reminder task) goes through a write guard and asks first. No lead or contact data is sent to an AI model. It works with HubSpot today, has an experimental Salesforce connector, sends alerts to Slack, and includes a demo with made-up data, a setup check (dexraflow doctor) and an offline test suite that runs in CI on Python 3.10 to 3.13.",
+      "webpageUrl": {
+        "url": "https://www.dexraflow.com"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/dexraflow/dexraflow",
+        "wellKnown": "https://github.com/dexraflow/dexraflow/blob/main/.well-known/funding-manifest-urls"
+      },
+      "licenses": ["spdx:MIT"],
+      "tags": ["crm", "automation", "monitoring", "sales", "data-quality", "cli", "python", "hubspot", "salesforce", "observability"]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank-transfer",
+        "type": "bank",
+        "description": "Bank transfer to an account in India. Account details are shared directly with the funder on request."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "foss-united-2027",
+        "status": "active",
+        "name": "Maintainer grant, 12 months (2027)",
+        "description": "Pays for maintainer time over 12 months, plus small payments to outside contributors for connector work. Milestones we set for ourselves: Q1 - publish v1.0 on PyPI; test and document the install on Windows and macOS (#33); move the Salesforce connector out of experimental after a sandbox test. Q2 - run the promise checks inside dexraflow run (#36); add undo for remind_owner (#35); design lead assignment by territory, company size or capacity (#38). Q3 - ship a read-only MCP server that returns counts, check names and record IDs only, never lead data; add one more CRM connector chosen by users. Q4 - publish a documented library of the silent-failure patterns the checks catch. Every quarter: a public progress update on the FOSS United forum, and a talk or workshop at a FOSS United or Python community event.",
+        "amount": 500000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": ["bank-transfer"]
+      }
+    ]
+  }
+}

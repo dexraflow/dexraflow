@@ -5,7 +5,8 @@ Dexraflow engine once with every action off (so it only reports), and prints wha
 why. No account, key or network is used, nothing is written outside a temporary folder, and the
 output is the same on every run.
 
-    python examples/synthetic-failures/run.py
+    python examples/synthetic-failures/run.py           # what the engine found, check by check
+    python examples/synthetic-failures/run.py --check   # the same as `dexraflow check` reports it
 """
 from __future__ import annotations
 
@@ -67,5 +68,19 @@ def detect(out=print) -> dict:
     return report
 
 
+def check(out=print) -> int:
+    """The same requests through `dexraflow check`: the report a first real check prints, with
+    its outcome and exit code (5: reliability failures detected)."""
+    from dexraflow import monitoring
+    crm, source = world()
+    rules = load_rules(DEFAULT_RULES)
+    with tempfile.TemporaryDirectory() as tmp, SqliteStorage(Path(tmp) / "example.db", clock=lambda: NOW) as storage:
+        engine = Engine(Context(crm, storage, ConsoleNotifier(out), rules), [source])
+        run = engine.run
+        engine.run = lambda now=None, dry_run=False: run(NOW, dry_run=dry_run)      # the fixed time
+        return monitoring.cmd_check(engine, out=out, now=lambda: NOW)
+
+
 if __name__ == "__main__":
-    detect()
+    import sys
+    sys.exit(check() if "--check" in sys.argv else detect() and 0)

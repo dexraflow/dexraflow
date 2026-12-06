@@ -667,8 +667,11 @@ def _dispatch(a: argparse.Namespace) -> int:
         if every is not None and not monitoring.MIN_EVERY <= every <= monitoring.MAX_EVERY:
             print(f"--every must be {monitoring.MIN_EVERY} to {monitoring.MAX_EVERY} minutes, not {every}.")
             return 1
+        def record(row: dict) -> None:
+            with open_storage() as storage:
+                storage.add_run(row)
         return monitoring.monitor(build_engine, load_rules(path), every_minutes=every, once=a.once,
-                                  lock=lambda storage: RunLock(storage.lock_path()))
+                                  lock=lambda storage: RunLock(storage.lock_path()), record=record)
     if a.command == "scorecard":
         data = weekly(open_storage(), load_rules(path), days=a.days)
         print(json.dumps(data, indent=2, default=str) if a.json else present(data))

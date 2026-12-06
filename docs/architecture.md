@@ -67,6 +67,8 @@ flowchart LR
 | Notifiers | [`dexraflow/notify/`](../dexraflow/notify/) | `Notifier` interface; Slack and the terminal. |
 | Storage | [`dexraflow/storage/`](../dexraflow/storage/) | `Storage` interface; SQLite in one local file. Holds followed requests, the action log and queued messages. |
 | Rules | [`rulesfile.py`](../dexraflow/rulesfile.py), [`rules_schema.py`](../dexraflow/rules_schema.py), [`default_rules.yaml`](../dexraflow/default_rules.yaml) | Waiting times, modes, owners. Every action is `off` by default. |
+| Monitoring | [`health.py`](../dexraflow/health.py), [`monitoring.py`](../dexraflow/monitoring.py) | `check`, `report`, `status` and `monitor`. Classifies each run as healthy, findings, partial, insufficient or failed, stores runs and findings in storage, announces new findings once, and reports its own health. See [monitoring.md](monitoring.md). |
+| Guided setup | [`connect.py`](../dexraflow/connect.py) | `connect hubspot` and `init`: scopes explained, key saved and checked, demo forms picked. Never turns writes on. |
 | Audit | [`audit.py`](../dexraflow/audit.py), [`audit_report.py`](../dexraflow/audit_report.py) | Read-only look back over past requests. Opens the CRM read-only: it has no write methods. |
 | Promises | [`promises.py`](../dexraflow/promises.py), [`promise_checks.py`](../dexraflow/promise_checks.py) | A model of what each tool promises, and generic checks for it. Tested as a library; not yet run by a command ([#36](https://github.com/dexraflow/dexraflow/issues/36)). |
 | Connector kit | [`connector_kit.py`](../dexraflow/connector_kit.py), [`testing/contracts.py`](../dexraflow/testing/contracts.py) | `dexraflow connector new/check/list`, and the contract tests every connector passes. |

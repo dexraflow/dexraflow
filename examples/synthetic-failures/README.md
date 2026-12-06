@@ -46,6 +46,10 @@ passed (15, 30, 60 and 120 minutes by default). A request can be stuck in two wa
 devon.demo has passed both the reminder and the escalation windows. Because every action is
 off, nothing is created, assigned or sent: `CRM writes made: 0`.
 
+**As a check.** `python examples/synthetic-failures/run.py --check` passes the same requests
+through `dexraflow check` and prints its reliability report (exit code 5: failures detected).
+The README's "Run your first check" shows that output, and a test keeps the two the same.
+
 **Limitations.** The data is made up and lives in memory. A real run reads HubSpot, and only
 sees replies that are logged in HubSpot as an email, call or meeting.
 `tests/test_examples.py` runs this script and checks its output.

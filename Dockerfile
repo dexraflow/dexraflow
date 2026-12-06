@@ -1,7 +1,8 @@
 # A small generic image. Mount your rules.yaml and a volume for the SQLite file.
 #   docker build -t dexraflow .
 #   docker run --rm dexraflow demo
-#   docker run --rm --env-file .env -v "$PWD/rules.yaml:/data/rules.yaml" -v dexraflow-data:/data dexraflow run
+#   docker run --rm --env-file .env -v "$PWD/rules.yaml:/data/rules.yaml" -v dexraflow-data:/data dexraflow check
+#   docker run -d --restart unless-stopped --env-file .env -v "$PWD/rules.yaml:/data/rules.yaml" -v dexraflow-data:/data dexraflow monitor
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

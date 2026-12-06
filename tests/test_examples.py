@@ -31,3 +31,13 @@ def test_the_custom_check_runs_next_to_the_built_in_checks():
     assert not any(w["email"] == "fresh.lead@example.com" for w in report["would"]) and report["acted"] == []
     readme = (ROOT / "examples/custom-check/README.md").read_text(encoding="utf-8")
     assert "\n".join(out) in readme, "the README's expected output is not what the script prints"
+
+
+def test_the_readme_first_check_output_is_what_check_prints_on_the_demo_requests():
+    example = load("examples/synthetic-failures/run.py")
+    out = []
+    assert example["check"](out.append) == 5                            # reliability failures detected
+    text = "\n".join(out)
+    assert "GTM-001" in text and "Read-only: nothing was changed in the CRM" in text
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert text in readme, "the README's first-check output is not what `dexraflow check` prints"

@@ -198,7 +198,7 @@ def alert_new(engine: Any, new: list[dict], now: str) -> int:
 
 
 def tick(build: Callable[[], Any], *, alerts: bool, out: Out = print, now: Callable[[], datetime] = utcnow,
-         lock: Callable[[Any], Any] | None = None) -> dict:
+         lock: Callable[[Any], Any] | None = None, record: Callable[[dict], Any] | None = None) -> dict:
     """One monitoring round: build the engine, run it as `dexraflow run` would, store the
     outcome, announce new findings, tell people when checking starts or stops working, and
     ping the heartbeat. Returns what `execute` returns."""
@@ -206,16 +206,29 @@ def tick(build: Callable[[], Any], *, alerts: bool, out: Out = print, now: Calla
         engine = build()
     except Exception as e:      # e.g. a broken rules file or settings: a failed round, said plainly
         told = errors.explain(e)
-        out(ui.verdict(f"{now().isoformat(timespec='seconds')} check failed before it started: {told.kind} [{told.code}]", ui.BAD))
-        return {"outcome": health.FAILED, "why": f"{told.kind} [{told.code}]", "new": [], "error": e}
+        why = f"{told.kind} [{told.code}]"
+        out(ui.verdict(f"{now().isoformat(timespec='seconds')} check failed before it started: {why}", ui.BAD))
+        if record is not None:         # so `dexraflow status` shows it
+            try:
+                record(health.run_row("monitor", now(), now(), health.FAILED, why, None, code=told.code))
+            except Exception:
+                pass
+        return {"outcome": health.FAILED, "why": why, "new": [], "error": e}
     storage = engine.ctx.storage
     before = storage.list_runs(limit=1)
     was_failing = bool(before) and before[0].get("outcome") in (health.FAILED, health.PARTIAL)
-    if lock is not None:
-        with lock(storage):
+    try:
+        if lock is not None:
+            with lock(storage):
+                done = execute(engine, "monitor", dry_run=False, now=now)
+        else:
             done = execute(engine, "monitor", dry_run=False, now=now)
-    else:
-        done = execute(engine, "monitor", dry_run=False, now=now)
+    except Exception as e:             # most often another run holds the lock: this round is skipped, and said so
+        told = errors.explain(e)
+        why = f"{told.kind} [{told.code}]"
+        storage.add_run(health.run_row("monitor", now(), now(), health.FAILED, why, None, code=told.code))
+        out(ui.verdict(f"{now().isoformat(timespec='seconds')} this round did not run: {why}", ui.BAD))
+        return {"outcome": health.FAILED, "why": why, "new": [], "error": e}
     result = done["outcome"]
     stamp = now().isoformat(timespec="seconds")
     if result in (health.FAILED, health.PARTIAL):
@@ -246,7 +259,8 @@ def next_wait(every: timedelta, failures_in_a_row: int) -> float:
 
 def monitor(build: Callable[[], Any], rules: dict, *, every_minutes: int | None = None, once: bool = False,
             out: Out = print, sleep: Callable[[float], None] = time.sleep, now: Callable[[], datetime] = utcnow,
-            lock: Callable[[Any], Any] | None = None, rounds: int | None = None) -> int:
+            lock: Callable[[Any], Any] | None = None, rounds: int | None = None,
+            record: Callable[[dict], Any] | None = None) -> int:
     """`dexraflow monitor`: a round now, then one every `every_minutes`, until Ctrl-C or SIGTERM.
     It runs only while this process runs: when the machine sleeps or is off, nothing is checked,
     and `dexraflow status` (or the heartbeat) shows it."""
@@ -267,7 +281,7 @@ def monitor(build: Callable[[], Any], rules: dict, *, every_minutes: int | None 
     out("It checks only while this process runs; `dexraflow status` shows when the last check was.")
     failures, n, last = 0, 0, health.HEALTHY
     while True:
-        done = tick(build, alerts=alerts, out=out, now=now, lock=lock)
+        done = tick(build, alerts=alerts, out=out, now=now, lock=lock, record=record)
         last = done["outcome"]
         failures = failures + 1 if last in (health.FAILED, health.PARTIAL) else 0
         n += 1

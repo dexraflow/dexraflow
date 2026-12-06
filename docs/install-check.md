@@ -9,7 +9,9 @@ Run these in a new virtual environment, from a folder outside the clone so nothi
 by accident.
 
 1. **Python version.** `python --version` shows 3.10, 3.11, 3.12 or 3.13.
-2. **Install.** From a clone: `pip install -e ".[ai,dev]"`. It finishes without errors.
+2. **Install.** `pipx install "git+https://github.com/dexraflow/dexraflow.git"`, or in a virtual
+   environment `pip install "git+https://github.com/dexraflow/dexraflow.git"`, or from a clone
+   `pip install -e ".[ai,dev]"`. It finishes without errors.
 3. **The command exists.** `dexraflow --version` prints the version in `pyproject.toml`.
 4. **The demo runs.** `dexraflow demo --no-delay` ends with "That is the whole flow." and
    exits with code 0. It needs no account or network and writes no file.
@@ -18,8 +20,11 @@ by accident.
 6. **Connectors.** `dexraflow connector list` shows `hubspot`, `hubspot_forms`, `webhook`,
    `slack` and `console` as official, and `generic_webhook` as experimental.
 7. **Tests** (in a clone): `pytest` passes, with no network.
-8. **With a HubSpot account** (optional): `dexraflow doctor` ends with "Ready", and
-   `dexraflow run --dry-run` reports without changing anything.
+8. **Before any check:** `dexraflow status` says "Nothing has run here yet" and exits with 1,
+   and creates no file.
+9. **With a HubSpot account** (optional): `dexraflow connect hubspot` says "HubSpot is
+   connected", `dexraflow check` prints a reliability report without changing anything, and
+   `dexraflow status` then says "Monitoring is working" and exits with 0.
 
 ## Check a release build
 

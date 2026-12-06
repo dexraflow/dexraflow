@@ -40,8 +40,11 @@ ends with what it could not see.
 
 ## Running it
 
-- **It runs where you run it.** There is no scheduler and no hosted service: run
-  `dexraflow run` from cron or a scheduler you choose.
+- **It runs where you run it.** `dexraflow monitor` checks only while its process runs on a
+  machine that is on; there is no hosted service. Keep it running with cron, systemd or Docker
+  ([monitoring.md](monitoring.md)), and use a heartbeat URL to notice when it stops.
+- **Monitoring alerts go to one place:** Slack or the terminal. There is no email or paging
+  integration, and no escalation if nobody reads the message.
 - **Storage is one local SQLite file.** Two runs never work at the same time (a lock), but
   two machines do not share history.
 - **Not on PyPI yet.** Install from a clone. The README's images use paths inside the

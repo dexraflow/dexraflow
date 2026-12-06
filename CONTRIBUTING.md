@@ -33,7 +33,9 @@ network calls, and neither may yours.
 | `dexraflow/suggest.py`, `ask.py`, `providers.py` | Suggest (no AI) and ask (AI behind a provider interface). |
 | `dexraflow/audit.py`, `audit_report.py` | The read-only look-back audit and its outputs. |
 | `dexraflow/cli.py`, `demo.py` | The `dexraflow` command and the built-in demo. |
-| `dexraflow/doctor.py` | The setup check, also run at the start of `dexraflow run`. |
+| `dexraflow/doctor.py` | The setup check, also run at the start of `dexraflow run` and `dexraflow check`. |
+| `dexraflow/health.py`, `monitoring.py` | Run outcomes and monitoring health; `check`, `report`, `status` and `monitor`. |
+| `dexraflow/connect.py` | `dexraflow connect hubspot` and `dexraflow init`: the guided setup. |
 | `dexraflow/errors.py`, `logs.py`, `bugreport.py` | Error codes and masking, the local log file, and `report-bug`. |
 | `dexraflow/http.py`, `lock.py` | Timeouts and retries for outside calls, and the run lock. |
 | `dexraflow/rules_check.py` | Checks `rules.yaml` and names the line and field of a mistake. |

@@ -246,9 +246,9 @@ def test_monitor_says_once_when_checking_stops_working_and_once_when_it_is_back(
 def test_a_broken_setup_is_a_failed_round_not_a_crash(world):
     def bad_build():
         raise ValueError("rules.yaml, line 3: wrong")
-    out = []
-    assert monitoring.tick(bad_build, alerts=True, out=out.append, now=lambda: NOW)["outcome"] == health.FAILED
-    assert "check failed before it started" in out[0]
+    out, rows = [], []
+    assert monitoring.tick(bad_build, alerts=True, out=out.append, now=lambda: NOW, record=rows.append)["outcome"] == health.FAILED
+    assert "check failed before it started" in out[0] and rows[0]["outcome"] == health.FAILED
 
 
 def test_the_heartbeat_is_pinged_only_after_a_successful_round(world, monkeypatch):
@@ -426,3 +426,15 @@ def test_status_and_report_create_nothing_before_the_first_check(tmp_path, monke
     assert cli.main(["status"]) == 1 and cli.main(["report"]) == 1
     assert "Nothing has run here yet" in capsys.readouterr().out
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_round_that_finds_another_run_holding_the_lock_is_recorded_and_the_monitor_goes_on(world, monkeypatch):
+    from dexraflow.lock import RunLock
+    monkeypatch.setattr(monitoring, "heartbeat", lambda *a, **k: False)
+    held = RunLock(world.storage.lock_path())
+    with held:
+        out = []
+        done = monitoring.tick(lambda: fresh(world), alerts=True, out=out.append, now=lambda: NOW,
+                               lock=lambda storage: RunLock(storage.lock_path()))
+    assert done["outcome"] == health.FAILED and "this round did not run" in out[0]
+    assert stored(world).list_runs()[0]["outcome"] == health.FAILED

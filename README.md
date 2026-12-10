@@ -85,8 +85,8 @@ python3 -m venv ~/.venvs/dexraflow && source ~/.venvs/dexraflow/bin/activate
 pip install "git+https://github.com/dexraflow/dexraflow.git"
 ```
 
-On Windows, activate it with `%USERPROFILE%\.venvs\dexraflow\Scripts\activate` instead (not yet
-tested on Windows; see [docs/known-limitations.md](docs/known-limitations.md)).
+On Windows, activate it with `%USERPROFILE%\.venvs\dexraflow\Scripts\activate` instead. For a
+clone on Windows, follow [Installing on Windows](TROUBLESHOOTING.md#installing-on-windows).
 
 The base install has four dependencies (requests, PyYAML, tzdata, and colorama on Windows).
 Extras add what only some commands need: `[terminal]` for the "/" command list, `[ai]` for

@@ -49,6 +49,8 @@ All notable changes to this project are recorded here. The format follows
 - `docs/tally-webhook.md`: step-by-step recipe for sending Tally form fills to the inbound
   webhook (`python -m dexraflow.webhook`), linked from the README.
 - A screen recording of `dexraflow demo --short` at the top of the README's "See it work".
+- Install steps for Windows (PowerShell and Command Prompt) in TROUBLESHOOTING.md, with the
+  usual problems and their fixes (#33).
 
 ### Changed
 

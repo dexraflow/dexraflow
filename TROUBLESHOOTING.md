@@ -169,6 +169,36 @@ everywhere.
 | A command is greyed out with "not ready" beside it | Something it needs is missing here. | Do what the line says, in that order: the package first, then the key, then the rules file. |
 | Odd characters or a frozen prompt in an IDE's output panel | That panel is not a full terminal. | Run `dexraflow` in a real terminal, or use `dexraflow --plain`. |
 
+## Installing on Windows
+
+These steps were checked on Windows 11 in PowerShell, with Python 3.12 and 3.14 (#33). They
+differ from the README's in three places: the `py` launcher, the activate script, and
+PowerShell's script policy.
+
+```powershell
+cd $HOME
+git clone https://github.com/dexraflow/dexraflow.git
+cd dexraflow
+py --list
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -e ".[ai,dev]"
+dexraflow demo --short
+python -m pytest -q
+```
+
+| What you see | Why | What to do |
+|---|---|---|
+| `No suitable Python runtime found` from `py -3.12` | That version is not installed. | `py --list` shows the versions you have; use one of them in place of `3.12`. |
+| `pip install` works, but your prompt does not start with `(.venv)` | The virtual environment was not created or not activated, so pip installed into the global Python. | Fix the step that failed, activate, and install again. `pip uninstall dexraflow` outside the environment removes the global copy. |
+| `.venv\Scripts\Activate.ps1 cannot be loaded because running scripts is disabled` | PowerShell's script policy blocks the activate script. | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` allows it for this window only. In Command Prompt, use `.venv\Scripts\activate.bat`. |
+| The clone is in `C:\WINDOWS\system32` | PowerShell opened as Administrator starts there. | Use a normal (not Administrator) window and clone under your user folder, as above. |
+| `python -m dexraflow` works but `dexraflow` is not found | The environment's `Scripts` folder is not on `PATH`. | Activate the environment first; `python -m dexraflow` works either way. |
+
+A full `pytest` run is slower on Windows than on Linux or macOS (about 17 minutes, against
+under a minute). Python 3.14 installs every dependency, but it is newer than the versions
+Dexraflow is tested on, so `dexraflow doctor` shows a WARN for it.
+
 ## Exit codes
 
 A schedule or a monitor can tell a clean run from one that needs a look.

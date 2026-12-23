@@ -185,3 +185,28 @@ def test_run_dry_run_prints_the_promises_section(world):
     assert "  owner to reply: broken. Stuck requests: covered by no_reply_remind." in text
     assert "    Nothing came out: 3 × owner assigned, and not one reply logged within 1 hour." in text
     assert world.said == []
+
+
+def test_an_owner_whose_assignment_time_is_unknown_still_counts_as_assigned(world):
+    """Salesforce keeps when an owner was assigned only in field history, so its connector gives no
+    time: an owned record must not read as "not one owner assigned", and its reply is still checked."""
+    for i in range(3):
+        cid = world.crm.add_contact(f"owned{i}@example.com", ago(200 + i), owner_id="11", owner_assigned_at=None)
+        world.source.add(f"owned{i}@example.com", ago(200 + i) - timedelta(seconds=5))
+        world.crm.add_reply(cid, "call", ago(190 + i))
+    world.crm.add_contact("queued@example.com", ago(150), owner_id=None)
+    world.source.add("queued@example.com", ago(150) - timedelta(seconds=5))
+    found = promises(world)
+    owner = found["contact_to_owner"]
+    assert not any(f["check"] == "nothing_came_out" for f in owner["findings"])
+    assert owner["status"] == "kept"                       # the queued request is reported by no_owner, not here
+    reply = found["owner_to_reply"]
+    assert reply["status"] == "kept" and reply["findings"] == []
+
+
+def test_owned_requests_with_no_assignment_time_are_still_checked_for_a_reply(world):
+    for i in range(3):
+        world.crm.add_contact(f"quiet{i}@example.com", ago(120 + i), owner_id="11", owner_assigned_at=None)
+        world.source.add(f"quiet{i}@example.com", ago(120 + i) - timedelta(seconds=5))
+    reply = promises(world)["owner_to_reply"]
+    assert reply["status"] == "broken" and [f["check"] for f in reply["findings"]] == ["nothing_came_out"]

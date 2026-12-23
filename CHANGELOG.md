@@ -79,6 +79,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- With Salesforce, the contact-to-owner promise no longer reads "broken: not one owner assigned"
+  on every run. Salesforce gives no time for when an owner was assigned, so an owned record now
+  counts as owned from when it was created, and the owner-to-reply promise is checked for it
+  instead of being skipped (#37).
 - `dexraflow doctor` now checks a Salesforce token with Salesforce (one read-only query): a
   wrong or expired token, or a token for another org than SALESFORCE_ORG_ID, fails instead of
   showing "Ready". The clock line names the connected CRM instead of always HubSpot (#37).

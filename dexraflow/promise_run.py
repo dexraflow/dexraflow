@@ -85,7 +85,13 @@ def _window(p: Promise, rules: dict) -> Promise:
 
 def _time(lead: dict, field: str) -> datetime | None:
     value = lead.get(field)
-    return parse_ts(value) if isinstance(value, str) else value
+    value = parse_ts(value) if isinstance(value, str) else value
+    if value is None and field == "owner_assigned_at" and lead.get("owner_id"):
+        # Some CRMs cannot say when the owner was assigned (Salesforce keeps it only in field history),
+        # but the record has an owner: count it from when the record was created, so it reads as
+        # owned instead of "not one owner assigned", and its reply is still checked.
+        return _time(lead, "created_at")
+    return value
 
 
 def events(p: Promise, leads: Iterable[dict]) -> tuple[list, list]:

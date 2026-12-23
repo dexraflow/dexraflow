@@ -43,7 +43,7 @@ The same path as HubSpot, reusing the existing promise types.
 | How each side is counted | SOQL on the Lead object; queues are ids starting with `00G`. | SOQL on Task and Event; the time is `CreatedDate`, when it was logged. |
 | Fuzzy, with a minimum rate | No | No |
 | What "not kept" looks like | A lead still in a queue after the window. | An owned lead with no logged email, call or meeting after the window. |
-| What it cannot show | When the owner was assigned (field history only). | Replies not logged as a Task or Event. |
+| What it cannot show | When the owner was assigned (field history only): an owned record counts as owned from when it was created. | Replies not logged as a Task or Event. |
 
 The form fill that starts the path belongs to the lead source (`form_to_contact`).
 

@@ -11,10 +11,13 @@ How the counts fit together:
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import html
+from pathlib import Path
 from statistics import median
 from typing import Callable
 
 from . import ui
+from .audit_report import CSS
 from .storage import Storage
 from .util import elapsed, parse_ts, utcnow
 
@@ -198,3 +201,69 @@ def present(c: dict, with_next: bool = True) -> str:
     return "\n".join(ui.result(text, tone, _metrics(c), summary_title=f"Dexraflow scorecard, last {c['days']} days",
                                follow=("Worth following up", follow), details=_breakdown(c),
                                next_command=command, next_why=why))
+
+
+def write_html(c: dict, path: Path | str) -> None:
+    """One self-contained HTML page from `scorecard.weekly()`.
+    It loads nothing from the network. The file contains contact data."""
+    e = html.escape
+    summary, _ = verdict(c)
+    out = [
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+        "<title>Dexraflow scorecard</title>",
+        f"<style>{CSS}</style></head><body><main>",
+        f"<h1>Dexraflow scorecard, last {e(str(c['days']))} days</h1>",
+        f"<p class='sub'>{e(summary)}</p>",
+        "<p class='warn'>This file contains contact data (email addresses). Keep it on your machine and share it with care.</p>",
+        "<h2>Summary</h2><table>",
+        f"<tr><td>Demo requests received</td><td class='n'>{c['received']}</td></tr>",
+        f"<tr><td>Reached the CRM</td><td class='n'>{c['reached_crm']} ({e(c['reached_share'])}; {c['created_by_dexraflow']} created by Dexraflow)</td></tr>",
+        f"<tr><td>Median time to owner</td><td class='n'>{e(c['median_owner'])}</td></tr>",
+        f"<tr><td>Median time to first reply</td><td class='n'>{e(c['median_reply'])}</td></tr>",
+        f"<tr><td>Answered inside {e(c['window'])}</td><td class='n'>{c['answered_inside_n']} ({e(c['answered_inside'])})</td></tr>",
+        f"<tr><td>Caught by Dexraflow</td><td class='n'>{e(_caught(c))}</td></tr>",
+        f"<tr><td>Still with no logged reply</td><td class='n'>{c['waiting_total']}</td></tr>",
+        "</table>",
+    ]
+    for title, rows in (("By owner", c["by_owner"]), ("By form", c["by_form"])):
+        if rows:
+            out.append(f"<h2>{e(title)} (answered inside {e(c['window'])})</h2>")
+            out.append("<div class='scroll'><table><tr><th>Name</th><th class='n'>Inside</th><th class='n'>Requests</th><th class='n'>Share</th></tr>")
+            out += [
+                f"<tr><td>{e(r['name'])}</td><td class='n'>{r['inside']}</td><td class='n'>{r['requests']}</td><td class='n'>{e(r['share'])}</td></tr>"
+                for r in rows
+            ]
+            out.append("</table></div>")
+    if c["did"]:
+        out.append("<h2>What Dexraflow did (actions; an undone action still counts as done)</h2>")
+        out.append("<table><tr><th>Action</th><th class='n'>Count</th></tr>")
+        out += [f"<tr><td>{e(name.replace('_', ' '))}</td><td class='n'>{n}</td></tr>" for name, n in c["did"]]
+        total_note = f" (of these, {c['actions_undone']} undone afterwards)" if c["actions_undone"] else ""
+        out.append(f"<tr><td><b>total</b></td><td class='n'><b>{c['actions_done']}</b>{e(total_note)}</td></tr></table>")
+    if c["older_requests_acted_on"]:
+        out.append(
+            f"<p class='sub'>Not counted above: actions in this period on "
+            f"{e(_plural(c['older_requests_acted_on'], 'older request'))}, "
+            f"received before the last {e(str(c['days']))} days.</p>"
+        )
+    if c["blocked"]:
+        out.append(f"<p class='warn'>Blocked by a missing CRM permission: {c['blocked']}</p>")
+    if c["pending"]:
+        out.append("<h2>Waiting for your approval</h2><div class='scroll'><table><tr><th>ID</th><th>Email</th><th>Action</th></tr>")
+        out += [
+            f"<tr><td>{e(str(p['id']))}</td><td>{e(p['email'] or '')}</td><td>{e(p['text'])}</td></tr>"
+            for p in c["pending"]
+        ]
+        out.append("</table></div>")
+    if c["waiting"]:
+        out.append("<h2>Requests still with no logged reply</h2><div class='scroll'><table><tr><th>Email</th><th>Owner</th><th class='n'>Waiting</th></tr>")
+        out += [
+            f"<tr><td>{e(w['email'])}</td><td>{e(w['owner'])}</td><td class='n'>{e(w['waiting'])}</td></tr>"
+            for w in c["waiting"][:15]
+        ]
+        out.append("</table></div>")
+        if c["waiting_total"] > 15:
+            out.append(f"<p class='sub'>and {c['waiting_total'] - 15} more</p>")
+    out.append("</main></body></html>")
+    Path(path).write_text("\n".join(out), encoding="utf-8")

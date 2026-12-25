@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow scorecard --html FILE`: write the scorecard as one self-contained HTML page from
+  `scorecard.weekly()`, with escaped CRM text and no external scripts, fonts or images (#83).
 - `dexraflow recovery detect --notify` (experimental): one Slack message when the same step of an
   n8n workflow keeps failing with the same cause, 3 runs in the last 24 hours by default
   (`--alert-after`, `--lookback-hours`). It names the workflow, the step and what to fix, never a

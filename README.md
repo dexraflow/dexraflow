@@ -777,7 +777,7 @@ and the write guard allow it.
 | `dexraflow run` | `--dry-run` | Follow demo requests and act on the stuck ones. |
 | `dexraflow apply <id>` | `--force` | Do a suggested, blocked or failed action. `--force` retries one that was interrupted, after you checked the record. |
 | `dexraflow undo <id>` | | Undo an owner change or a reminder. |
-| `dexraflow scorecard` | `--days N` (7), `--json` | What happened over the last days. |
+| `dexraflow scorecard` | `--days N` (7), `--json`, `--html FILE` | What happened over the last days. |
 | `dexraflow audit` | `--days N` (90), `--html FILE`, `--csv FILE`, `--summary`, `--exclude-domain DOMAIN`, `--deal-rate RATE`, `--deal-value AMOUNT`, `--fresh`, `--no-save`, `--details` | The read-only look-back. |
 | `dexraflow suggest` | `list`, `apply <id> [owner]`, `undo [n]`, `history` | Rule changes from your history, without AI. |
 | `dexraflow ask "<request>"` | `undo [n]` | Rule changes in plain words. |

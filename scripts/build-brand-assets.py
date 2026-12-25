@@ -21,11 +21,11 @@ SRC, OUT = ROOT / "docs" / "assets" / "src", ROOT / "docs" / "assets"
 
 # output file, source file, theme, width and height in CSS pixels, scale
 IMAGES = [
-    ("banner-light.png", "banner.html", "light", 800, 240, 2),
-    ("banner-dark.png", "banner.html", "dark", 800, 240, 2),
+    ("banner-light.png", "banner.html", "light", 1280, 480, 2),
+    ("banner-dark.png", "banner.html", "dark", 1280, 480, 2),
     ("how-it-works-light.png", "diagram.html", "light", 1080, 480, 2),
     ("how-it-works-dark.png", "diagram.html", "dark", 1080, 480, 2),
-    ("social-preview.png", "social-preview.html", "light", 1280, 640, 1),
+    ("social-preview.png", "social-preview.html", "dark", 1280, 640, 1),
 ]
 
 

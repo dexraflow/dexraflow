@@ -8,6 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow recovery` (experimental): approval-based repair of the HubSpot side of an n8n
+  workflow that stopped half-way. It reads the n8n execution and the contact, proposes missing
+  properties, a missing owner or a missing follow-up task as one exact plan, and writes only
+  after `recovery approve`. It reads HubSpot again before each write and back after it, never
+  resends a write whose answer was lost, and never resumes the n8n workflow. New settings:
+  `N8N_API_URL`, `N8N_API_KEY` and the optional `HUBSPOT_WRITE_TOKEN`. New error codes: DX106,
+  DX206, DX303 and DX603. Try it offline with `dexraflow recovery demo`.
 - `dexraflow run` and `run --dry-run` check the promises the connected CRM and lead sources
   declare (form fill to contact, contact to owner, owner to reply) and list each as kept,
   broken or not checked in a new Promises section. Windows come from rules.yaml; a stuck step

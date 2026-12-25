@@ -60,7 +60,8 @@ dexraflow check     # the first reliability check; read-only
 | The log | `dexraflow.log` (`DEXRAFLOW_LOG=off` for none). Keys and tokens are masked in it. |
 
 Nothing is sent anywhere except to HubSpot, your Slack webhook if you set one, your heartbeat
-URL if you set one, and the AI provider only if you use `dexraflow ask`. There is no telemetry.
+URL if you set one, your n8n if you use `dexraflow recovery`, and the AI provider only if you use
+`dexraflow ask`. There is no telemetry.
 
 ## What it checks
 

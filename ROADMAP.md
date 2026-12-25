@@ -11,6 +11,7 @@ What is planned, roughly in order. Nothing here is a promise or a date.
 | Ask: change rules in plain words | Done |
 | Connector kit: contracts, contract tests, scaffold and check commands | Done |
 | Look-back audit: what was lost before Dexraflow was installed | Done |
+| Recovery of half-finished n8n-to-HubSpot workflows, with approval ([docs](docs/recovery/README.md)) | Experimental: not yet used on real accounts |
 | Salesforce connector ([#37](https://github.com/dexraflow/dexraflow/issues/37), help wanted) | Planned |
 | Say why a lead went missing (which sync or workflow failed) | Planned |
 | Postgres storage | Planned |

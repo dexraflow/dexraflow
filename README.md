@@ -1,19 +1,20 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
-  <img src="docs/assets/banner-light.png" width="800" alt="Dexraflow. Catch and fix the demo requests nobody answered.">
+  <img src="docs/assets/banner-light.png" width="800" alt="Dexraflow. Self-healing infrastructure for GTM systems.">
 </picture>
 
-**Dexraflow — Open-source reliability infrastructure for GTM engineers.**
+**Dexraflow — Self-healing infrastructure for GTM systems.**
 
-Detect silent failures across your GTM workflows, starting with HubSpot inbound leads.
+Find what failed silently, approve the exact repair, and check that it worked. Open source, for GTM
+engineers, starting with HubSpot inbound leads and n8n workflows.
 
 <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dexraflow/dexraflow/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1a1f&color=0b6e69" alt="CI"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-0b6e69?style=flat-square&labelColor=0f1a1f" alt="MIT licence"></a>
 <img src="https://img.shields.io/badge/python-3.10%20to%203.13-0b6e69?style=flat-square&labelColor=0f1a1f" alt="Python 3.10 to 3.13">
 
-**What it is:** a command-line tool that checks your GTM workflows for silent failures. It
-starts with inbound demo requests: it follows each one from the form to the first logged reply
-in HubSpot and tells you which got stuck.<br>
+**What it is:** a command-line tool that finds silent failures in your GTM workflows and helps you
+fix them. It follows each inbound demo request from the form to the first logged reply in HubSpot,
+tells you which got stuck, and can fix them by your rules. Every fix is off until you turn it on.<br>
 **Who it is for:** GTM and RevOps engineers whose demo requests arrive through HubSpot forms,
 or through any tool that can send a webhook. Salesforce can be read too (experimental).<br>
 **New, and experimental:** it can also [repair](#recover-a-half-finished-workflow-experimental) a

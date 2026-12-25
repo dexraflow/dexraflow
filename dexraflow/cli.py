@@ -64,7 +64,7 @@ from .engine import ActionError, Context, Engine
 from .lock import RunLock
 from .notify import get_notifier
 from .providers import MissingKey, Provider, ProviderError, get_provider
-from .scorecard import present, weekly
+from .scorecard import present, weekly, write_html as write_scorecard_html
 from .sources import get_sources
 from .storage import Storage, open_storage
 from .suggest import find_proposals, format_proposal, with_owner
@@ -569,6 +569,7 @@ def _parser() -> argparse.ArgumentParser:
     s = add("scorecard", "what happened over the last days")
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--json", action="store_true")
+    s.add_argument("--html", metavar="FILE", help="write a one-page report (contains contact data)")
     au = add("audit", "look back: what was lost before Dexraflow was installed (read-only)")
     au.add_argument("--days", type=int, default=90, help="how far back to look, 7 to 365 (default 90)")
     au.add_argument("--html", metavar="FILE", help="write a one-page report (contains contact data)")
@@ -689,7 +690,14 @@ def _dispatch(a: argparse.Namespace) -> int:
                                   lock=lambda storage: RunLock(storage.lock_path()), record=record)
     if a.command == "scorecard":
         data = weekly(open_storage(), load_rules(path), days=a.days)
-        print(json.dumps(data, indent=2, default=str) if a.json else present(data))
+        if a.html:
+            write_scorecard_html(data, a.html)
+        if a.json:
+            print(json.dumps(data, indent=2, default=str))
+        else:
+            print(present(data))
+            if a.html:
+                print(f"\nWrote {a.html}. It contains contact data: keep it on your machine.")
         return 0
     if a.command == "suggest" and a.args[:1] in (["undo"], ["history"]):
         return cmd_suggest(a.args, open_storage(), {}, path)

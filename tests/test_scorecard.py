@@ -1,7 +1,7 @@
 """The scorecard, from stored history."""
 from datetime import timedelta
 
-from dexraflow.scorecard import render, weekly
+from dexraflow.scorecard import render, weekly, write_html
 from tests.conftest import NOW, ago
 
 
@@ -64,3 +64,50 @@ def test_caught_adds_up_with_the_list_of_what_was_done_and_undone_still_counts(w
     assert (earlier["received"], earlier["caught"], earlier["actions_done"], earlier["did"]) == (0, 0, 0, [])
     assert "Caught by Dexraflow           0 requests" in text and "What Dexraflow did" not in text
     assert "Not counted above: actions in this period on 2 older requests, received before the last 7 days." in text
+
+
+def test_scorecard_html_matches_numbers_and_escapes_crm_text(world, tmp_path):
+    bad = "<script>alert(1)</script>"
+    world.crm._owners["99"] = bad
+    a = world.lead("fast@example.com", 300, owner="99", source=f"demo-{bad}")
+    world.crm.add_reply(a, "call", ago(280))
+    world.lead(f"{bad}@example.com", 200, owner="99", source="web")
+    world.rules["actions"]["escalate"] = "suggest"
+    engine = world.engine()
+    engine.run(NOW)
+    c = weekly(world.storage, world.rules, NOW, describe=engine.describe)
+    out = tmp_path / "scorecard.html"
+    write_html(c, out)
+    page = out.read_text(encoding="utf-8")
+    assert f"Dexraflow scorecard, last {c['days']} days" in page
+    assert f">{c['received']}<" in page
+    assert f">{c['reached_crm']} ({c['reached_share']}; {c['created_by_dexraflow']} created by Dexraflow)<" in page
+    assert f">{c['median_reply']}<" in page
+    assert f">{c['answered_inside_n']} ({c['answered_inside']})<" in page
+    assert f">{c['waiting_total']}<" in page
+    assert "This file contains contact data" in page
+    assert "<script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert "http://" not in page and "https://" not in page
+
+
+def test_scorecard_html_empty_period(world, tmp_path):
+    c = weekly(world.storage, world.rules, NOW - timedelta(days=30))
+    out = tmp_path / "empty.html"
+    write_html(c, out)
+    page = out.read_text(encoding="utf-8")
+    assert "No demo requests arrived" in page
+    assert "n/a" in page
+
+
+def test_cli_scorecard_html_writes_file(world, tmp_path, monkeypatch, capsys):
+    from dexraflow import cli
+    (tmp_path / "rules.yaml").write_text(world.rules_path.read_text(encoding="utf-8"), encoding="utf-8")
+    out = tmp_path / "scorecard.html"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEXRAFLOW_DB", str(tmp_path / "dexraflow.db"))
+    code = cli.main(["scorecard", "--html", str(out)])
+    assert code == 0
+    assert out.exists()
+    assert "<!doctype html>" in out.read_text(encoding="utf-8")
+    assert f"Wrote {out}. It contains contact data" in capsys.readouterr().out

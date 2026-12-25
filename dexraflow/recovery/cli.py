@@ -1,0 +1,439 @@
+"""`dexraflow recovery ...`: look, propose, approve, apply.
+
+Exit codes: 0 done, or nothing left to recover; 1 an error, or a refused or failed correction;
+4 not enough evidence, or an outcome that could not be confirmed; 5 unfinished outcomes found.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import re
+import sys
+import time
+from typing import Any, Callable
+
+from .. import ui
+from ..config import db_path
+from ..errors import DexraflowError, mask
+from ..util import parse_ts
+from . import classify as c
+from . import ledger as L
+from . import policy as policies
+from .model import COMPLETE, INCOMPLETE, REPORTED_SUCCESS, UNKNOWN, Execution
+
+Out = Callable[[str], None]
+ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
+WITH_PLAN = ("show", "approve", "reject", "cancel", "apply")
+EXIT_UNSURE, EXIT_FOUND = 4, 5
+SCOPE = "Dexraflow repairs the HubSpot record. It does not resume or change the n8n workflow."
+DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "report", "purge")
+
+
+def add_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("action", choices=ACTIONS, help="what to do; `demo` needs no account")
+    p.add_argument("target", nargs="?", metavar="RP-ID|FILE", help="the plan, such as RP-1001; for validate, the policy file")
+    p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at")
+    p.add_argument("--policy", metavar="FILE", help="the recovery policy")
+    p.add_argument("--by", metavar="NAME", help="who approves or rejects (default: your user name on this computer)")
+    p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
+    p.add_argument("--reason", metavar="TEXT", help="why a plan is rejected or cancelled")
+    p.add_argument("--dry-run", action="store_true", help="apply: check everything again and write nothing")
+    p.add_argument("--lookback-hours", type=int, default=24, metavar="N", help="detect: how far back, 1 to 336 (default 24)")
+    p.add_argument("--limit", type=int, default=50, metavar="N", help="detect: at most this many executions, 1 to 200 (default 50)")
+    p.add_argument("--include-success", action="store_true", help="detect: also check executions that n8n calls successful")
+    p.add_argument("--every", type=int, metavar="MINUTES", help="detect: look again every 5 to 1440 minutes until stopped")
+    p.add_argument("--notify", action="store_true", help="plan: tell your Slack channel that a plan waits (no values, no names)")
+    p.add_argument("--days", type=int, default=90, metavar="N", help="purge: remove the values of what was settled longer ago than this (default 90)")
+    p.add_argument("--json", action="store_true", help="print the result as JSON")
+    p.add_argument("--no-delay", action="store_true", help="demo: print everything at once")
+
+
+def text(value: Any, limit: int = 160) -> str:
+    """Text from outside, safe to print: no control characters, no secrets, one line."""
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+", " ", mask(value)).strip()
+    return s if len(s) <= limit else s[:limit - 3] + "..."
+
+
+def shown(value: str) -> str:
+    """A value that will be written, whole and unambiguous: quoted, with every character that
+    does not print spelled out."""
+    return "".join(x if x.isprintable() else x.encode("unicode_escape").decode() for x in json.dumps(value, ensure_ascii=False))
+
+
+def plan_id(word: str | None) -> int:
+    m = re.fullmatch(r"(?:RP-)?(\d+)", (word or "").strip(), re.I)
+    if not m:
+        raise DexraflowError("DX602", "Name the plan, such as RP-1001", fix="List the plans with `dexraflow recovery status`.")
+    return int(m[1])
+
+
+def _need(a: argparse.Namespace, *names: str) -> None:
+    missing = [f"--{n.replace('_', '-')}" for n in names if not getattr(a, n)]
+    if missing:
+        raise DexraflowError("DX602", f"`dexraflow recovery {a.action}` needs {' and '.join(missing)}")
+
+
+# ---------------------------------------------------------------- running
+def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = input, engine: Any = None) -> int:
+    if a.action == "demo":
+        from .demo import run_demo
+        return run_demo(out=out, pace=not a.no_delay)
+    if a.action == "validate":
+        return cmd_validate(a.target or a.policy, a.json, out)
+    if a.action == "inspect" and not a.policy:
+        _need(a, "execution_id")
+        from .n8n import N8nEvidence
+        return show_evidence((engine.source if engine else N8nEvidence.from_env()).execution(a.execution_id), a.json, out)
+    if a.action in ("status", "history", "report", "purge") and engine is None and not db_path().exists():
+        out(json.dumps({"operations": [], "plans": []}) if a.json else "No recovery has run here yet. See it first with `dexraflow recovery demo`.")
+        return 0
+    if engine is None:
+        from .engine import RecoveryEngine
+        from .hubspot import HubSpotDestination
+        from .n8n import N8nEvidence
+        nothing: Any = None
+        remote = a.action not in DATABASE_ONLY
+        engine = RecoveryEngine(N8nEvidence.from_env() if remote else nothing,
+                                HubSpotDestination.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else nothing, L.Ledger(db_path()))
+    by = (a.by or "").strip() or getpass.getuser()
+    if a.action == "inspect":
+        _need(a, "execution_id")
+        return cmd_inspect(engine, policies.load(a.policy), a.execution_id, a.json, out)
+    if a.action == "detect":
+        _need(a, "policy")
+        return cmd_detect(engine, a, out)
+    if a.action == "plan":
+        _need(a, "execution_id", "policy")
+        return cmd_plan(engine, policies.load(a.policy), a.execution_id, a.json, out, a.notify)
+    if a.action in WITH_PLAN:
+        n = plan_id(a.target)
+        if a.action == "show":
+            p = engine.ledger.plan(n)
+            out(json.dumps(p, indent=2) if a.json else "\n".join(proposal(p)))
+            return 0
+        if a.action == "approve":
+            return cmd_approve(engine, n, by, a.confirm, a.json, out, ask)
+        if a.action == "apply":
+            return cmd_apply(engine, n, a.dry_run, a.json, out)
+        p = engine.reject(n, by, text(a.reason or ""), cancel=a.action == "cancel")
+        out(json.dumps({"plan": f"RP-{n}", "status": p["status"]}) if a.json else f"RP-{n} is closed. Whether it was written is not known: check the contact in HubSpot." if p["status"] == L.UNRESOLVED else
+            f"RP-{n} is {p['status']}. Nothing was written to HubSpot.")
+        return 0
+    if a.action == "purge":
+        if not 1 <= a.days <= 3650:
+            raise DexraflowError("DX602", "--days must be 1 to 3650")
+        rows = engine.ledger.purge(a.days)
+        out(json.dumps({"purged": rows}) if a.json else f"Removed the values of {ui.plural(rows, 'settled record')} older than {a.days} days. "
+            "What was done is still known, so nothing is repeated.")
+        return 0
+    if a.action == "history":
+        rows = engine.ledger.events(plan_id(a.target) if a.target else None)
+        out(json.dumps(rows, indent=2) if a.json else "\n".join(_event(e) for e in rows) or "Nothing has happened yet.")
+        return 0
+    return cmd_status(engine.ledger, a.json, out) if a.action == "status" else cmd_report(engine.ledger, a.json, out)
+
+
+def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
+    if not path:
+        raise DexraflowError("DX602", "Name the policy file: dexraflow recovery validate policy.yaml")
+    try:
+        p = policies.load(path)
+    except policies.PolicyError as e:
+        if not e.problems:
+            raise
+        rows = [{"line": x.line, "field": x.field, "problem": x.message} for x in e.problems]
+        out(json.dumps({"valid": False, "problems": rows}, indent=2) if as_json else
+            "\n".join([ui.verdict(f"The policy is not valid: {ui.plural(len(rows), 'problem')}.", ui.BAD), ""] + [f"  {text(x.text(path), 400)}" for x in e.problems]))
+        return 1
+    if as_json:
+        out(json.dumps({"valid": True, "policy": p.name, "version": p.version, "digest": p.digest, "allowed_actions": p.allowed_actions, "allowed_fields": p.allowed_fields}))
+        return 0
+    out(ui.verdict(f"The policy {p.name} (version {p.version}) is valid.", ui.GOOD))
+    out(f"  It can propose: {', '.join(p.allowed_actions)}" + (f" ({', '.join(p.allowed_fields)})" if p.allowed_fields else ""))
+    out("  It writes nothing by itself. " + ("Every write needs an approval." if p.mode == "approval_required" else "Its plans cannot be approved (read_only)."))
+    if not p.correlation:
+        out("  Tip: set `subject.correlation`, so that later executions about other leads can be told apart.")
+    return 0
+
+
+def _steps(ex: Execution) -> list[str]:
+    word = {REPORTED_SUCCESS: "reported success", "NOT_EXECUTED": "did not run", "FAILED": "failed", UNKNOWN: "no reliable record"}
+    rows = []
+    for name in ex.known_steps or list(ex.steps):
+        s = ex.step(name)
+        why = f": {text(s.error.message, 90)}" if s.error else f" ({len(s.items)} items)" if s.batch else ""
+        rows.append(f"  {text(name, 32):<33} {word[s.state]}{why}")
+    return rows
+
+
+def show_evidence(ex: Execution, as_json: bool, out: Out) -> int:
+    if as_json:
+        out(json.dumps({"execution": ex.id, "workflow": ex.workflow_id, "name": ex.workflow_name, "version": ex.workflow_version, "fingerprint": ex.fingerprint,
+                        "status": ex.status, "readable": ex.readable, "why_unreadable": ex.why_unreadable, "retry_of": ex.retry_of,
+                        "steps": [{"name": n, "state": ex.step(n).state, "error": ex.step(n).error and vars(ex.step(n).error)} for n in ex.known_steps]}, indent=2))
+    else:
+        out(ui.heading(f"n8n execution {text(ex.id)} of {text(ex.workflow_name or ex.workflow_id)}: {ex.status}"))
+        out("\n".join(_steps(ex)) if ex.readable else f"  Its detail cannot be read: {ex.why_unreadable}.")
+        out("\nThis is only what n8n says. A reported success is not a proof. HubSpot was not checked: add --policy FILE.")
+    return 0 if ex.readable else EXIT_UNSURE
+
+
+MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN)}
+
+
+def _found(result: Any) -> list[str]:
+    rows = []
+    for f in result.findings:
+        word, tone = MARK[f.verification]
+        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}.")
+        if f.failure_class and f.verification != COMPLETE:
+            rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
+        if f.wait_until:
+            rows.append(f"        look again after {f.wait_until:%Y-%m-%d %H:%M} UTC")
+        if f.recovery not in ("NONE", ""):
+            rows.append(f"        recovery so far: {f.recovery.replace('_', ' ').lower()}")
+    return rows
+
+
+def _as_json(result: Any) -> dict:
+    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "failure_class", "recoverable", "human_required", "expected", "evidence")
+    return {"execution": result.execution.id, "workflow": result.execution.workflow_id, "contact": result.object_id, "not_covered": result.not_covered,
+            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
+
+
+def _code(results: list) -> int:
+    states = {f.verification for r in results for f in r.findings}
+    return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {COMPLETE} else 0
+
+
+def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out) -> int:
+    r = engine.inspect(policy, execution_id)
+    if as_json:
+        out(json.dumps(_as_json(r), indent=2))
+        return _code([r])
+    out(ui.heading(f"What n8n says about execution {text(r.execution.id)} ({r.execution.status})"))
+    out("\n".join(_steps(r.execution)) if r.execution.readable else f"  Its detail cannot be read: {r.execution.why_unreadable}.")
+    out("\n" + ui.heading(f"What HubSpot shows{f' (contact {r.object_id})' if r.object_id else ''}"))
+    out("\n".join(_found(r)))
+    out("\nRead-only: nothing was written to HubSpot or n8n.")
+    if any(f.recoverable for f in r.findings):
+        out(ui.next_line(f"dexraflow recovery plan --execution-id {text(r.execution.id)} --policy {text(policy.path)}", "propose a correction"))
+    return _code([r])
+
+
+def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
+    for name, lo, hi in (("lookback_hours", 1, 336), ("limit", 1, 200), ("every", 5, 1440)):
+        v = getattr(a, name)
+        if v is not None and not lo <= v <= hi:
+            raise DexraflowError("DX602", f"--{name.replace('_', '-')} must be {lo} to {hi}")
+    policy, first = policies.load(a.policy), True
+    while True:
+        try:
+            found, complete = engine.detect(policy, a.lookback_hours, a.limit, a.include_success)
+        except DexraflowError as e:
+            if first or not a.every:                # a wrong setting should stop at once, an outage later should not
+                raise
+            print(f"This round failed, the next is in {a.every} minutes: {text(e, 260)}", file=sys.stderr)
+            time.sleep(a.every * 60)
+            continue
+        first = False
+        code = _code(found) or (0 if complete else EXIT_UNSURE)
+        if a.json:
+            out(json.dumps({"complete": complete, "executions": [_as_json(r) for r in found]}, indent=2))
+        else:
+            open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
+            out(ui.verdict(f"{ui.plural(len(found), 'execution')} looked at in the last {a.lookback_hours} hours, {len(open_ones)} not confirmed complete.",
+                           ui.WARN if open_ones else ui.GOOD))
+            for r in open_ones:
+                out(f"\nExecution {text(r.execution.id)}" + (f", contact {r.object_id}" if r.object_id else ""))
+                out("\n".join(_found(r)))
+            if not complete:
+                out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
+            if not a.include_success:
+                out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
+        if not a.every:
+            return code
+        time.sleep(a.every * 60)
+
+
+# ---------------------------------------------------------------- the proposal
+def proposal(p: dict) -> list[str]:
+    b = p["body"]
+    rp = f"RP-{p['id']}"
+    if b.get("purged"):
+        return [f"{rp}: {p['status']}. Its values were removed by `recovery purge`."]
+    w = b["workflow"]
+    out = [ui.heading(f"{rp}: proposed recovery ({p['status'].replace('_', ' ')})"),
+           f"  {'Workflow':<18} {text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}",
+           f"  {'Record':<18} HubSpot contact {b['record']['id']} in account {b['record']['account']}",
+           f"  {'Policy':<18} {b['policy']['name']}, version {b['policy']['version']}", "",
+           ui.heading("What already worked (not repeated)")] + [f"  {text(s)}" for s in b["succeeded"] or ["nothing"]]
+    for i, a in enumerate(b["actions"], 1):
+        cls = c.CLASSES[a["failure_class"]]
+        out += ["", ui.heading(f"Change {i}: {a['label']}")]
+        if a["kind"] == "create_follow_up_task":
+            out.append(f"  create the task {shown(a['expected']['subject'])}" + (f" for owner {text(a['task_owner'])}" if a.get("task_owner") else ", without an owner"))
+            if a["expected"]["body"]:
+                out.append(f"  with the note {shown(a['expected']['body'])}")
+        for x in a["changes"] if a["kind"] != "create_follow_up_task" else []:
+            out.append(f"  {x['field']}: {shown(str(x['before'])) if x['before'] else 'empty'} -> {shown(x['after'])}")
+        out += [f"  {'Why it is needed':<18} {text(a['explanation'], 260)}.", f"  {'What went wrong':<18} {cls.title}. {text('; '.join(a['evidence']), 260)}",
+                f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
+    out += ["", ui.heading("Why this is considered safe"),
+            "  HubSpot was read directly, and shows these values missing and unchanged since the execution started.",
+            "  No later execution is about this contact. All of it is checked again right before writing,",
+            "  and any difference stops the plan. HubSpot has no conditional write, so a change in the",
+            "  moment between that last check and the write would not be seen."]
+    if b["preconditions"]:
+        out.append(f"  It also requires: {', '.join(f'{k} = {text(v)}' for k, v in b['preconditions'])}.")
+    if b["remaining"] or b["not_covered"]:
+        out += ["", ui.heading("Not fixed by this plan")] + [f"  {r['label']}: {text(r['why'], 260)}." for r in b["remaining"]]
+        out += [f"  n8n step {text(n)}: did not finish, and the policy does not cover it." for n in b["not_covered"]]
+    out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.CLASSES[a["failure_class"]].defect for a in b["actions"])]
+    if p["approval"]:
+        out += ["", f"Approved by {text(p['approval']['by'])} at {p['approval']['at'][:16]} UTC, valid until {p['approval']['expires_at'][:16]} UTC."]
+    if p["result"]:
+        out += ["", f"Outcome: {text(p['result'], 300)}."]
+    return out + ["", f"Code of exactly this plan: {p['digest'][:12]}", SCOPE]
+
+
+def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False) -> int:
+    plan, result, new = engine.plan(policy, execution_id)
+    if as_json:
+        out(json.dumps({"plan": plan, "new": new, **_as_json(result)}, indent=2))
+        return 0 if plan or not _code([result]) else EXIT_UNSURE
+    if plan is None:
+        done = _code([result]) == 0
+        out(ui.verdict("Nothing to recover: HubSpot shows every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
+        out("\n".join(_found(result)))
+        return 0 if done else EXIT_UNSURE
+    out("\n".join(proposal(plan)))
+    out("")
+    if policy.mode == "read_only":
+        out("The policy is read_only, so this plan cannot be approved. Nothing was written.")
+        return 0
+    out("Nothing was written. This is a proposal" + ("." if new else ", the same one as before."))
+    if plan["status"] == L.WAITING:
+        out(ui.next_line(f"dexraflow recovery approve RP-{plan['id']}", "review and decide"))
+    if notify and new:
+        from ..notify import get_notifier
+        sent = get_notifier().send(f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({ui.plural(len(plan['body']['actions']), 'change')} to one "
+                                   f"HubSpot contact, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`")
+        out("The channel was told." if sent else "The message could not be sent. The plan is stored all the same.")
+    return 0
+
+
+def cmd_approve(engine: Any, n: int, by: str, confirm: str | None, as_json: bool, out: Out, ask: Callable[[str], str]) -> int:
+    p = engine.ledger.plan(n)
+    if confirm is None:
+        if as_json or not sys.stdin.isatty() and ask is input:
+            raise DexraflowError("DX303", "An approval needs a person who has seen the plan", "This is not an interactive terminal.",
+                                 f"Look at it with `dexraflow recovery show RP-{n}`, then approve it with --confirm and the code printed there.")
+        out("\n".join(proposal(p)))
+        out("")
+        answer = ask(f"Approve exactly this, as {text(by)}? Type RP-{n} to approve, anything else to stop: ")
+        if answer.strip().upper() != f"RP-{n}":
+            out("Not approved. Nothing changed.")
+            return 1
+        confirm = p["digest"][:12]
+    p = engine.approve(n, by, confirm.strip().lower())
+    if as_json:
+        out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "approval": p["approval"]}))
+        return 0
+    out(ui.verdict(f"RP-{n} is approved by {text(by)} until {parse_ts(p['approval']['expires_at']):%Y-%m-%d %H:%M} UTC.", ui.GOOD))
+    out("Nothing has been written yet.")
+    out(ui.next_line(f"dexraflow recovery apply RP-{n}", "make the correction and read it back"))
+    return 0
+
+
+WORDS = {"recovered": ("RECOVERED", ui.GOOD), "not_needed": ("ALREADY DONE", ui.GOOD), "failed": ("FAILED", ui.BAD), "unresolved": ("UNCERTAIN", ui.WARN),
+         "unverified": ("NOT VERIFIED", ui.WARN), "not_attempted": ("NOT ATTEMPTED", ui.WARN)}
+
+
+def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> int:
+    if dry_run:
+        p, rows, problem = engine.check_apply(n)
+        ok = not problem
+        if as_json:
+            out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "dry_run": True, "write_permission_checked": False, "would_write": any(r["state"] == "ready" for r in rows) and ok, "problem": problem, "actions": rows}, indent=2))
+        else:
+            out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 260)}."), ui.GOOD if ok else ui.WARN))
+            out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 260)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
+        return 0 if ok else EXIT_UNSURE
+    r = engine.apply(n)
+    if as_json:
+        out(json.dumps({"plan": f"RP-{n}", **r}, indent=2))
+    else:
+        good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
+        out(ui.verdict(f"RP-{n}: " + {L.DONE: "recovered, and verified in HubSpot.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
+                                     L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. Please check the contact by hand.",
+                                     L.APPLYING: "sent, but not verified yet."}[r["status"]], ui.GOOD if good else ui.WARN if unsure else ui.BAD))
+        if r.get("note"):
+            out(f"  {r['note']}")
+        for x in r["results"]:
+            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}")
+        if r["status"] == L.APPLYING:
+            out(ui.next_line(f"dexraflow recovery apply RP-{n}", "only reads: it checks what the first one did"))
+            out(f"  If it can never be checked, look at the contact and close the plan: dexraflow recovery cancel RP-{n}")
+        out(SCOPE)
+    return 0 if r["status"] in (L.DONE, L.NOT_NEEDED) else 1 if r["status"] == L.FAILED else EXIT_UNSURE
+
+
+# ---------------------------------------------------------------- what is known
+def _event(e: dict) -> str:
+    more = ", ".join(f"{k}: {text(v, 80)}" for k, v in e.items() if k not in ("id", "at", "plan", "operation", "event", "digest") and v not in ("", None, []))
+    return f"  {e['at'][:19]}  {f'RP-' + str(e['plan']) if e['plan'] else '-':<8} {e['event'].replace('_', ' ')}" + (f"  ({more})" if more else "")
+
+
+def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
+    ops, plans = ledger.operations(), ledger.plans()
+    count = lambda rows, key: {k: sum(r[key] == k for r in rows) for k in sorted({r[key] for r in rows})}     # noqa: E731
+    waiting = [p for p in plans if p["status"] in (L.WAITING, L.APPROVED, L.APPLYING)]
+    if as_json:
+        out(json.dumps({"detected": len(ops), "execution": count(ops, "execution"), "verification": count(ops, "verification"), "recovery": count(ops, "recovery"),
+                        "plans": count(plans, "status"), "open_plans": [f"RP-{p['id']}" for p in waiting]}, indent=2))
+        return 0
+    done = lambda *names: sum(p["status"] in names or bool(names == ("approved",) and p["approval"]) for p in plans)     # noqa: E731
+    attempted = sum(len(ledger.attempts(o["key"])) for o in ops)
+    out(ui.heading("Recovery so far"))
+    for name, n in (("Operations seen", len(ops)), ("Verified complete", sum(o["verification"] == COMPLETE for o in ops)),
+                    ("Verified incomplete", sum(o["verification"] == INCOMPLETE for o in ops)), ("Unknown or conflicting", sum(o["verification"] in (UNKNOWN, "CONFLICTED") for o in ops)),
+                    ("Plans proposed", len(plans)), ("Plans approved", done("approved")), ("Writes attempted", attempted),
+                    ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
+        out(f"  {name:<24} {n}")
+    if waiting:
+        out("\n" + ui.heading("Open plans"))
+        for p in waiting:
+            what = {L.WAITING: ("waits for a decision", "approve"), L.APPROVED: ("approved, not applied", "apply"), L.APPLYING: ("started, not verified", "apply")}[p["status"]]
+            late = p["approval"] and p["status"] == L.APPROVED and parse_ts(p["approval"]["expires_at"]) <= ledger.now()
+            out(f"  RP-{p['id']}  {'the approval expired' if late else what[0]}: dexraflow recovery {'show' if late else what[1]} RP-{p['id']}")
+    return 0
+
+
+def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
+    """Three separate things: the records that were repaired, what is still open, and what is
+    wrong in the workflows themselves."""
+    ops = ledger.operations()
+    row = lambda o: {"operation": o["key"], "what": o["kind"], "contact": o.get("object_id"), "execution": o.get("execution_id"),      # noqa: E731
+                     "verification": o["verification"], "recovery": o["recovery"], "why": o["reason"]}
+    repaired = [row(o) for o in ops if o["recovery"] == "RECOVERED"]
+    still = [row(o) for o in ops if o["verification"] not in (COMPLETE, "OUT_OF_SCOPE")]
+    defects: dict[tuple, int] = {}
+    for o in ops:
+        k = c.CLASSES.get(o.get("failure_class") or "")
+        if k and k.defect:
+            defects[(o.get("workflow_id"), o["step"], k.title, k.defect)] = defects.get((o.get("workflow_id"), o["step"], k.title, k.defect), 0) + 1
+    rows = [{"workflow": w, "step": s, "cause": t, "fix": d, "seen": n} for (w, s, t, d), n in defects.items()]
+    if as_json:
+        out(json.dumps({"records_repaired": repaired, "still_open": still, "workflow_defects": rows}, indent=2))
+        return 0
+    for title, items, line in (
+            ("Records repaired", repaired, lambda r: f"contact {r['contact']}: {r['what'].replace('_', ' ')} (execution {r['execution']})"),
+            ("Still open", still, lambda r: f"contact {r['contact'] or 'unknown'}: {r['what'].replace('_', ' ')}: {text(r['why'], 200)}"),
+            ("To fix in the workflows (repairing a record does not fix these)", rows, lambda r: f"{text(r['step'])}: {r['cause'].lower()}. {r['fix']}")):
+        out(ui.heading(title))
+        out("\n".join(f"  {line(r)}" for r in items) or "  none")
+        out("")
+    out(SCOPE)
+    return 0

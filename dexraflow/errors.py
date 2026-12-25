@@ -38,6 +38,9 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
     "DX105": (CONFIGURATION, "This Python version is too old",
               "Dexraflow needs Python 3.10 or newer.",
               "Install Python 3.10 or newer, create a new virtual environment with it, and install Dexraflow again."),
+    "DX106": (CONFIGURATION, "The recovery policy is not valid",
+              "A field in the policy file is missing, misspelled, or not something a policy may do.",
+              "Run `dexraflow recovery validate <file>`: it names the line and the field. docs/recovery/README.md has examples."),
     "DX201": (CREDENTIALS, "HubSpot rejected the access token",
               "The token was mistyped, rotated, deleted or has expired.",
               "Copy the current token from your HubSpot app into HUBSPOT_ACCESS_TOKEN in .env, then run `dexraflow doctor`."),
@@ -53,12 +56,18 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
     "DX205": (CREDENTIALS, "The AI provider rejected the key",
               "ANTHROPIC_API_KEY was mistyped or revoked.",
               "Create a new key with your AI provider and put it in .env."),
+    "DX206": (CREDENTIALS, "n8n rejected the API key",
+              "N8N_API_KEY was mistyped, expired or revoked, or it lacks the scopes to read executions.",
+              "Create a key in n8n under Settings, n8n API, with execution:read and execution:list only, and put it in .env."),
     "DX301": (PERMISSIONS, "The HubSpot token lacks a scope",
               "The HubSpot app was created without a permission this feature needs.",
               "Add the scope named above to the app in HubSpot, then run `dexraflow doctor`."),
     "DX302": (PERMISSIONS, "The write guard refused a change",
               "The account id is not listed in ALLOWED_WRITE_PORTALS, so Dexraflow may not change that CRM.",
               "Add the account id to ALLOWED_WRITE_PORTALS in .env once you want Dexraflow to act there."),
+    "DX303": (PERMISSIONS, "A valid approval is needed",
+              "The plan was not approved, its approval expired, or something it relies on changed since.",
+              "Run `dexraflow recovery plan` again, review the proposal and approve it."),
     "DX401": (RATE_LIMIT, "The service is limiting requests",
               "Too many requests were made in a short time, by Dexraflow or by other tools on the same account.",
               "Nothing is needed: the skipped items are picked up on the next run. If it happens every run, run less often or lower `lookback_days`."),
@@ -77,6 +86,9 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
     "DX602": (BAD_DATA, "The request could not be carried out as asked",
               "The id or value given does not match anything Dexraflow knows.",
               "Check the id or value and try again."),
+    "DX603": (BAD_DATA, "The evidence for a recovery is not available",
+              "n8n deleted the execution, never saved its data, or redacted it.",
+              "Turn on saving of failed executions in the workflow's settings. Check this record by hand: Dexraflow does not guess."),
     "DX901": (INTERNAL, "Dexraflow hit a problem of its own",
               "This is a bug in Dexraflow, not something you did.",
               "Run the command again with --debug, then run `dexraflow report-bug` and open an issue with both outputs."),
@@ -92,7 +104,7 @@ _PATTERNS = [
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}"), "xox*-***"),
     (re.compile(r"(?i)((?:token|tokenkey|secret|api[_-]?key|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}&]{6,}"), r"\1***"),
 ]
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 _URL = re.compile(r"(https?://[A-Za-z0-9.-]+(?::\d+)?)(/[^\s\"'<>)\]]*)?")
 _HOST = re.compile(r"host='([A-Za-z0-9.-]+)'")
 SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "api.anthropic.com": "the AI provider"}
@@ -197,6 +209,11 @@ def code_of(exc: BaseException) -> str:
     return "DX901"
 
 
+def _printable(text: str) -> str:
+    """Text for the terminal: a control character from outside could move the cursor or hide a line."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", text)
+
+
 def explain(exc: BaseException) -> Explained:
     code = code_of(exc)
     kind, title, cause, fix = CATALOG[code]
@@ -206,6 +223,7 @@ def explain(exc: BaseException) -> Explained:
     what = could_not_reach(exc) if code == "DX501" and not ours else mask(str(exc)).strip() or title
     if code == "DX901":
         what = f"{title} ({type(exc).__name__}: {what})" if what != title else title
+    what = _printable(what)
     return Explained(code, kind, what if what.endswith((".", "!", "?")) else what + ".",
                      getattr(exc, "cause", None) or cause, getattr(exc, "fix", None) or fix)
 
@@ -216,7 +234,7 @@ def render(exc: BaseException, debug: bool = False) -> str:
     if debug:
         trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         detail = getattr(exc, "detail", None) or getattr(exc.__cause__, "detail", None)
-        text += "\n\n--debug:\n" + (f"Request: {mask(detail)}\n" if detail else "") + mask(trace)
+        text += "\n\n--debug:\n" + (f"Request: {mask(detail)}\n" if detail else "") + _printable(mask(trace))
     else:
         text += "\n  Run the command again with --debug to see the technical details."
     return text

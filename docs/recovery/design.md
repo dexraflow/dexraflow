@@ -1,0 +1,117 @@
+# Recovery engine: technical design
+
+Status: experimental. Written on 2026-12-25, before the code, against `main` at `c106f90`.
+
+## The problem
+
+An n8n workflow creates a contact in HubSpot and then fails to write the score, the owner or the
+follow-up task. Retrying can repeat what already worked. Not retrying leaves the record half
+done. The recovery engine finds out what is true in HubSpot now, proposes the smallest
+correction, waits for a person to approve it, makes it once, and reads it back.
+
+It recovers the intended business outcome, not the failed execution. It never resumes, retries
+or edits an n8n workflow.
+
+## What the vendors document (checked 2026-12-25)
+
+| Fact | Source | What follows |
+|---|---|---|
+| `GET /api/v1/executions/{id}?includeData=true`, header `X-N8N-API-KEY`, scopes `execution:read` and `execution:list` | [n8n public API spec](https://github.com/n8n-io/n8n/tree/master/packages/cli/src/public-api/v1/handlers/executions/spec/paths), [authentication](https://docs.n8n.io/api/authentication/) | Those two scopes are all the engine asks for. |
+| Lists page with `limit` (at most 250) and `nextCursor` | [pagination](https://docs.n8n.io/api/pagination/) | Every list is bounded, and a list that was cut short is never read as "nothing there". |
+| Execution data can be pruned (14 days by default), not saved, redacted (`redactionInfo`), or too large (`dataTooLargeToDisplay`) | [execution data](https://docs.n8n.io/hosting/scaling/execution-data/), API spec | "Cannot see it" is its own answer, never "it did not run". |
+| Retry On Fail keeps only the last result of a node | `workflow-execute.ts` in the n8n source | An earlier try may have worked. A failed node with this setting is treated like a lost answer. |
+| A crashed execution may not list the node that was running | same | A missing node means "did not run" only when the execution ended in `success` or `error`. It means "should have run" only when nothing in between could have chosen otherwise. |
+| With "continue on fail" a failed node still reports success and outputs `{"error": …}` | `HubspotV2.node.ts` | Outputs are read for errors; the node status alone is not trusted. |
+| `GET /crm/v3/objects/contacts/{id}` with `properties` and `propertiesWithHistory`; an undefined property is left out, an empty one is `null` | [contacts guide](https://developers.hubspot.com/docs/api-reference/crm-contacts-v3/guide) | A wrong property name and a missing value can be told apart. |
+| A history entry has `value`, `timestamp`, `sourceType` | [HubSpot's API specification](https://github.com/HubSpot/HubSpot-public-api-spec-collection) | A change made after the execution started can be seen, and is a conflict. |
+| `PATCH` has no version or `If-Match` parameter | same | A small window between the last read and the write remains. It is documented, not hidden. |
+| The task endpoint documents no idempotency key | [tasks guide](https://developers.hubspot.com/docs/api-reference/crm-tasks-v3/guide) | A create whose answer was lost is never sent again. |
+| Search: "It may take a few moments for newly created or updated CRM objects to appear" | [search guide](https://developers.hubspot.com/docs/api-reference/search/guide) | An empty search is `UNKNOWN`, never "missing". State is read by record id. |
+| Rate limits answer 429 | [usage guidelines](https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines) | Bounded waits; a limit that persists stops the attempt. |
+
+HubSpot does not document how soon a read by id shows a write. The engine therefore reads back up
+to three times before it says a write did not take effect.
+
+## Reused, extended, new
+
+- **Reused unchanged:** `http.send` (timeouts, `Retry-After`, ambiguous failures), the write guard
+  (`ALLOWED_WRITE_PORTALS`), `errors` (codes and masking), the notifiers, the SQLite file and its
+  `create table if not exists` convention.
+- **Extended:** `HubSpotCRM.write` gets `once=True`, which sends a request a single time. The
+  default is as before. `errors.CATALOG`, `commands.COMMANDS` and the CLI parser get new entries.
+- **New:** the package `dexraflow/recovery/`.
+
+| Module | What it does |
+|---|---|
+| `model.py` | The states and records. Knows neither n8n nor HubSpot. |
+| `policy.py` | Reads and strictly validates a recovery policy. |
+| `sources.py`, `n8n.py` | The evidence interface, and the n8n collector. |
+| `destinations.py`, `hubspot.py` | The destination interface, and HubSpot. |
+| `reconcile.py` | Compares what should be true with what is. Reads only. |
+| `classify.py` | Eleven failure classes, by fixed rules. |
+| `ledger.py` | Operations, plans, attempts, claims and an append-only event log. |
+| `engine.py` | Inspect, plan, approve, apply. |
+| `cli.py`, `demo.py` | The commands and the offline demo. |
+
+`promises.py` and the reliability contracts stay read-only and know nothing about recovery.
+
+## State
+
+Three separate fields, so that one never stands in for another:
+
+- **execution**: what n8n says. `NOT_EXECUTED`, `EXECUTION_REPORTED_SUCCESS`, `FAILED`, `UNKNOWN`.
+- **verification**: what HubSpot shows. `VERIFIED_COMPLETE`, `VERIFIED_INCOMPLETE`, `CONFLICTED`,
+  `UNKNOWN`, `OUT_OF_SCOPE`.
+- **recovery**: what Dexraflow did. `NONE`, `AWAITING_APPROVAL`, `APPROVED`, `RECOVERING`,
+  `RECOVERED`, `RECOVERY_FAILED`, `REJECTED`.
+
+An operation is one business outcome for one subject. Its key is built from the account, the
+workflow, the first execution of a retry chain, the policy name and the kind of operation. The same
+execution seen twice is therefore the same operation.
+
+## Decisions
+
+1. **Later changes win.** If HubSpot's history shows the field was changed after the execution
+   started, the engine stops with a conflict, whoever made the change. The one exception is a value
+   this execution provably wrote itself, and only if the policy sets `correct_mapping: true`.
+2. **Newer executions win.** Before proposing, and again before writing, the engine looks for later
+   executions about the same subject. A retry is as old as the first execution of its chain. If it
+   cannot rule one out, it abstains.
+3. **Several items means a person decides.** If a step handled more than one item, the engine does
+   not guess which item belongs to which record.
+4. **An approval is for one exact plan.** The plan is stored with a SHA-256 digest over its content
+   and the policy's digest. Any difference, an expired approval, or a changed record stops it.
+5. **The attempt is stored before the request is sent.** After a crash the next `apply` reads HubSpot
+   and records what it finds. It does not send the write again under the old approval.
+6. **One worker per record**, by a claim row taken in an immediate SQLite transaction. A claim is
+   taken over when its process is gone, or after two hours, far longer than an `apply` can last. Taking
+   over is safe either way: a plan that was already being applied is only checked, and the earlier
+   worker, should it wake up, finds that it lost the claim and sends nothing more.
+7. **No model anywhere.** Classification, planning and execution are plain code.
+
+## Security
+
+- `inspect`, `detect`, `plan` and `demo` build a destination that cannot write.
+- `HUBSPOT_WRITE_TOKEN` is optional. When set, only `apply` uses it, so the everyday token can be
+  read-only.
+- The n8n key is sent over HTTPS only, except to this computer.
+- Payloads are read, used and dropped. The ledger keeps ids, states, masked error text, and the
+  expected and current values of the properties in the policy, which the approver has to see.
+- Error text and payloads from outside are data. They are masked, shortened and never interpreted as
+  instructions.
+
+## Compatibility
+
+New tables only, no change to existing ones. No existing command, option or exit code changes. No new
+dependency.
+
+## Tests
+
+The real n8n and HubSpot adapters run against in-process simulated services with fault injection
+(lost answers, refused writes, rate limits, a crash after the write). No test uses the network.
+
+## Limits of the first version
+
+HubSpot contacts only. One record per plan. Three kinds of correction: set properties, assign an
+owner, create one follow-up task. The approver's name is what the operating system or `--by` says; it
+is a record, not a login. Not yet tried on a real n8n and HubSpot pair.

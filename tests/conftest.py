@@ -57,7 +57,8 @@ class World:
 def clean_settings(monkeypatch):
     """No test sees the developer's own keys, and none writes a log file into the repository."""
     for name in ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_PORTAL_ID", "ALLOWED_WRITE_PORTALS", "SLACK_WEBHOOK_URL", "ANTHROPIC_API_KEY",
-                 "LEAD_WEBHOOK_SECRET", "DEXRAFLOW_CRM", "DEXRAFLOW_NOTIFIER", "DEXRAFLOW_RULES", "DEXRAFLOW_DB", "DEXRAFLOW_DEBUG", "DEXRAFLOW_AI_TIMEOUT"):
+                 "LEAD_WEBHOOK_SECRET", "DEXRAFLOW_CRM", "DEXRAFLOW_NOTIFIER", "DEXRAFLOW_RULES", "DEXRAFLOW_DB", "DEXRAFLOW_DEBUG", "DEXRAFLOW_AI_TIMEOUT",
+                 "N8N_API_URL", "N8N_API_KEY", "HUBSPOT_WRITE_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DEXRAFLOW_LOG", "off")
 

@@ -90,6 +90,10 @@ def _hubspot() -> str | None:
     return _env("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_PORTAL_ID", what="your HubSpot key and account id")()
 
 
+def _recovery() -> str | None:
+    return _env("N8N_API_URL", "N8N_API_KEY", what="your n8n address and API key")() or _hubspot()
+
+
 def _rules_file() -> str | None:
     from .config import rules_path
     path = rules_path()
@@ -142,6 +146,24 @@ COMMANDS: list[Command] = [
             shell="dexraflow status"),
     Command("monitor", "Check every hour until stopped", ("monitor",), label=CHANGES, needs=(_hubspot,), cli="monitor",
             shell="dexraflow monitor [--every N] [--once]"),
+    Command("recovery demo", "Repair a half-finished n8n workflow, on made-up data", ("recovery", "demo"), cli="recovery",
+            shell="dexraflow recovery demo"),
+    Command("recovery validate", "Check a recovery policy file", ("recovery", "validate"), (Arg("file", "Which policy file?"),),
+            cli="recovery", shell="dexraflow recovery validate <file>"),
+    Command("recovery detect", "Recent n8n executions that did not finish in HubSpot", ("recovery", "detect"),
+            (Arg("--policy", "The policy file"),), needs=(_recovery,), cli="recovery", shell="dexraflow recovery detect --policy <file>"),
+    Command("recovery inspect", "What one n8n execution did, and what HubSpot shows", ("recovery", "inspect"),
+            (Arg("--execution-id", "Which n8n execution? Its id"), Arg("--policy", "The policy file")), needs=(_recovery,),
+            cli="recovery", shell="dexraflow recovery inspect --execution-id <id> --policy <file>"),
+    Command("recovery plan", "Propose the smallest correction (writes nothing)", ("recovery", "plan"),
+            (Arg("--execution-id", "Which n8n execution? Its id"), Arg("--policy", "The policy file")), needs=(_recovery,),
+            cli="recovery", shell="dexraflow recovery plan --execution-id <id> --policy <file>"),
+    Command("recovery approve", "Approve one exact plan, for a limited time", ("recovery", "approve"), (Arg("plan", "Which plan? Such as RP-1001"),),
+            label=CHANGES, cli="recovery", shell="dexraflow recovery approve <plan>"),
+    Command("recovery apply", "Make an approved correction and read it back", ("recovery", "apply"), (Arg("plan", "Which plan? Such as RP-1001"),),
+            label=CHANGES, needs=(_recovery,), cli="recovery", shell="dexraflow recovery apply <plan> [--dry-run]"),
+    Command("recovery status", "Recoveries found, approved, attempted and verified", ("recovery", "status"), cli="recovery",
+            shell="dexraflow recovery status"),
     Command("clear", "Clear the screen and redraw this menu", menu=True),
     Command("help", "What each command does"),
     Command("quit", "Leave", label="", menu=True),

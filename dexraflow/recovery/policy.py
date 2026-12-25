@@ -1,0 +1,452 @@
+"""A recovery policy: which correction may be proposed for which workflow, and from which value.
+
+A policy is separate from the reliability contracts (promises), which only read. It is data: it
+holds no code, no expression and no template. Anything unknown, ambiguous or unsafe is refused
+with its line, so a typing mistake can never widen what may be written.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ..config import ConfigError
+from ..rules_check import Problem
+from .model import ACTIONS, OWNER, TASK, UPDATE, digest
+
+NAME = re.compile(r"[a-z][a-z0-9_]{0,99}")
+PATH = re.compile(r"([a-z][a-z0-9_]*)((?:\.[A-Za-z0-9_-]+)+)")
+SUBJECT_KEYS = ("hubspot_contact_id", "email", "contact_property")
+MODES = ("approval_required", "read_only")
+TYPES = ("string", "number", "boolean")
+# Never set by a recovery: identity, system fields, the owner (it has its own action), and the
+# lifecycle stage, which HubSpot only lets an integration move forward.
+RESERVED = {"email", "hs_object_id", "hubspot_owner_id", "createdate", "lastmodifieddate", "lifecyclestage",
+            "hs_additional_emails", "hs_merged_object_ids"}
+TOP = ("policy", "version", "mode", "workflow", "sources", "subject", "outcome", "preconditions", "recovery")
+
+
+class PolicyError(ConfigError):
+    code = "DX106"
+
+
+@dataclass(frozen=True)
+class Ref:
+    """`source.qualification_score`: a value in the output of a named step."""
+    source: str
+    path: tuple[str, ...]
+
+    def text(self) -> str:
+        return ".".join((self.source, *self.path))
+
+
+@dataclass(frozen=True)
+class FieldRule:
+    name: str
+    ref: Ref
+    type: str = "string"
+    minimum: Decimal | None = None
+    maximum: Decimal | None = None
+    one_of: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OwnerRule:
+    step: str
+    ref: Ref                                  # the owner id itself, or the value to route by
+    routes: tuple[tuple[str, str], ...] = ()  # value -> owner id; empty when ref is the owner id
+
+
+@dataclass(frozen=True)
+class TaskRule:
+    step: str
+    subject: str
+    body: str = ""
+
+
+@dataclass(frozen=True)
+class Policy:
+    name: str
+    version: int
+    mode: str
+    connector: str
+    workflow_id: str
+    fingerprint: str | None
+    sources: dict[str, str]                   # name -> step
+    subject_key: str
+    subject_ref: Ref
+    subject_property: str
+    correlation: Ref | None
+    update_step: str | None
+    fields: tuple[FieldRule, ...]
+    owner: OwnerRule | None
+    task: TaskRule | None
+    preconditions: tuple[tuple[str, str], ...]
+    allowed_actions: tuple[str, ...]
+    allowed_fields: tuple[str, ...]
+    max_attempts: int
+    approval_expiry_minutes: int
+    settle_minutes: int
+    correct_mapping: bool
+    digest: str = ""
+    path: str = field(default="", compare=False)
+
+    def kinds(self) -> list[str]:
+        return [k for k, on in ((UPDATE, self.fields), (OWNER, self.owner), (TASK, self.task)) if on]
+
+    def step_for(self, kind: str) -> str:
+        return {UPDATE: self.update_step, OWNER: self.owner and self.owner.step, TASK: self.task and self.task.step}[kind] or ""
+
+
+# ---------------------------------------------------------------- reading
+class _Loader(yaml.SafeLoader):
+    """Safe YAML that refuses a key given twice: the last one would win silently."""
+
+
+def _mapping(loader: _Loader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    seen = set()
+    for key, _ in node.value:
+        if key.value in seen:
+            raise yaml.constructor.ConstructorError(None, None, f"`{key.value}` is given twice", key.start_mark)
+        seen.add(key.value)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+
+_Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+
+def _lines(node: Any, prefix: str = "") -> dict[str, int]:
+    out: dict[str, int] = {}
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            name = f"{prefix}{key.value}"
+            out[name] = key.start_mark.line + 1
+            out.update(_lines(value, name + "."))
+    return out
+
+
+def problems(text: str) -> list[Problem]:
+    return _read(text)[1]
+
+
+def parse(text: str, path: str = "policy.yaml") -> Policy:
+    policy, found = _read(text, path)
+    if policy is None:
+        more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        err = PolicyError(found[0].text(path) + more)
+        err.problems = found
+        raise err
+    return policy
+
+
+def load(path: Path | str) -> Policy:
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        raise PolicyError(f"The recovery policy {path} cannot be read ({type(e).__name__})") from e
+    return parse(text, str(path))
+
+
+def _read(text: str, path: str = "") -> tuple[Policy | None, list[Problem]]:
+    try:
+        return _read_policy(text, path)
+    except (RecursionError, ValueError, TypeError, OverflowError):
+        return None, [Problem(None, "", "the file cannot be read (nested too deeply, or a number is too large)")]
+
+
+def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
+    try:
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            if isinstance(event, yaml.AliasEvent):         # a few lines of these can grow without end
+                return None, [Problem(event.start_mark.line + 1, "", "references (* and &) are not supported. Write the value out")]
+        data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
+        lines = _lines(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, TypeError, ValueError) as e:
+        mark = getattr(e, "problem_mark", None)
+        return None, [Problem(mark.line + 1 if mark else None, "", f"the file cannot be read ({getattr(e, 'problem', None) or 'not valid YAML'})")]
+    if not isinstance(data, dict):
+        return None, [Problem(1, "", "the file must be a list of `name: value` settings")]
+    out: list[Problem] = []
+
+    def bad(name: str, message: str) -> None:
+        at, parts = None, name.split(".")
+        while parts and at is None:
+            at = lines.get(".".join(parts))
+            parts.pop()
+        out.append(Problem(at, name, message))
+
+    def keys(d: Any, prefix: str = "") -> None:
+        for k, v in d.items() if isinstance(d, dict) else ():
+            if not isinstance(k, str):         # YAML reads 1 as a number, and no and on as true or false
+                bad(prefix.rstrip("."), f"the name {k!r} must be in quotes")
+            keys(v, f"{prefix}{k}.")
+
+    keys(data)
+    if out:
+        return None, out
+
+    def section(where: str, known: tuple[str, ...], required: tuple[str, ...] = (), source: Any = None) -> dict:
+        d = data if where == "" else source
+        dot = where + "." if where else ""
+        if not isinstance(d, dict):
+            bad(where, "must be a list of `name: value` settings, indented")
+            return {}
+        for k in d:
+            if k not in known:
+                close = difflib.get_close_matches(str(k), known, n=1)
+                bad(f"{dot}{k}", "this is not a policy setting Dexraflow knows." + (f" Did you mean `{close[0]}`?" if close else ""))
+        for k in required:
+            if d.get(k) in (None, "", [], {}):
+                bad(f"{dot}{k}", "is required")
+        return d
+
+    def words(where: str, v: Any) -> str:
+        if isinstance(v, bool) or not isinstance(v, (str, int)) or not str(v).strip():
+            bad(where, f"must be text, not {v!r}")
+            return ""
+        return str(v).strip()
+
+    def whole(where: str, v: Any, lo: int, hi: int, default: int) -> int:
+        if v is None:
+            return default
+        if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+            bad(where, f"must be a whole number from {lo} to {hi}, not {v!r}")
+            return default
+        return v
+
+    top = section("", TOP, ("policy", "version", "mode", "workflow", "sources", "subject", "outcome", "recovery"))
+    name = str(top.get("policy") or "")
+    if name and not NAME.fullmatch(name):
+        bad("policy", "must be lower case letters, digits and underscores")
+    version = whole("version", top.get("version"), 1, 10**6, 1)
+    mode = top.get("mode")
+    if mode is not None and mode not in MODES:
+        bad("mode", f"must be {' or '.join(MODES)}. Unattended writing does not exist")
+
+    wf = section("workflow", ("connector", "id", "fingerprint"), ("connector", "id"), top.get("workflow") or {})
+    if wf.get("connector") and wf["connector"] != "n8n":
+        bad("workflow.connector", f"`{wf['connector']}` is not supported. Only n8n is")
+    workflow_id = words("workflow.id", wf["id"]) if wf.get("id") else ""
+
+    sources: dict[str, str] = {}
+    raw = top.get("sources")
+    for k, v in (raw if isinstance(raw, dict) else {}).items():
+        if not NAME.fullmatch(str(k)):
+            bad(f"sources.{k}", "a source name must be lower case letters, digits and underscores")
+            continue
+        sources[str(k)] = words(f"sources.{k}", v)
+    if raw is not None and not isinstance(raw, dict):
+        bad("sources", "must name the step each value comes from, such as `source: Score lead`")
+
+    def ref(where: str, v: Any) -> Ref:
+        m = PATH.fullmatch(v) if isinstance(v, str) else None
+        if not m:
+            bad(where, f"must be a source and a field, such as source.score, not {v!r}. Expressions are not supported")
+            return Ref("", ("",))
+        if m.group(1) not in sources:
+            bad(where, f"`{m.group(1)}` is not listed under `sources`")
+        return Ref(m.group(1), tuple(m.group(2)[1:].split(".")))
+
+    sub = section("subject", ("key", "from", "property", "correlation"), ("key", "from"), top.get("subject") or {})
+    if sub.get("key") and sub["key"] not in SUBJECT_KEYS:
+        bad("subject.key", f"must be one of {', '.join(SUBJECT_KEYS)}")
+    if sub.get("key") == "contact_property" and not sub.get("property"):
+        bad("subject.property", "is required with `key: contact_property`: the HubSpot property that holds your id")
+    if sub.get("property") and sub.get("key") != "contact_property":
+        bad("subject.property", "is only used with `key: contact_property`")
+    if sub.get("property") and not NAME.fullmatch(str(sub["property"])):
+        bad("subject.property", "is not a HubSpot property name")
+    subject_ref = ref("subject.from", sub.get("from")) if sub.get("from") else Ref("", ("",))
+    correlation = ref("subject.correlation", sub["correlation"]) if sub.get("correlation") else None
+
+    o = section("outcome", ("destination", "object", "step", "required_fields", "owner", "task"), ("destination", "object"),
+                top.get("outcome") or {})
+    if o.get("destination") and o["destination"] != "hubspot":
+        bad("outcome.destination", f"`{o['destination']}` is not supported. Only hubspot is")
+    if o.get("object") and o["object"] != "contact":
+        bad("outcome.object", f"`{o['object']}` is not supported. Only contact is")
+    fields: list[FieldRule] = []
+    rf = o.get("required_fields")
+    if rf is not None and not isinstance(rf, dict):
+        bad("outcome.required_fields", "must be a list of HubSpot properties, each with `expected_from`")
+    for k, v in (rf if isinstance(rf, dict) else {}).items():
+        where = f"outcome.required_fields.{k}"
+        spec = section(where, ("expected_from", "type", "min", "max", "one_of"), ("expected_from",), v)
+        if not NAME.fullmatch(str(k)):
+            bad(where, "is not a HubSpot property name")
+        elif k in RESERVED or (str(k).startswith("hs_") and k != "hs_lead_status"):
+            bad(where, f"`{k}` may not be set by a recovery" + (". Use `outcome.owner`" if k == "hubspot_owner_id" else ""))
+        kind = spec.get("type", "string")
+        if kind not in TYPES:
+            bad(f"{where}.type", f"must be one of {', '.join(TYPES)}")
+        limits: dict[str, Decimal | None] = {"min": None, "max": None}
+        for side in limits:
+            if spec.get(side) is not None:
+                if kind != "number" or isinstance(spec[side], bool) or not isinstance(spec[side], (int, float)) or not Decimal(str(spec[side])).is_finite():
+                    bad(f"{where}.{side}", "must be a number, and needs `type: number`")
+                else:
+                    limits[side] = Decimal(str(spec[side]))
+        one = spec.get("one_of")
+        if one is not None and (not isinstance(one, list) or not one or any(isinstance(x, (dict, list, bool)) or x is None for x in one)):
+            bad(f"{where}.one_of", "must be a list of the values that are allowed")
+            one = None
+        allowed_values = []
+        for x in one or ():
+            try:
+                allowed_values.append(normalize(x, str(kind)))         # so that 87.0 here allows 87
+            except ValueProblem as e:
+                bad(f"{where}.one_of", f"{str(x)[:40]!r} {e}")
+        if spec.get("expected_from"):
+            fields.append(FieldRule(str(k), ref(f"{where}.expected_from", spec["expected_from"]), str(kind), limits["min"], limits["max"],
+                                    tuple(allowed_values)))
+    if fields and not o.get("step"):
+        bad("outcome.step", "is required with `required_fields`: the n8n node that should have written them")
+    if o.get("step") and not rf:
+        bad("outcome.step", "is only used with `required_fields`")
+
+    owner = None
+    if o.get("owner") is not None:
+        w = section("outcome.owner", ("step", "expected_from", "route_by", "routes"), ("step",), o["owner"])
+        if bool(w.get("expected_from")) == bool(w.get("route_by")):
+            bad("outcome.owner", "needs either `expected_from` (the owner id) or `route_by` with `routes`, not both")
+        routes: list[tuple[str, str]] = []
+        if w.get("route_by"):
+            if not isinstance(w.get("routes"), dict) or not w["routes"]:
+                bad("outcome.owner.routes", "must list each value with one HubSpot owner id")
+            else:
+                routes = [(str(a), words(f"outcome.owner.routes.{a}", b)) for a, b in w["routes"].items()]
+        elif w.get("routes"):
+            bad("outcome.owner.routes", "is only used with `route_by`")
+        src = w.get("expected_from") or w.get("route_by")
+        if src and w.get("step"):
+            owner = OwnerRule(words("outcome.owner.step", w["step"]), ref("outcome.owner.route_by" if routes else "outcome.owner.expected_from", src), tuple(routes))
+
+    task = None
+    if o.get("task") is not None:
+        t = section("outcome.task", ("step", "subject", "body"), ("step", "subject"), o["task"])
+        if t.get("step") and t.get("subject"):
+            if "{{" in str(t["subject"]) + str(t.get("body", "")):
+                bad("outcome.task.subject", "must be fixed text: templates and expressions are not supported")
+            task = TaskRule(words("outcome.task.step", t["step"]), words("outcome.task.subject", t["subject"]), str(t.get("body") or ""))
+    if not (rf or o.get("owner") or o.get("task")) and o:
+        bad("outcome", "names nothing to recover: add `required_fields`, `owner` or `task`")
+
+    pre: list[tuple[str, str]] = []
+    if top.get("preconditions") is not None:
+        if not isinstance(top["preconditions"], dict):
+            bad("preconditions", "must list HubSpot properties with the value each must have")
+        else:
+            for k, v in top["preconditions"].items():
+                if not re.fullmatch(r"[a-z][a-z0-9_]*", str(k)):
+                    bad(f"preconditions.{k}", "is not a HubSpot property name")
+                pre.append((str(k), str(v).lower() if isinstance(v, bool) else words(f"preconditions.{k}", v)))
+
+    r = section("recovery", ("allowed_actions", "forbidden_actions", "allowed_fields", "max_attempts", "max_batch_size",
+                             "approval_expiry_minutes", "settle_minutes", "on_conflict", "on_unknown", "verification_required",
+                             "correct_mapping"),
+                ("allowed_actions", "approval_expiry_minutes", "max_attempts"), top.get("recovery") or {})
+
+    def names(where: str, v: Any, known: tuple[str, ...] | None) -> list[str]:
+        if v is None:
+            return []
+        if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+            bad(where, "must be a list of names")
+            return []
+        for x in v:
+            if known is not None and x not in known:
+                bad(where, f"`{x}` is not an action that exists. Available: {', '.join(known)}")
+        if len(set(v)) != len(v):
+            bad(where, "names the same thing twice")
+        return v
+
+    allowed = names("recovery.allowed_actions", r.get("allowed_actions"), ACTIONS)
+    forbidden = names("recovery.forbidden_actions", r.get("forbidden_actions"), ACTIONS)
+    for x in sorted(set(allowed) & set(forbidden)):
+        bad("recovery.forbidden_actions", f"`{x}` is both allowed and forbidden")
+    allowed_fields = names("recovery.allowed_fields", r.get("allowed_fields"), None)
+    wanted = {f.name for f in fields}
+    if set(allowed_fields) != wanted:
+        diff = sorted(set(allowed_fields) ^ wanted)
+        bad("recovery.allowed_fields", f"must name exactly the fields in `required_fields`. Different: {', '.join(diff)}")
+    for k, _ in pre:
+        if k in wanted and (owner or task):
+            bad(f"preconditions.{k}", "cannot be a precondition here: the plan sets it first, and would then stop itself before the owner or the task")
+    for kind, on in ((UPDATE, fields), (OWNER, owner), (TASK, task)):
+        if on and kind not in allowed:
+            bad("recovery.allowed_actions", f"must include {kind}, because `outcome` asks for it")
+        if not on and kind in allowed:
+            bad("recovery.allowed_actions", f"includes {kind}, but `outcome` has nothing for it")
+    max_attempts = whole("recovery.max_attempts", r.get("max_attempts"), 1, 5, 1)
+    if whole("recovery.max_batch_size", r.get("max_batch_size"), 1, 10**6, 1) != 1:
+        bad("recovery.max_batch_size", "must be 1: a plan corrects one record")
+    expiry = whole("recovery.approval_expiry_minutes", r.get("approval_expiry_minutes"), 1, 1440, 30)
+    settle = whole("recovery.settle_minutes", r.get("settle_minutes"), 1, 1440, 5)
+    for k, only in (("on_conflict", "escalate"), ("on_unknown", "abstain")):
+        if r.get(k, only) != only:
+            bad(f"recovery.{k}", f"must be {only}: nothing else is safe")
+    if r.get("verification_required", True) is not True:
+        bad("recovery.verification_required", "must be true: a write is always read back")
+    fix = r.get("correct_mapping", False)
+    if not isinstance(fix, bool):
+        bad("recovery.correct_mapping", "must be true or false")
+
+    if out:
+        return None, sorted(out, key=lambda p: (p.line or 0, p.field))
+    return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
+                  sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
+                  tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
+                  digest(data), path), []
+
+
+# ---------------------------------------------------------------- values
+class ValueProblem(ValueError):
+    """The authoritative value is missing or does not pass the policy's own limits."""
+
+
+def normalize(value: Any, kind: str) -> str:
+    """The text HubSpot stores for a value, so that 87, 87.0 and "87" compare as equal."""
+    if kind == "boolean":
+        if isinstance(value, bool) or str(value).strip().lower() in ("true", "false"):
+            return str(value).strip().lower()
+        raise ValueProblem("is not true or false")
+    if isinstance(value, (dict, list)) or value is None:
+        raise ValueProblem("is not a single value")
+    if kind == "number":
+        if isinstance(value, bool):
+            raise ValueProblem("is not a number")
+        try:
+            n = Decimal(str(value).strip())
+        except InvalidOperation:
+            raise ValueProblem("is not a number") from None
+        if not n.is_finite():
+            raise ValueProblem("is not a number")
+        if abs(n.adjusted()) > 50 or len(n.as_tuple().digits) > 50:         # 1e999999999 would fill the memory
+            raise ValueProblem("is not a usable number")
+        text = format(n, "f")
+        return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
+
+
+def same(a: Any, b: Any, kind: str) -> bool:
+    try:
+        return normalize(a, kind) == normalize(b, kind)
+    except ValueProblem:
+        return False
+
+
+def checked(value: Any, rule: FieldRule) -> str:
+    text = normalize(value, rule.type)
+    if not text:
+        raise ValueProblem("is empty")
+    if rule.type == "number":
+        n = Decimal(text)
+        if (rule.minimum is not None and n < rule.minimum) or (rule.maximum is not None and n > rule.maximum):
+            raise ValueProblem("is outside the limits set in the policy")
+    if rule.one_of and text not in rule.one_of:
+        raise ValueProblem("is not one of the values the policy allows")
+    return text

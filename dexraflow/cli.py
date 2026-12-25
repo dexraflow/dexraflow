@@ -25,6 +25,9 @@
   dexraflow connector check <name>
   dexraflow owners               the CRM's owners: name, ID and whether active (read-only)
   dexraflow owners pick          choose who gets new demo requests (writes rules.yaml, after asking)
+  dexraflow recovery <action>    repair the HubSpot side of an n8n workflow that stopped half-way, after your
+                                 approval: demo, validate, inspect, detect, plan, show, approve, reject,
+                                 cancel, apply, status, history, report, purge
   dexraflow report-bug           a summary that is safe to paste into an issue
   dexraflow rules init           write the default rules.yaml to this folder (never overwrites one)
 
@@ -37,7 +40,7 @@ Every action is "off" until rules.yaml turns it on, so `run` only reports at fir
 Exit codes: 0 done; 1 an error, or a failed setup check; 2 `ask` has no AI key;
 3 a run finished but skipped items because something outside failed.
 `dexraflow check`: 0 no reliability failures detected; 5 failures detected; 4 not enough data
-to verify anything; 3 partly failed; 1 the check failed. `dexraflow status`: 0 only when
+to verify anything; 3 partly failed; 1 the check failed. `dexraflow recovery` uses 5 and 4 the same way. `dexraflow status`: 0 only when
 monitoring is working.
 """
 from __future__ import annotations
@@ -599,6 +602,9 @@ def _parser() -> argparse.ArgumentParser:
     mo = add("monitor", "check every few minutes until stopped (as `run`, following rules.yaml)")
     mo.add_argument("--every", type=int, metavar="MINUTES", help="minutes between checks, 5 to 1440 (rules.yaml: monitor.every_minutes, default 60)")
     mo.add_argument("--once", action="store_true", help="one round, then stop: for cron or a scheduler")
+    rc = add("recovery", "repair the HubSpot side of an n8n workflow that stopped half-way, after your approval")
+    from .recovery import cli as recovery_cli
+    recovery_cli.add_arguments(rc)
     add("report-bug", "print a summary that is safe to paste into an issue")
     rl = add("rules", "create the rules file")
     rl.add_argument("action", choices=["init"], help="init: write the default rules.yaml to this folder")
@@ -630,6 +636,9 @@ def _dispatch(a: argparse.Namespace) -> int:
         return code
     if a.command == "owners":
         return cmd_owners(a.action)
+    if a.command == "recovery":
+        from .recovery import cli as recovery_cli
+        return recovery_cli.run(a)
     if a.command == "report-bug":
         from . import bugreport
         return bugreport.run()
@@ -766,7 +775,7 @@ def main(argv: list[str] | None = None) -> int:
             return home.start(run=lambda args: run_args(args, _debug(argv=argv)))
         a = _parser().parse_args(argv)
         load_dotenv()
-        logs.setup(_debug(a), to_file=a.command not in ("demo", "connector", "report-bug"))
+        logs.setup(_debug(a), to_file=a.command not in ("demo", "connector", "report-bug") and getattr(a, "action", "") != "demo")
         return _guarded(a, _debug(a))
     finally:
         ui.restore()

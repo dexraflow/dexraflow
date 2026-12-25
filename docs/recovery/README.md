@@ -1,0 +1,301 @@
+# Recovery: repair the HubSpot side of a half-finished n8n workflow
+
+**Dexraflow — Self-healing infrastructure for GTM systems.** Approval-based recovery of partially
+completed n8n-to-HubSpot workflows for supported CRM operations.
+
+> **Experimental.** Tested against simulated n8n and HubSpot servers only. It has not been used on a
+> real n8n and HubSpot pair yet. Start with the [sandbox procedure](#try-it-on-a-sandbox).
+
+- [The problem](#the-problem)
+- [What it can recover](#what-it-can-recover)
+- [See it work, offline](#see-it-work-offline)
+- [Set it up](#set-it-up)
+- [Write a policy](#write-a-policy)
+- [From detection to a verified repair](#from-detection-to-a-verified-repair)
+- [Commands](#commands)
+- [What is guaranteed, and what is not](#what-is-guaranteed-and-what-is-not)
+- [Failure classes](#failure-classes)
+- [Try it on a sandbox](#try-it-on-a-sandbox)
+- [Troubleshooting](#troubleshooting)
+- [Add a connector](#add-a-connector)
+
+More: [technical design](design.md), [benchmark](benchmark.md).
+
+## The problem
+
+An n8n workflow creates a contact in HubSpot, then a later step fails. The contact has no score, no
+owner and no follow-up task. Running the workflow again can overwrite newer data or create a second
+task. Leaving it alone loses the lead.
+
+Dexraflow recovers the intended business outcome, not the failed execution. It reads what n8n did,
+reads what HubSpot shows now, and proposes only what is proven missing. After a person approves
+that exact plan, it writes once and reads the result back.
+
+**Repairing a record is not the same as resuming a workflow.** Dexraflow never resumes, retries or
+edits an n8n workflow. Steps that send an email or call another tool stay undone, and the plan lists
+them. The cause in the workflow stays too: `dexraflow recovery report` lists what to fix there.
+
+## What it can recover
+
+HubSpot contacts, one record per plan.
+
+| Situation | What Dexraflow does |
+|---|---|
+| The contact exists, but its properties were not updated | Proposes the missing values, from the step you name |
+| A step timed out, and the write may have worked | Waits, reads HubSpot, and proposes only what is proven missing |
+| The owner was not assigned | Proposes the owner from your routing table, only on a contact without an owner |
+| The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it |
+| A wrong mapping wrote a wrong value | Proposes the right value, only with `correct_mapping: true`, and only when this step's own write is the newest change |
+
+**Not supported**, and reported as such: other destinations and objects, creating contacts,
+associations, emails, loops and steps that handled several items, sub-workflows, anything n8n no
+longer has the data of.
+
+## See it work, offline
+
+```bash
+dexraflow recovery demo
+```
+
+No account, no key, no network, made-up data. It repairs one lead, runs everything a second time
+without another write, handles a timeout whose write had worked, and refuses a case it cannot prove.
+
+## Set it up
+
+1. In n8n, open Settings, then n8n API, and create a key with `execution:read` and
+   `execution:list` only. On plans without key scopes the key can do more: keep it safe.
+2. In the workflow's settings, save failed executions. Without saved data there is no evidence.
+3. Add to `.env`:
+
+   ```bash
+   N8N_API_URL=https://n8n.example.com/api/v1
+   N8N_API_KEY=
+   ```
+
+   `HUBSPOT_ACCESS_TOKEN` and `HUBSPOT_PORTAL_ID` are the ones the rest of Dexraflow uses.
+
+| Permission | Needed for |
+|---|---|
+| n8n `execution:read`, `execution:list` | reading executions |
+| HubSpot `crm.objects.contacts.read` | reading contacts and their tasks |
+| HubSpot `crm.objects.owners.read` | checking that an owner is active |
+| HubSpot `crm.objects.contacts.write` | `apply` only |
+
+To keep reading and writing apart, give `HUBSPOT_ACCESS_TOKEN` the read scopes only, and put a second
+key in `HUBSPOT_WRITE_TOKEN`. Only `apply` uses that one, for its reads too, so it needs all three
+HubSpot scopes above. `apply` also needs the
+account's id in `ALLOWED_WRITE_PORTALS`, which is empty by default.
+
+## Write a policy
+
+A policy says which outcome a workflow should have, where each right value comes from, and what
+Dexraflow may correct. It is separate from the promises Dexraflow checks, which stay read-only.
+
+- [qualification.yaml](../../examples/recovery/qualification.yaml): properties only. Start here.
+- [full-handoff.yaml](../../examples/recovery/full-handoff.yaml): properties, owner and task.
+
+```bash
+dexraflow recovery validate policy.yaml
+```
+
+| Setting | Meaning |
+|---|---|
+| `mode` | `approval_required`, or `read_only`, whose plans cannot be approved |
+| `workflow.id` | The workflow's id in n8n |
+| `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
+| `sources` | A short name for each n8n node a value may come from |
+| `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
+| `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
+| `outcome.step` | The n8n node that should have written the properties |
+| `outcome.required_fields` | Each property, its source, and optionally `type`, `min`, `max`, `one_of` |
+| `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes` |
+| `outcome.task` | The node, and the task's fixed `subject` and `body` |
+| `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner or a task |
+| `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
+| `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
+| `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
+| `recovery.correct_mapping` | Allow correcting a value this step itself wrote wrongly (default false) |
+
+A policy holds no code: no expressions, templates or commands. Some properties cannot be set by a
+recovery, such as the email and the lifecycle stage. An unknown setting is an error, not ignored.
+
+## From detection to a verified repair
+
+```mermaid
+flowchart LR
+  n8n[(n8n<br>executions)] -->|read only| E[Collect evidence]
+  E --> R[Reconcile]
+  HS[(HubSpot)] -->|read only| R
+  P[/policy.yaml/] --> R
+  R --> C{Classify}
+  C -->|proven missing| PL[Plan RP-1001]
+  C -->|unknown or conflict| H[Left to a person]
+  PL --> A{A person<br>approves}
+  A -->|no| X[Rejected]
+  A -->|yes| V[Read HubSpot again]
+  V -->|anything changed| I[Refused, plan again]
+  V -->|unchanged| W[Write once]
+  W -->|only here| HS
+  W --> B[Read back]
+  B --> D[Recovered, failed or uncertain]
+  L[(Ledger<br>SQLite)] --- PL & A & W & B
+```
+
+```bash
+dexraflow recovery detect --policy policy.yaml
+dexraflow recovery plan --execution-id 7001 --policy policy.yaml
+dexraflow recovery approve RP-1001
+dexraflow recovery apply RP-1001
+```
+
+**The approval** is for one exact plan. The plan is stored with a digest over its content and the
+policy. `approve` shows it and asks you to type its id. Without a terminal, pass `--confirm` with the
+code printed under the plan. Approving writes nothing.
+
+`apply` refuses, and asks for a new plan, when the approval expired, the plan or policy was edited,
+the record changed, or a later execution is about the same contact. It never makes a new plan and
+runs it by itself. `reject` turns a proposal down. `cancel` withdraws an approval not yet applied. It also closes a plan
+that was interrupted and cannot be checked any more, for example because n8n removed the execution.
+What that plan wrote then stays unknown, so look at the contact first.
+
+The approver's name is the computer's user name or what `--by` says. It is a record, not a login:
+anyone who can run the command and read the keys can approve.
+
+## Commands
+
+| Command | Writes to HubSpot | What it does |
+|---|---|---|
+| `dexraflow recovery demo` | never | The whole flow on simulated servers |
+| `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
+| `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>` |
+| `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
+| `dexraflow recovery show <plan>` | never | Shows a plan again |
+| `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
+| `dexraflow recovery reject <plan>`, `cancel <plan>` | never | Turns it down, or withdraws the approval. `--reason` |
+| `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
+| `dexraflow recovery status`, `history [<plan>]` | never | Counts and open plans, or every event |
+| `dexraflow recovery report` | never | Records repaired, what is still open, what to fix in n8n |
+| `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries |
+
+All but `demo` take `--json`.
+
+**Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
+4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found.
+
+## What is guaranteed, and what is not
+
+Guaranteed by the code, and tested:
+
+- Only `apply` can write, and only a plan that was approved, unexpired and unchanged.
+- HubSpot is read again before every write, and every write is read back.
+- A plan never repeats a write whose answer was lost. For a property or the owner, a new plan is
+  possible after the settle time, if HubSpot still shows nothing, and it needs a new approval. A task
+  that may exist is never created again.
+- An n8n retry counts from the start of the first execution, so a change made in between is kept, and
+  a retry of an older execution does not count as newer.
+- The approver sees every value whole. One that is longer than 1000 characters, or that looks like a
+  password or key, is not proposed.
+- An attempt is stored before it is sent. After a crash, `apply` only reads.
+- On one computer, two workers cannot correct the same record at the same time.
+- An empty search, a failed or malformed read, a missing scope or a cut-off list never counts as
+  "missing".
+- A step that did not run counts as "missing" only when a failed step, or the point where a crash
+  stopped the workflow, leads straight to it, with no branch in between. Otherwise the workflow may have skipped it on purpose.
+
+Not guaranteed:
+
+- **Exactly once.** HubSpot offers no idempotency key for these writes. A key kept here cannot stop
+  another tool, or a request already on its way, from writing too.
+- **No race at all.** HubSpot has no conditional update. A change made in the moment between the last
+  read and the write is overwritten.
+- **Undo.** Dexraflow does not undo a recovery. Property values can be put back by hand from the plan.
+  What a HubSpot workflow did because of the change cannot be taken back.
+- **Several computers.** Claims live in one SQLite file. Run `apply` from one place.
+- **Who made a change, among integrations.** When an answer was lost, "recovered" is only said if
+  HubSpot shows the change as made by an integration after the attempt (a task: with Dexraflow's
+  mark in its note). That rules out a person, not another integration writing the same value.
+- **Busy workflows.** To rule out a newer value, every later execution of the workflow is read, up to
+  1000. A failure with more than that after it is left to a person, so look soon.
+- **HubSpot's values are right.** The value comes from the n8n step you name in the policy.
+
+**What is stored**, until `recovery purge` removes the values, in the same local SQLite file as the rest of Dexraflow: ids, states, times,
+error text with secrets masked, the approver's name, and for the properties in the policy the
+expected values and the ones HubSpot had. `inspect`, `detect` and `plan` all store them. The rest of
+the payload is not stored. Nothing is sent anywhere but to your n8n and HubSpot, and, with
+`plan --notify`, a message without values or names to your Slack channel.
+
+## Failure classes
+
+Fixed rules, no AI. Every write needs an approval, whatever the class.
+
+| Class | Evidence | Can be recovered | Look again first | A person must decide |
+|---|---|---|---|---|
+| Temporary API failure | 5xx, or never sent | yes | yes | no |
+| Rate limiting | 429 | yes | no | no |
+| Timeout or lost answer | timeout, reset, 408, 504, crash | when proven missing | yes | for a task |
+| Expired or invalid credentials | 401 | yes, with Dexraflow's key | no | no |
+| Insufficient permissions | 403 | yes, with Dexraflow's key | no | no |
+| Invalid or missing input | empty, or outside the policy's limits | no | no | yes |
+| Invalid property mapping | unknown property, or a wrong value this step wrote | yes; a wrong value only with `correct_mapping` | no | no |
+| Step did not take effect | did not run because an earlier step failed, or success without a result | yes | no | no |
+| Duplicate or conflicting records | several matches, 409, merged | no | no | yes |
+| Changed by someone else | a change after the execution started | no | no | yes |
+| Unknown or unsupported | anything else | no | yes | yes |
+
+## Try it on a sandbox
+
+Opt-in, by hand, and never on a production account. No test in this repository does this.
+
+1. Use a [HubSpot developer test account](https://developers.hubspot.com/docs/getting-started/account-types)
+   and an n8n you can break. Put their keys in a separate folder's `.env`, with only the test
+   account's id in `ALLOWED_WRITE_PORTALS`.
+2. In HubSpot, create the number property `lead_score` and the text property `qualification_status`.
+3. In n8n, build: Manual Trigger, a Set node `Score lead` (`email`, `qualification_score`, `status`),
+   a HubSpot node `Create contact`, and an HTTP Request node `Update qualification` that sends the
+   PATCH. Use a made-up lead at `example.com`.
+4. Break the last node, for example with a wrong token. Run the workflow once. Contact made, rest missing.
+5. Copy [qualification.yaml](../../examples/recovery/qualification.yaml), set `workflow.id`, set
+   `lead` to `Score lead` (this workflow has no Webhook node), and check that `contact.id` is where
+   your HubSpot node puts the id.
+6. Run `inspect`, `plan` and `apply` without approving. The last must refuse. HubSpot must be unchanged.
+7. Run `approve`, then `apply`. Check the contact and its property history in HubSpot.
+8. Run `apply` and `plan` again. Neither may write.
+9. Run the workflow again with another lead, plan and approve, then edit the score in HubSpot before
+   `apply`. It must refuse.
+10. Delete the made-up contacts and both keys.
+
+## Troubleshooting
+
+| You see | Why | What to do |
+|---|---|---|
+| `DX206` | n8n rejected the key | Create one with the two execution scopes |
+| `DX603`, or "no saved detail" | The execution was pruned or never saved | Turn on saving of failed executions |
+| "redacted" | The workflow's redaction policy hides values | Allow the key to see them, or repair by hand |
+| "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. An approval you gave stands until it expires |
+| "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
+| "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
+| "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |
+| "several items" | A step handled a batch | Repair by hand |
+| `DX303` | No valid approval | Plan and approve again |
+| `DX302` | The write guard | Add the account to `ALLOWED_WRITE_PORTALS` |
+| "sent, but not verified yet" | HubSpot could not be read back | Run the same `apply` again: it only reads |
+| "The outcome is uncertain" | The write's answer was lost and nothing shows | Look at the contact in HubSpot |
+
+## Add a connector
+
+The engine knows neither n8n nor HubSpot.
+
+- **Where evidence comes from:** implement `EvidenceSource` in
+  [sources.py](../../dexraflow/recovery/sources.py). Return the neutral `Execution` of
+  [model.py](../../dexraflow/recovery/model.py). Mark what you cannot see as unreadable, never as
+  "did not run".
+- **Where corrections go:** implement `Destination` in
+  [destinations.py](../../dexraflow/recovery/destinations.py). Send a write once, and set `ambiguous`
+  on an error when it may have arrived.
+
+[n8n.py](../../dexraflow/recovery/n8n.py) and [hubspot.py](../../dexraflow/recovery/hubspot.py) are
+the examples. Test against a simulated server, as in
+[recovery_sim.py](../../dexraflow/testing/recovery_sim.py): lost answers before and after the write,
+401, 403, 429, 5xx, and a crash. The policy accepts only `n8n` and `hubspot` today, so a new connector
+also needs its name there.

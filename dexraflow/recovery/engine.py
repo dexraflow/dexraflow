@@ -1,0 +1,650 @@
+"""Detect, collect evidence, reconcile, classify, plan, approve, revalidate, execute, verify, record.
+
+`inspect`, `detect` and `plan` only read. `apply` is the one place that writes, and it needs a
+plan a person approved. It repairs the CRM outcome. It never resumes or retries the n8n execution.
+"""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from ..errors import DexraflowError, mask
+from ..util import parse_ts, utcnow
+from . import classify as c
+from . import ledger as L
+from . import policy as policies
+from .destinations import RATE_LIMITED, UNAVAILABLE, Destination, DestinationError
+from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, INCOMPLETE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
+                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest)
+from .policy import Policy
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, marker, reconcile, subject_of, value_of
+from .sources import EvidenceSource, EvidenceUnavailable, Listing
+
+NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
+VERIFY_WAITS = (1.0, 3.0)      # seconds between the reads that check a write
+MAX_WAIT = 30.0
+RETRY_CHAIN = 10
+NOT_OURS = "it is in HubSpot now, but nothing shows that Dexraflow wrote it"
+MAY_ARRIVE = "someone else made this task, and Dexraflow's may still be on its way. Run this again after the settle time"
+NOT_ALONE = "Dexraflow's task is in HubSpot, but please look at the contact"
+
+EFFECTS = {
+    UPDATE: ("The contact's update time changes. HubSpot workflows that watch these properties can start.",
+             "Yes, by hand: the earlier values are in this plan. Dexraflow does not undo it."),
+    OWNER: ("The new owner can get a HubSpot notification. HubSpot workflows that watch the owner can start.",
+            "Yes, by hand: clear the owner. Dexraflow does not undo it."),
+    TASK: ("The owner sees a new task and can get a reminder.", "Yes, by hand: delete the task."),
+}
+
+
+class Refused(DexraflowError):
+    """Not applied, because something the approval relied on is no longer so."""
+
+    def __init__(self, what: str, fix: str = "Nothing was written. Run `dexraflow recovery plan` again and review the new proposal."):
+        super().__init__("DX303", what, "An approval covers one exact plan, for a limited time, on an unchanged record.", fix)
+
+
+class RecoveryEngine:
+    def __init__(self, source: EvidenceSource, destination: Destination, ledger: L.Ledger, *,
+                 clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep):
+        self.source, self.destination, self.ledger, self.clock, self.sleep = source, destination, ledger, clock, sleep
+        self._account_ok = False
+        self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`
+        self._begun: dict[str, tuple[datetime | None, str | None]] = {}                  # when an execution started, and what it retries
+
+    # ------------------------------------------------------------ looking
+    def evidence(self, execution_id: str) -> Execution:
+        ex = self.source.execution(execution_id)
+        at, ex.root_id = ex, ex.id
+
+        def unreadable(why: str) -> Execution:
+            ex.readable, ex.why_unreadable = False, why
+            return ex
+        for _ in range(RETRY_CHAIN):            # an n8n retry belongs to the operation of the first execution
+            if not at.retry_of:
+                break
+            ex.root_id, ex.root_known = at.retry_of, False
+            try:
+                at = self.source.execution(at.retry_of)
+            except EvidenceUnavailable:
+                return unreadable("it is a retry, and the execution it retries cannot be read")
+            ex.earlier.append(at)
+            if at.started_at is None or at.workflow_id != ex.workflow_id:
+                return unreadable("it is a retry, and the execution it retries cannot be understood")
+            ex.root_known = not at.retry_of
+        else:
+            return unreadable("its chain of retries is too long to follow")
+        if ex.earlier and ex.started_at:         # other retries of the same execution, made before this one
+            try:
+                found = self._since(ex.workflow_id, ex.baseline - timedelta(seconds=1))
+            except EvidenceUnavailable as e:
+                return unreadable(f"it is a retry, and the other retries could not be read: {e}")
+            if not found.complete:
+                return unreadable("it is a retry, and there are too many executions to find the other retries")
+            family = {ex.id, *(e.id for e in ex.earlier)}
+            for e in self._in_order(found.executions):
+                if e.id not in family and e.retry_of in family:
+                    family.add(e.id)
+                    if e.started_at is None or e.started_at <= ex.started_at:
+                        ex.earlier.append(e)
+        return ex
+
+    def _since(self, workflow_id: str, start: datetime) -> Listing:
+        """Every execution of the workflow since `start`, with its detail."""
+        if self._recent and self._recent[0] == workflow_id and start >= self._recent[1]:
+            _, _, complete_from, rows = self._recent
+            return Listing([e for e in rows if e.started_at is None or e.started_at >= start], start >= complete_from)
+        return self.source.executions(workflow_id, start, NEWER_LIMIT, detail=True)
+
+    def _read_ahead(self, workflow_id: str, start: datetime) -> None:
+        """Read the list once for a whole `detect`, instead of once for each execution."""
+        try:
+            found = self.source.executions(workflow_id, start, NEWER_LIMIT, detail=True)
+        except EvidenceUnavailable:
+            return                              # each execution then asks, and reports, for itself
+        times = [e.started_at for e in found.executions]
+        if found.complete:
+            self._recent = (workflow_id, start, start, found.executions)
+        elif None not in times and times == sorted(times, reverse=True):       # the newest came first: complete back to the oldest one read
+            self._recent = (workflow_id, start, times[-1] + timedelta(seconds=1), found.executions)
+
+    @staticmethod
+    def _in_order(executions: list[Execution]) -> list[Execution]:
+        return sorted(executions, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0, e.id.zfill(20)))
+
+    def inspect(self, policy: Policy, execution_id: str) -> Reconciliation:
+        """What succeeded, what did not, and what HubSpot shows. Writes only to the local ledger."""
+        return self.examine(policy, self.evidence(execution_id))
+
+    def examine(self, policy: Policy, execution: Execution) -> Reconciliation:
+        self._check_account()
+        result = reconcile(policy, execution, self.destination, self.clock())
+        newer: tuple[str, str, str] | None = None
+        for f in result.findings:
+            if f.verification == INCOMPLETE and f.recoverable:
+                stop = self._already_tried(f, policy)
+                if stop is None:
+                    newer = newer or self._newer(policy, execution)
+                    stop = newer if newer[0] else None
+                if stop:
+                    f.verification, f.reason, f.failure_class = stop
+                    f.recoverable, f.human_required, f.changes = False, c.CLASSES[f.failure_class].human, []
+            if not execution.root_known:        # under the wrong key it would stay open for good
+                continue
+            self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
+                               policy_digest=policy.digest, connector=execution.connector, destination=self.destination.name,
+                               account=self.destination.account_id, object="contact", object_id=result.object_id, side_effect=SIDE_EFFECTS[f.kind])
+        return result
+
+    def _check_account(self) -> None:
+        if not self._account_ok:
+            try:
+                self.destination.check_account()
+            except DestinationError as e:
+                raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+            self._account_ok = True
+
+    def _already_tried(self, f: Finding, policy: Policy) -> tuple[str, str, str] | None:
+        """A finished operation is never repeated, and a create that may have worked never sent again."""
+        tried = self.ledger.attempts(f.key)
+        if (self.ledger.operation(f.key) or {}).get("recovery") == RECOVERED:
+            return CONFLICTED, "Dexraflow already recovered this once, and HubSpot was changed since. It is not repeated", c.CONCURRENT
+        if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in tried):
+            return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
+        if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
+            until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
+            if self.clock() < until:
+                f.wait_until = until
+                return UNKNOWN, "an earlier write by Dexraflow may still be on its way. Look again after the settle time", c.TRANSIENT
+        if len(tried) >= policy.max_attempts:
+            return UNKNOWN, f"the policy allows {policy.max_attempts} attempt(s), and they are used up", c.UNSUPPORTED
+        return None
+
+    def _newer(self, policy: Policy, execution: Execution) -> tuple[str, str, str]:
+        """("", "", "") when no later execution is about the same record, else the state and why."""
+        try:
+            found = self._since(policy.workflow_id, execution.baseline - timedelta(seconds=1))
+        except EvidenceUnavailable as e:
+            return UNKNOWN, f"later executions could not be checked: {e}", c.TRANSIENT
+        if not found.complete:
+            return UNKNOWN, f"there are more than {NEWER_LIMIT} later executions, too many to rule out a newer value", c.UNSUPPORTED
+        subject = subject_of(policy, execution)
+        family, doubt = {execution.id, *(e.id for e in execution.earlier)}, None
+        known = set(family)
+        for e in reversed(self._in_order(found.executions)):         # the newest decides
+            if e.id in known or (e.started_at and (e.started_at < execution.baseline or self._lent_steps(e, execution))):
+                continue
+            same = True if e.retry_of in family else self._same_subject(policy, execution, subject, e)
+            if same is not False and e.retry_of and e.retry_of not in family:
+                begun = self._first_start(e, found.executions)
+                if begun and begun < execution.baseline:
+                    if not e.finished:
+                        doubt = doubt or (UNKNOWN, f"execution {e.id} is a retry of an older one and has not finished, so it may still write older data", c.TRANSIENT)
+                    continue                    # it carries older data. What it wrote is seen in HubSpot
+                if begun is None:
+                    doubt = doubt or (UNKNOWN, f"execution {e.id} is a retry, and the execution it retries cannot be read, so its data may be newer", c.TRANSIENT)
+                    continue
+            if same:
+                return CONFLICTED, f"execution {e.id} is later and about the same contact. Look at that one instead", c.CONCURRENT
+            if same is None and doubt is None:
+                doubt = UNKNOWN, f"execution {e.id} is later, and it is not clear which contact it is about: {self._why_unclear(policy, execution, e)}", c.UNSUPPORTED
+        return doubt or ("", "", "")
+
+    def _first_start(self, execution: Execution, listed: list[Execution]) -> datetime | None:
+        """When the first execution of a retry chain started. None when that cannot be found out."""
+        rows = {e.id: (e.started_at, e.retry_of) for e in listed}
+        started, before = execution.started_at, execution.retry_of
+        for _ in range(RETRY_CHAIN):
+            if not before:
+                return started
+            if before not in rows and before not in self._begun:
+                try:
+                    e = self.source.execution(before)
+                except EvidenceUnavailable:
+                    return None
+                if e.started_at is None or e.workflow_id != execution.workflow_id:
+                    return None
+                self._begun[before] = (e.started_at, e.retry_of)
+            started, before = rows.get(before) or self._begun[before]
+        return None
+
+    @staticmethod
+    def _why_unclear(policy: Policy, execution: Execution, other: Execution) -> str:
+        if not other.readable:
+            return other.why_unreadable
+        if not policy.correlation:
+            return "setting `subject.correlation` in the policy helps to tell"
+        name = policy.sources[policy.correlation.source]
+        if name in other.known_steps and name not in other.steps:
+            return f"it did not get to {name!r}, where `subject.correlation` points. Point it at the first step"
+        for e, which in ((other, ""), (execution, f"in execution {execution.id}, ")):
+            try:
+                value_of(policy.correlation, policy, e)
+            except Unresolved as why:
+                return which + str(why)
+        return "its contact cannot be read"
+
+    @staticmethod
+    def _lent_steps(other: Execution, execution: Execution) -> bool:
+        """`other` came first, and this execution reuses the output of its steps."""
+        return bool(execution.reuses_old_steps and other.started_at < execution.started_at and any(
+            s.started_at and n in other.steps and other.steps[n].started_at == s.started_at for n, s in execution.steps.items()))
+
+    @staticmethod
+    def _same_subject(policy: Policy, execution: Execution, subject: str, other: Execution) -> bool | None:
+        try:
+            return subject_of(policy, other).casefold() == subject.casefold()
+        except Unresolved:
+            pass
+        if policy.correlation:
+            try:
+                mine, theirs = (str(value_of(policy.correlation, policy, e)).strip().casefold() for e in (execution, other))
+                return mine == theirs
+            except Unresolved:
+                pass
+        return None
+
+    def detect(self, policy: Policy, lookback_hours: int, limit: int, include_success: bool = False) -> tuple[list[Reconciliation], bool]:
+        """Every unfinished outcome among recent executions, and whether the list was complete."""
+        start = self.clock() - timedelta(hours=lookback_hours)
+        found = self.source.executions(policy.workflow_id, start, limit)
+        out = []
+        todo = [e for e in found.executions if e.status not in ("new", "running", "waiting") and (include_success or e.status != "success")]
+        if len(todo) > 1:
+            self._read_ahead(policy.workflow_id, start)
+        try:
+            rows, seen = {e.id: e for e in found.executions}, set()
+
+            def first(e: Execution) -> str:
+                for _ in range(RETRY_CHAIN):
+                    e = rows.get(e.retry_of or "", e)
+                return e.retry_of or e.id
+            ended = {first(e): rows[e.retry_success_id] for e in self._in_order(found.executions) if e.retry_success_id in rows}
+            for e in todo:
+                done = ended.get(first(e))      # n8n notes a success only on the execution it retried, not on the others of the chain
+                if done and e.id != done.id and not e.retry_success_id and e.started_at and done.started_at and e.started_at <= done.started_at:
+                    e.retry_success_id = done.id
+                if e.id in seen:
+                    continue
+                if e.retry_success_id:          # n8n's own retry finished it: that one says how it ended
+                    if e.retry_success_id in seen:
+                        continue
+                    try:
+                        out.append(self.inspect(policy, e.retry_success_id))
+                        seen.add(e.retry_success_id)
+                        continue
+                    except EvidenceUnavailable:
+                        pass
+                seen.add(e.id)
+                try:
+                    out.append(self.inspect(policy, e.id))
+                except EvidenceUnavailable as why:
+                    e.readable, e.why_unreadable = False, str(why)
+                    e.root_id = first(e)
+                    e.root_known = e.root_id in rows
+                    out.append(self.examine(policy, e))
+        finally:
+            self._recent = None
+        return out, found.complete
+
+    # ------------------------------------------------------------ proposing
+    def plan(self, policy: Policy, execution_id: str) -> tuple[dict | None, Reconciliation, bool]:
+        """(the plan or None, what was found, whether the plan is new)."""
+        result = self.inspect(policy, execution_id)
+        todo = [f for f in result.findings if f.recoverable]
+        if not todo:
+            return None, result, False
+        ex = result.execution
+        owner = next((f.expected.get(OWNER_FIELD) for f in result.findings if f.kind == OWNER and (f.recoverable or f.verification == COMPLETE)), None)
+        actions = []
+        for f in todo:
+            cls = c.CLASSES[f.failure_class]
+            a: dict[str, Any] = {"key": f.key, "kind": f.kind, "label": f.label, "step": f.step, "expected": f.expected,
+                                 "changes": [vars(x) for x in f.changes], "failure_class": f.failure_class, "explanation": f.reason,
+                                 "strategy": cls.strategy, "evidence": f.evidence, "side_effects": EFFECTS[f.kind][0], "reversible": EFFECTS[f.kind][1]}
+            if f.kind == TASK:
+                a["task_owner"], a["owner_before"] = owner or result.owner_id, result.owner_id
+            actions.append(a)
+        body = {
+            "policy": {"name": policy.name, "version": policy.version, "digest": policy.digest, "path": str(Path(policy.path).resolve()), "mode": policy.mode},
+            "workflow": {"connector": ex.connector, "id": ex.workflow_id, "name": ex.workflow_name, "version": ex.workflow_version, "fingerprint": ex.fingerprint,
+                         "execution_id": ex.id, "started_at": ex.started_at.isoformat()},
+            "record": {"destination": self.destination.name, "account": self.destination.account_id, "object": "contact", "id": result.object_id},
+            "succeeded": [s.name for s in ex.steps.values() if s.state == REPORTED_SUCCESS] + [f"{f.label} (verified in HubSpot)" for f in result.findings if f.verification == COMPLETE],
+            "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
+            "not_covered": result.not_covered, "actions": actions, "preconditions": [list(p) for p in policy.preconditions],
+            "approval_expiry_minutes": policy.approval_expiry_minutes,
+        }
+        plan, new = self.ledger.add_plan(body)
+        for f in todo:
+            f.recovery = AWAITING if plan["status"] == L.WAITING else APPROVED
+        return plan, result, new
+
+    # ------------------------------------------------------------ deciding
+    def _intact(self, plan: dict) -> dict:
+        if plan["body"].get("purged"):
+            raise Refused(f"The details of RP-{plan['id']} were removed by `recovery purge`")
+        if digest(plan["body"]) != plan["digest"]:
+            self.ledger.move(plan["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), "its content no longer matches its digest")
+            raise Refused(f"RP-{plan['id']} was changed after it was made")
+        return plan
+
+    def approve(self, plan_id: int, by: str, seen_digest: str) -> dict:
+        """Record that `by` approved exactly the plan with this digest. Writes nothing to HubSpot."""
+        plan = self._intact(self.ledger.plan(plan_id))
+        if not by.strip():
+            raise DexraflowError("DX602", "An approval needs a name")
+        if plan["body"]["policy"]["mode"] != "approval_required":
+            raise Refused(f"RP-{plan_id} comes from a read-only policy, so it cannot be approved", "Change `mode` in the policy to approval_required and plan again.")
+        if plan["status"] != L.WAITING:
+            raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be approved")
+        if len(seen_digest) < 12 or not plan["digest"].startswith(seen_digest):
+            raise Refused(f"The code given does not belong to RP-{plan_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.")
+        now = self.clock()
+        if now - parse_ts(plan["created_at"]) > timedelta(hours=L.PLAN_HOURS):
+            self._close(plan, L.EXPIRED, "nobody approved it within a day", NONE)
+            raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old")
+        self._same_policy(plan)
+        approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"],
+                    "expires_at": (now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])).isoformat()}
+        if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, by=approval["by"], digest=plan["digest"]):
+            raise Refused(f"RP-{plan_id} was decided by someone else in the meantime")
+        for a in plan["body"]["actions"]:
+            self.ledger.set_recovery(a["key"], APPROVED)
+        return self.ledger.plan(plan_id)
+
+    def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False) -> dict:
+        """Reject a proposal, or cancel an approval that was not applied yet."""
+        plan = self.ledger.plan(plan_id)
+        if cancel and plan["status"] == L.APPLYING:
+            return self._give_up(plan, by, why)
+        to, start = (L.CANCELLED, (L.WAITING, L.APPROVED)) if cancel else (L.REJECTED, (L.WAITING,))
+        if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), by=by):
+            raise DexraflowError("DX602", f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be {to}",
+                                 fix="An approved plan can be cancelled until it is applied." if not cancel else None)
+        for a in plan["body"]["actions"]:
+            self.ledger.set_recovery(a["key"], REJECTED if not cancel else NONE)
+        return self.ledger.plan(plan_id)
+
+    def _give_up(self, plan: dict, by: str, why: str) -> dict:
+        """Close a plan that was interrupted and cannot be checked any more. What it did stays unknown."""
+        with self.ledger.claim(self._record(plan), plan["id"]):
+            if self.ledger.move(plan["id"], L.UNRESOLVED, (L.APPLYING,), why or "closed by hand. Whether it was written is not known", by=by):
+                for a in plan["body"]["actions"]:
+                    if (self.ledger.operation(a["key"]) or {}).get("recovery") != RECOVERED:
+                        self.ledger.set_recovery(a["key"], RECOVERY_FAILED if self.ledger.attempts(a["key"]) else NONE)
+        return self.ledger.plan(plan["id"])
+
+    @staticmethod
+    def _record(plan: dict) -> str:
+        return "/".join(str(plan["body"]["record"][k]) for k in ("destination", "account", "object", "id"))
+
+    def _same_policy(self, plan: dict) -> Policy:
+        meant = plan["body"]["policy"]
+        try:
+            policy = policies.load(meant["path"])
+        except policies.PolicyError as e:
+            self._close(plan, L.INVALIDATED, "its policy can no longer be read", NONE)
+            raise Refused(f"The policy of RP-{plan['id']} can no longer be read: {e}") from e
+        if policy.digest != meant["digest"]:
+            self._close(plan, L.INVALIDATED, "its policy was changed", NONE)
+            raise Refused(f"The policy {meant['name']} was changed after RP-{plan['id']} was made")
+        return policy
+
+    def _close(self, plan: dict, status: str, why: str, state: str) -> None:
+        if self.ledger.move(plan["id"], status, (L.WAITING, L.APPROVED), why):
+            for a in plan["body"]["actions"]:
+                if (self.ledger.operation(a["key"]) or {}).get("recovery") != RECOVERED:
+                    self.ledger.set_recovery(a["key"], state)
+
+    # ------------------------------------------------------------ writing
+    def check_apply(self, plan_id: int) -> tuple[dict, list[dict], str]:
+        """What `apply` would do now (`apply --dry-run`): the plan, each action, and what stands in
+        the way ("" when nothing does). Changes neither HubSpot nor the plan."""
+        plan = self.ledger.plan(plan_id)
+        body = plan["body"]
+        if plan["status"] != L.APPROVED:
+            return plan, [], {L.WAITING: "it has not been approved", L.APPLYING: "it was started before, so `apply` would only read and check it"}.get(
+                plan["status"], f"it is {plan['status'].replace('_', ' ')}")
+        if digest(body) != plan["digest"] or plan["approval"]["digest"] != plan["digest"]:
+            return plan, [], "it was changed after it was made"
+        if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
+            return plan, [], "its approval has expired"
+        try:
+            policy = policies.load(body["policy"]["path"])
+        except policies.PolicyError as e:
+            return plan, [], f"its policy cannot be read: {e}"
+        if policy.digest != body["policy"]["digest"]:
+            return plan, [], "its policy was changed"
+        fresh = self.inspect(policy, body["workflow"]["execution_id"])
+        rows = [{"label": a["label"], "state": state, "why": why} for a in body["actions"] for state, why in [self._compare(a, plan, fresh)]]
+        return plan, rows, next((r["why"] for r in rows if r["state"] not in ("ready", "done")), "")
+
+    def apply(self, plan_id: int) -> dict:
+        """Make the approved correction, once, and read it back. Returns {status, results}."""
+        plan = self._intact(self.ledger.plan(plan_id))
+        finished = {"results": [], "note": "It was finished earlier. Nothing was written now."}
+        if plan["status"] in (L.DONE, L.NOT_NEEDED):
+            return {"status": plan["status"], **finished}
+        if plan["status"] not in (L.APPROVED, L.APPLYING):
+            what = "has not been approved" if plan["status"] == L.WAITING else f"is {plan['status'].replace('_', ' ')}"
+            raise Refused(f"RP-{plan_id} {what}, so nothing was written",
+                          f"Review and approve it first: dexraflow recovery approve RP-{plan_id}" if plan["status"] == L.WAITING else
+                          "Run `dexraflow recovery plan` again and review the new proposal.")
+        if plan["body"]["record"]["account"] != self.destination.account_id:
+            raise Refused(f"RP-{plan_id} is for another HubSpot account")
+        self._check_account()
+        with self.ledger.claim(self._record(plan), plan_id) as token:
+            plan = self._intact(self.ledger.plan(plan_id))          # read again: now nobody else can move it on
+            if plan["status"] == L.APPLYING:
+                return self._after_crash(plan)
+            if plan["status"] in (L.DONE, L.NOT_NEEDED):
+                return {"status": plan["status"], **finished}
+            if plan["status"] != L.APPROVED:
+                raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so nothing was written")
+            self._still_approved(plan)
+            policy = self._same_policy(plan)
+            for a in plan["body"]["actions"]:                       # the guard first: a refused write is not an attempt
+                try:
+                    self.destination.check_writable(a["kind"])
+                except DestinationError as e:
+                    raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+            fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"])
+            for a in plan["body"]["actions"]:
+                state, why = self._compare(a, plan, fresh)
+                if state == "unknown":
+                    raise Refused(f"The current state could not be confirmed: {why}", "Nothing was written, and the approval still stands until it expires. Try again shortly, or fix what is named above.")
+                if state == "changed":
+                    self._close(plan, L.INVALIDATED, why, NONE)
+                    raise Refused(f"RP-{plan_id} no longer fits: {why}")
+            if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,)):
+                raise Refused(f"RP-{plan_id} was changed by someone else in the meantime")
+            return self._execute(plan, policy, fresh.execution, token)
+
+    def _still_approved(self, plan: dict) -> None:
+        a = plan["approval"] or {}
+        if a.get("digest") != plan["digest"]:
+            self._close(plan, L.INVALIDATED, "the approval is for another version of the plan", NONE)
+            raise Refused(f"The approval does not belong to RP-{plan['id']} as it is now")
+        if self.clock() >= parse_ts(a["expires_at"]):
+            self._close(plan, L.EXPIRED, "the approval expired", NONE)
+            raise Refused(f"The approval of RP-{plan['id']} has expired")
+
+    @staticmethod
+    def _compare(action: dict, plan: dict, fresh: Reconciliation, strict: bool = False) -> tuple[str, str]:
+        """Is the record still as it was when the plan was made? done, ready, changed or unknown."""
+        f = next((x for x in fresh.findings if x.key == action["key"]), None)
+        if f is None or (fresh.object_id and fresh.object_id != plan["body"]["record"]["id"]):
+            return "changed", "the execution now points to another record"
+        if f.verification == COMPLETE:
+            return "done", f.reason
+        if f.verification == UNKNOWN:              # not known is not "changed": the approval stands
+            return "unknown", f.reason
+        if not f.recoverable:
+            return "changed", f.reason
+        if f.expected != action["expected"] or [vars(x) for x in f.changes] != action["changes"]:
+            return "changed", "HubSpot or the source value is not what it was when the plan was made"
+        if f.kind == TASK and fresh.owner_id not in (action["task_owner"], *(() if strict else (action["owner_before"],))):
+            return "changed", "the contact has another owner than the one the task is planned for"
+        return "ready", ""
+
+    def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:
+        """Read HubSpot again, just before or just after a write."""
+        return self._compare(action, plan, reconcile(policy, execution, self.destination, self.clock()), strict)
+
+    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str) -> dict:
+        results: list[dict] = []
+        for a in plan["body"]["actions"]:
+            outcome, why, wrote = self._perform(a, plan, policy, execution, token)
+            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote})
+            state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
+            self.ledger.set_recovery(a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
+                                     UNKNOWN if outcome in ("unverified", "unresolved") else None, why)
+            if outcome not in ("recovered", "not_needed"):
+                break                      # the rest was approved as part of this plan, in this order
+        return self._settle(plan, results)
+
+    def _settle(self, plan: dict, results: list[dict]) -> dict:
+        outcomes = [r["outcome"] for r in results]
+        for a in plan["body"]["actions"][len(results):]:
+            results.append({"label": a["label"], "outcome": "not_attempted", "why": "an earlier correction in this plan did not finish", "wrote": False})
+            self.ledger.set_recovery(a["key"], NONE)
+        if "unverified" in outcomes:
+            status = L.APPLYING             # not over: the next `apply` only reads
+        else:
+            status = (L.UNRESOLVED if "unresolved" in outcomes else L.FAILED if "failed" in outcomes else
+                      L.FAILED if "not_attempted" in outcomes else L.DONE if "recovered" in outcomes else L.NOT_NEEDED)
+            why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None)
+            if not self.ledger.move(plan["id"], status, (L.APPLYING,), why):
+                status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
+        return {"status": status, "results": results}
+
+    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str) -> tuple[str, str, bool]:
+        """One correction: (outcome, why, whether a request was sent)."""
+        wrote = False
+        while True:
+            state, why = self._look(a, plan, policy, execution, strict=True)      # the last read before the write
+            if state == "done":
+                return "not_needed", why, wrote         # only refused tries came before, so someone else did it
+            if state != "ready":
+                return "failed", f"stopped before writing: {why}", wrote
+            if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
+                return "failed", "the approval expired before it was written", wrote
+            tried = len(self.ledger.attempts(a["key"]))
+            if tried >= policy.max_attempts:
+                return "failed", f"the policy allows {policy.max_attempts} attempt(s), and they are used up", wrote
+            attempt = self.ledger.start_attempt(a["key"], plan["id"], a["kind"], token)
+            if attempt is None:
+                raise Refused(f"RP-{plan['id']} was closed or taken over while this command was suspended, so it stopped", "See what happened with `dexraflow recovery history`.")
+            self.ledger.set_recovery(a["key"], RECOVERING)
+            wrote, reference = True, ""
+            try:
+                if a["kind"] == TASK:
+                    body = "\n\n".join(x for x in (a["expected"]["body"], marker(a["key"])) if x)
+                    reference = self.destination.create_task(plan["body"]["record"]["id"], a.get("task_owner"), a["expected"]["subject"], body)
+                else:
+                    self.destination.set_fields(plan["body"]["record"]["id"], {x["field"]: x["after"] for x in a["changes"]})
+            except DestinationError as e:
+                said = mask(str(e), emails=True)[:200]
+                if e.ambiguous:
+                    self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)
+                    return (*self._verify(a, plan, policy, execution, sure=False), True)
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=said)
+                if e.kind in (RATE_LIMITED, UNAVAILABLE) and tried + 1 < policy.max_attempts:
+                    self.sleep(min(MAX_WAIT, e.wait if e.wait is not None else 2.0 ** (tried + 1)))
+                    continue
+                return "failed", f"HubSpot did not accept it: {said}", True
+            self.ledger.finish_attempt(attempt, L.ACCEPTED, reference)
+            return (*self._verify(a, plan, policy, execution, sure=True), True)
+
+    def _verify(self, a: dict, plan: dict, policy: Policy, execution: Execution, sure: bool) -> tuple[str, str]:
+        """Read it back. An accepted request is not yet a recovery, and without an answer the
+        value may be someone else's."""
+        for wait in (0.0, *VERIFY_WAITS):
+            if wait:
+                self.sleep(wait)
+            state, why = self._look(a, plan, policy, execution)
+            ours = sure or self._ours(a, plan) if state == "done" else False
+            if ours:
+                return "recovered", "read back from HubSpot"
+            if state == "changed":
+                break
+        if state == "changed" and a["kind"] == TASK and self._ours(a, plan):
+            return "recovered", f"{NOT_ALONE}: {why}"
+        if state == "done" and ours is False and a["kind"] == TASK:
+            return "unverified", MAY_ARRIVE
+        if state == "done":
+            return ("not_needed", NOT_OURS) if ours is False else ("unverified", "it is in HubSpot, but who wrote it could not be read")
+        if state == "unknown":
+            return "unverified", f"the write was sent, but HubSpot could not be read back: {why}"
+        if sure and state == "changed":
+            return "failed", f"HubSpot accepted the write, but shows something else now: {why}"
+        if sure:
+            return "failed", "HubSpot accepted the write, but it does not show"
+        return "unresolved", "no answer came back, and HubSpot does not show the change. This plan does not send it again"
+
+    def _ours(self, a: dict, plan: dict) -> bool | None:
+        """Does HubSpot show that our request, whose answer is not known, made this change? None when
+        that cannot be read. It tells Dexraflow from a person, not from another integration."""
+        record, sent = plan["body"]["record"]["id"], parse_ts(self.ledger.attempts(a["key"])[-1]["started_at"])
+        try:
+            if a["kind"] == TASK:
+                return any(marker(a["key"]) in t.body for t in self.destination.tasks(record))
+            now = self.destination.read(record, [x["field"] for x in a["changes"]])
+        except DestinationError:
+            return None
+        if now is None or not all(f.history_known for f in now.fields.values()):
+            return None
+        return all(f.changed_by == "INTEGRATION" and f.changed_at and f.changed_at >= sent - SKEW for f in now.fields.values())
+
+    def _after_crash(self, plan: dict) -> dict:
+        """The last `apply` stopped half-way. Find out what is true. Never write again here."""
+        by_hand = f"Look at the contact in HubSpot, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
+        try:
+            policy = policies.load(plan["body"]["policy"]["path"])
+            execution = self.evidence(plan["body"]["workflow"]["execution_id"])
+        except (policies.PolicyError, EvidenceUnavailable) as e:
+            raise DexraflowError(e.code, f"RP-{plan['id']} was interrupted, and it cannot be checked now: {e}", fix="Try again. If this stays so: " + by_hand) from e
+        if policy.digest != plan["body"]["policy"]["digest"]:
+            raise Refused(f"The policy was changed while RP-{plan['id']} was being applied", "Put the policy back as it was, then run this again. It only reads. Or: " + by_hand)
+        if not execution.readable:
+            raise DexraflowError("DX603", f"RP-{plan['id']} was interrupted, and it cannot be checked now: {execution.why_unreadable}", fix="Try again. If this stays so: " + by_hand)
+        self.ledger.event("checking_after_interruption", plan["id"])
+        results = []
+        for a in plan["body"]["actions"]:
+            mine = [x for x in self.ledger.attempts(a["key"]) if x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED]
+            if mine and (self.ledger.operation(a["key"]) or {}).get("recovery") == RECOVERED:
+                results.append({"label": a["label"], "outcome": "recovered", "why": "read back from HubSpot before the interruption", "wrote": False})
+                continue
+            state, why = self._look(a, plan, policy, execution)
+            settled = not mine or self.clock() >= parse_ts(mine[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
+            if state == "done" and mine:
+                ours = mine[-1]["result"] == L.ACCEPTED or self._ours(a, plan)
+                outcome, why = (("recovered", "found in HubSpot after an interruption") if ours else
+                                ("unverified", "it is in HubSpot, but who wrote it could not be read") if ours is None else
+                                ("not_needed", NOT_OURS) if settled or a["kind"] != TASK else
+                                ("unverified", MAY_ARRIVE))
+            elif state == "done":
+                outcome = "not_needed"
+            elif not mine:
+                outcome, why = "not_attempted", "the earlier run stopped before this correction. Plan again for what is left"
+            elif state == "unknown":
+                outcome = "unverified"
+            elif state == "changed" and a["kind"] == TASK and self._ours(a, plan):
+                outcome, why = "recovered", f"{NOT_ALONE}: {why}"
+            elif not settled:
+                outcome, why = "unverified", "the write may still be on its way. Run this again after the settle time"
+            else:
+                outcome = "unresolved" if a["kind"] == TASK else "failed"
+                why = "the earlier run was interrupted, and " + (f"HubSpot shows something else now: {why}" if state == "changed" else "HubSpot does not show the change")
+                if a["kind"] != TASK and mine[-1]["result"] == L.INTENT:
+                    self.ledger.finish_attempt(mine[-1]["id"], L.UNCERTAIN, why="interrupted")
+            if outcome == "recovered" and mine[-1]["result"] == L.INTENT:
+                self.ledger.finish_attempt(mine[-1]["id"], L.ACCEPTED, why="confirmed after an interruption")
+            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": False})
+            self.ledger.set_recovery(a["key"], {"recovered": RECOVERED, "not_needed": NONE, "not_attempted": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED),
+                                     CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
+                                     None if outcome == "not_attempted" else UNKNOWN, "" if outcome == "not_attempted" else why)
+        return self._settle(plan, results)

@@ -40,6 +40,15 @@ ends with what it could not see.
   existing task before creating one, so after an interrupted run it needs
   `dexraflow apply <id> --force` once you have checked the record.
 
+## Recovery
+
+- **`dexraflow recovery` is experimental.** It is tested on simulated n8n and HubSpot servers, not
+  on real accounts. It covers three corrections on one contact at a time.
+- **It is not exactly-once.** HubSpot has no conditional update and no idempotency key for these
+  writes. What is and is not guaranteed: [recovery/README.md](recovery/README.md#what-is-guaranteed-and-what-is-not).
+- **The approver's name is not a login.** It is the user name on the computer, or what `--by` says.
+- **Approvals are given on the command line.** Slack can say that a plan waits, not approve it.
+
 ## Running it
 
 - **It runs where you run it.** `dexraflow monitor` checks only while its process runs on a

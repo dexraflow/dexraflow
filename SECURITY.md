@@ -19,6 +19,8 @@ Dexraflow can write to a CRM and reads lead data, so these are the areas we care
 
 - **The write guard.** No write may reach a CRM account that is not listed in
   `ALLOWED_WRITE_PORTALS`.
+- **The recovery approval.** `dexraflow recovery apply` must never write anything but a plan that
+  was approved, has not expired and has not changed. No other recovery command may write.
 - **Lead data and the AI model.** `dexraflow ask` must never send lead or contact data to a
   model. The only place the model's input is built is `build_payload` in `dexraflow/ask.py`.
 - **Model output.** It is validated against the rules schema and must never be executed.

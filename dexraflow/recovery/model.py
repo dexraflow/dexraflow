@@ -1,0 +1,200 @@
+"""The states and records of the recovery engine. Nothing here knows n8n or HubSpot."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from ..util import parse_ts
+
+# What the workflow tool says about a step
+NOT_EXECUTED, REPORTED_SUCCESS, FAILED, UNKNOWN = "NOT_EXECUTED", "EXECUTION_REPORTED_SUCCESS", "FAILED", "UNKNOWN"
+EXECUTION_STATES = (NOT_EXECUTED, REPORTED_SUCCESS, FAILED, UNKNOWN)
+# What the destination shows. A reported success is never a verified completion.
+COMPLETE, INCOMPLETE, CONFLICTED, OUT_OF_SCOPE = "VERIFIED_COMPLETE", "VERIFIED_INCOMPLETE", "CONFLICTED", "OUT_OF_SCOPE"
+VERIFICATION_STATES = (COMPLETE, INCOMPLETE, CONFLICTED, UNKNOWN, OUT_OF_SCOPE)
+# What Dexraflow did about it
+NONE, AWAITING, APPROVED, RECOVERING = "NONE", "AWAITING_APPROVAL", "APPROVED", "RECOVERING"
+RECOVERED, RECOVERY_FAILED, REJECTED = "RECOVERED", "RECOVERY_FAILED", "REJECTED"
+RECOVERY_STATES = (NONE, AWAITING, APPROVED, RECOVERING, RECOVERED, RECOVERY_FAILED, REJECTED)
+
+# The three corrections that exist
+UPDATE, OWNER, TASK = "update_contact_properties", "assign_contact_owner", "create_follow_up_task"
+ACTIONS = (UPDATE, OWNER, TASK)
+SIDE_EFFECTS = {UPDATE: "idempotent", OWNER: "idempotent", TASK: "creates a record"}
+
+
+_FRACTION = re.compile(r"\.(\d{1,9})(?=$|[Zz+-])")
+
+
+def when(value: Any) -> datetime | None:
+    """A time as an outside service sent it, or None when there is none. ValueError when it cannot
+    be read. Python 3.10 accepts only 3 or 6 digits of a second, so the rest is filled up."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError("not a time")
+    if isinstance(value, str):
+        value = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), value.strip())
+    try:
+        at = parse_ts(value)
+    except (OverflowError, OSError) as e:
+        raise ValueError("not a time") from e
+    if at and not 1970 <= at.year <= 2200:
+        raise ValueError("not a plausible time")
+    return at
+
+
+def canonical(data: Any) -> str:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+
+
+def digest(data: Any) -> str:
+    return hashlib.sha256(canonical(data).encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------- evidence
+@dataclass
+class StepError:
+    message: str = ""
+    http_status: int | None = None
+    code: str = ""                       # a network code such as ETIMEDOUT
+
+
+@dataclass
+class Step:
+    """One step (n8n: node) of one execution."""
+    name: str
+    state: str                           # one of EXECUTION_STATES
+    runs: int = 0
+    items: list[dict] = field(default_factory=list)       # its output, in memory only, never stored
+    error: StepError | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    credential_kind: str = ""
+    retried: bool = False                # the tool may have tried it several times and kept only the last result
+
+    @property
+    def batch(self) -> bool:
+        return self.runs > 1 or len(self.items) > 1
+
+
+@dataclass
+class Execution:
+    """One run of a workflow, in terms that do not depend on the tool."""
+    connector: str
+    instance: str                        # which server, without any key
+    id: str
+    workflow_id: str
+    workflow_name: str = ""
+    workflow_version: str = ""
+    fingerprint: str = ""
+    status: str = ""                     # success, error, crashed, canceled, running, waiting, unknown
+    started_at: datetime | None = None
+    stopped_at: datetime | None = None
+    retry_of: str | None = None
+    retry_success_id: str | None = None
+    root_id: str = ""                    # the first execution of a chain of retries
+    root_known: bool = True             # False: the first execution of its retries could not be found
+    earlier: list["Execution"] = field(default_factory=list)  # the executions this one retries, and their other retries before it
+    due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
+    steps: dict[str, Step] = field(default_factory=dict)
+    known_steps: list[str] = field(default_factory=list)      # every enabled step of the workflow as it ran
+    readable: bool = True                # False: the detail is redacted, too large, or not saved
+    why_unreadable: str = ""
+
+    @property
+    def baseline(self) -> datetime | None:
+        """When the business operation began: a retry works with the data of the first execution,
+        and a run from the editor can reuse the output of steps that ran long before."""
+        every = (self, *self.earlier)
+        return min((t for e in every for t in (e.started_at, *(s.started_at for s in e.steps.values())) if t), default=None)
+
+    @property
+    def reuses_old_steps(self) -> bool:
+        """Some output comes from another execution, which this one does not name."""
+        return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) for s in self.steps.values())
+
+    @property
+    def finished(self) -> bool:
+        return self.status in ("success", "error", "crashed", "canceled")
+
+    def step(self, name: str) -> Step:
+        """The step, or why there is no record of it. Absence proves something only when the
+        execution came to an end by itself and its detail can be read."""
+        if name in self.steps:
+            return self.steps[name]
+        sure = self.readable and self.status in ("success", "error") and name in self.known_steps
+        return Step(name, NOT_EXECUTED if sure else UNKNOWN)
+
+
+# ---------------------------------------------------------------- destination
+@dataclass
+class FieldState:
+    defined: bool                        # False: the destination does not know this property
+    value: str | None = None
+    changed_at: datetime | None = None   # when the current value was set, if known
+    changed_by: str = ""                 # the kind of source, such as CRM_UI or INTEGRATION
+    history_known: bool = True
+
+    @property
+    def empty(self) -> bool:
+        return self.value in (None, "")
+
+    def seen(self) -> dict:
+        return {"value": self.value, "changed_at": self.changed_at.isoformat() if self.changed_at else None}
+
+
+@dataclass
+class Snapshot:
+    object_id: str
+    fields: dict[str, FieldState]
+    read_at: datetime | None = None
+
+
+@dataclass
+class Task:
+    id: str
+    subject: str
+    body: str = ""
+    created_at: datetime | None = None
+    status: str = ""
+
+
+# ---------------------------------------------------------------- operations and plans
+@dataclass
+class Change:
+    field: str
+    before: str | None
+    after: str
+    before_changed_at: str | None = None
+
+
+@dataclass
+class Finding:
+    """One operation after reconciliation and classification."""
+    key: str
+    kind: str                            # one of ACTIONS
+    step: str
+    label: str
+    execution_state: str
+    verification: str
+    reason: str
+    failure_class: str = ""
+    recoverable: bool = False
+    human_required: bool = False
+    changes: list[Change] = field(default_factory=list)
+    expected: dict[str, Any] = field(default_factory=dict)
+    evidence: list[str] = field(default_factory=list)
+    recovery: str = NONE
+    wait_until: datetime | None = None
+
+
+def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:
+    """The same business operation always gets the same key: an execution seen twice, or its
+    n8n retry, is not a second operation."""
+    root = execution.root_id or execution.retry_of or execution.id
+    return digest([account, execution.connector, execution.instance, execution.workflow_id, root, policy_name, kind])[:24]

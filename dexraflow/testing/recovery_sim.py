@@ -1,0 +1,187 @@
+"""Simulated n8n and HubSpot servers for the recovery demo, tests and benchmark.
+
+They stand in for the network session of the real adapters, so the code that talks to n8n and
+HubSpot is what runs. They answer in the documented shapes and hold made-up records only.
+Faults are injected per request: refuse it, lose the answer before or after the write took
+effect, or stop the process right after it.
+"""
+from __future__ import annotations
+
+import itertools
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Callable
+from urllib.parse import unquote, urlsplit
+
+import requests
+
+from .fake_http import FakeResponse
+
+BEFORE, AFTER, CRASH = "lost before", "lost after", "crash after"
+
+
+class Crash(BaseException):
+    """The process stops here. Not an Exception, so nothing in the code under test catches it."""
+
+
+@dataclass
+class Fault:
+    method: str
+    path: str                       # a piece of the address
+    kind: str | int                 # BEFORE, AFTER, CRASH, or an HTTP status
+    times: int = 1
+    headers: dict = field(default_factory=dict)
+    then: Callable[[], None] | None = None      # something else that happens at that moment
+
+
+class _Server:
+    def __init__(self, clock: Callable[[], datetime]):
+        self.clock, self.faults, self.calls, self.headers = clock, [], [], {}
+
+    def request(self, method: str, url: str, **kw: Any) -> FakeResponse:
+        path = unquote(urlsplit(url).path)
+        self.calls.append((method, path))
+        fault = next((f for f in self.faults if f.times and f.method == method and f.path in path), None)
+        if fault:
+            fault.times -= 1
+            if fault.kind == BEFORE:
+                raise requests.ReadTimeout("simulated: no answer")
+            if isinstance(fault.kind, int):
+                if fault.then:
+                    fault.then()
+                return FakeResponse(fault.kind, {"status": "error", "message": f"simulated {fault.kind}"}, fault.headers)
+        answer = self.answer(method, path, kw)
+        if fault:
+            if fault.then:
+                fault.then()
+            if fault.kind == AFTER:
+                raise requests.ReadTimeout("simulated: the answer was lost")
+            if fault.kind == CRASH:
+                raise Crash()
+        return answer
+
+    def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
+        raise NotImplementedError
+
+
+class SimHubSpot(_Server):
+    """Contacts with property history, tasks, owners. `portal` is the made-up account."""
+
+    def __init__(self, clock: Callable[[], datetime], portal: str = "4242", owners: tuple[str, ...] = ("101", "102")):
+        super().__init__(clock)
+        self.portal, self.owner_ids = portal, owners
+        self.defined = {"email", "firstname", "lead_score", "qualification_status", "hubspot_owner_id", "external_lead_id", "lifecyclestage"}
+        self.contacts: dict[str, dict[str, list[dict]]] = {}
+        self.tasks: dict[str, dict] = {}
+        self.search_sees: Callable[[str], bool] = lambda cid: True
+        self._ids = itertools.count(9001)
+
+    @property
+    def writes(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p in self.calls if m in ("PATCH", "DELETE", "PUT") or (m == "POST" and p.endswith(("/tasks", "/contacts")))]
+
+    def add_contact(self, cid: str, at: datetime | None = None, **values: str) -> str:
+        self.contacts[cid] = {}
+        for k, v in values.items():
+            self.change(cid, k, v, "INTEGRATION", at)
+        return cid
+
+    def change(self, cid: str, name: str, value: str, by: str = "CRM_UI", at: datetime | None = None) -> None:
+        self.contacts[cid].setdefault(name, []).append({"value": str(value), "timestamp": (at or self.clock()).isoformat(), "sourceType": by})
+
+    def value(self, cid: str, name: str) -> str | None:
+        rows = self.contacts[cid].get(name)
+        return (rows[-1]["value"] or None) if rows else None
+
+    def add_task(self, cid: str, subject: str, body: str = "", at: datetime | None = None) -> str:
+        tid = str(next(self._ids))
+        self.tasks[tid] = {"contact": cid, "properties": {"hs_task_subject": subject, "hs_task_body": body, "hs_task_status": "NOT_STARTED",
+                                                          "hs_createdate": (at or self.clock()).isoformat()}}
+        return tid
+
+    def _row(self, cid: str, wanted: str, history: str = "") -> dict:
+        names = [n for n in wanted.split(",") if n in self.defined]
+        out: dict[str, Any] = {"id": cid, "properties": {n: self.value(cid, n) for n in names}}
+        if history:
+            out["propertiesWithHistory"] = {n: list(reversed(self.contacts[cid].get(n, []))) for n in history.split(",") if n in self.defined}
+        return out
+
+    def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
+        params, body = kw.get("params") or {}, kw.get("json") or {}
+        if path == "/account-info/v3/details":
+            return FakeResponse(200, {"portalId": int(self.portal)})
+        if path == "/crm/v3/owners":
+            rows = self.owner_ids if params.get("archived") != "true" else ()
+            return FakeResponse(200, {"results": [{"id": o, "firstName": "Owner", "lastName": o} for o in rows]})
+        if path == "/crm/v3/objects/contacts/search":
+            f = body["filterGroups"][0]["filters"][0]
+            hits = [c for c in self.contacts if self.value(c, f["propertyName"]) == f["value"] and self.search_sees(c)]
+            return FakeResponse(200, {"total": len(hits), "results": [self._row(c, f["propertyName"]) for c in hits[:body["limit"]]]})
+        if path == "/crm/v3/objects/tasks/batch/read":
+            return FakeResponse(200, {"results": [{"id": i["id"], "properties": self.tasks[i["id"]]["properties"]} for i in body["inputs"] if i["id"] in self.tasks]})
+        if path == "/crm/v3/objects/tasks" and method == "POST":
+            tid = self.add_task(str(body["associations"][0]["to"]["id"]), body["properties"]["hs_task_subject"], body["properties"].get("hs_task_body", ""))
+            self.tasks[tid]["properties"].update({k: v for k, v in body["properties"].items() if k == "hubspot_owner_id"})
+            return FakeResponse(201, {"id": tid, "properties": self.tasks[tid]["properties"]})
+        m = re.fullmatch(r"/crm/v4/objects/contacts/(\d+)/associations/tasks", path)
+        if m:
+            return FakeResponse(200, {"results": [{"toObjectId": int(t)} for t, row in self.tasks.items() if row["contact"] == m[1]]})
+        m = re.fullmatch(r"/crm/v3/objects/contacts/([^/]+)", path)
+        if m:
+            cid = next((c for c in self.contacts if self.value(c, "email") == m[1]), None) if params.get("idProperty") == "email" else m[1]
+            if cid not in self.contacts:
+                return FakeResponse(404, {"message": "resource not found"})
+            if method == "PATCH":
+                unknown = [k for k in body["properties"] if k not in self.defined]
+                if unknown:
+                    return FakeResponse(400, {"message": f"Property \"{unknown[0]}\" does not exist"})
+                for k, v in body["properties"].items():
+                    self.change(cid, k, v, "INTEGRATION")
+                return FakeResponse(200, self._row(cid, ",".join(body["properties"])))
+            return FakeResponse(200, self._row(cid, params.get("properties", ""), params.get("propertiesWithHistory", "")))
+        return FakeResponse(404, {"message": f"the simulation has no {method} {path}"})
+
+
+class SimN8n(_Server):
+    """Stored executions, served as n8n's public API does."""
+
+    def __init__(self, clock: Callable[[], datetime]):
+        super().__init__(clock)
+        self.executions: dict[str, dict] = {}
+
+    def add(self, eid: str, workflow: str, nodes: list[str], runs: dict[str, Any], status: str = "error", started: datetime | None = None, **more: Any) -> dict:
+        """`runs`: node -> its output (a dict, or a list of dicts for several items), or an Exception-like {"!error": {...}}."""
+        at = started or self.clock()
+        data = {}
+        for i, (name, out) in enumerate(runs.items()):
+            run: dict[str, Any] = {"startTime": int((at + timedelta(seconds=i)).timestamp() * 1000), "executionTime": 400, "executionIndex": i,
+                                   "source": [], "executionStatus": "success"}
+            if isinstance(out, dict) and "!error" in out:
+                run.update(executionStatus="error", error=out["!error"])
+            else:
+                run["data"] = {"main": [[{"json": x} for x in (out if isinstance(out, list) else [out])]]}
+            data[name] = [run]
+        self.executions[eid] = {
+            "id": eid, "workflowId": workflow, "status": status, "finished": status == "success", "mode": "webhook", "retryOf": None, "retrySuccessId": None,
+            "startedAt": at.isoformat(), "stoppedAt": (at + timedelta(seconds=len(runs))).isoformat(), "workflowVersionId": "v1",
+            "workflowData": {"id": workflow, "name": "Lead qualification", "nodes": [{"name": n, "type": "n8n-nodes-base.httpRequest", "parameters": {}} for n in nodes],
+                             "connections": {a: {"main": [[{"node": b, "type": "main", "index": 0}]]} for a, b in zip(nodes, nodes[1:])}},
+            "data": {"resultData": {"runData": data, "lastNodeExecuted": list(runs)[-1] if runs else None}}, **more}
+        return self.executions[eid]
+
+    def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
+        params = kw.get("params") or {}
+        detail = params.get("includeData") == "true"
+        strip = lambda e: e if detail else {k: v for k, v in e.items() if k not in ("data", "workflowData")}      # noqa: E731
+        m = re.fullmatch(r"/api/v1/executions/(\d+)", path)
+        if m:
+            e = self.executions.get(m[1])
+            return FakeResponse(200, strip(e)) if e else FakeResponse(404, {"message": "Not Found"})
+        if path == "/api/v1/executions":
+            since = datetime.fromisoformat(params["startedAfter"].replace("Z", "+00:00"))
+            rows = [e for e in self.executions.values() if e["workflowId"] == params["workflowId"] and datetime.fromisoformat(e["startedAt"]) > since]
+            rows.sort(key=lambda e: e["startedAt"], reverse=True)
+            at, n = int(params.get("cursor") or 0), int(params["limit"])
+            return FakeResponse(200, {"data": [strip(e) for e in rows[at:at + n]], "nextCursor": str(at + n) if at + n < len(rows) else None})
+        return FakeResponse(404, {"message": "Not Found"})

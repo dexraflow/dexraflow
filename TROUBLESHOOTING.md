@@ -146,12 +146,16 @@ message. Dexraflow removes a lock by itself when its process is gone, or after
 |---|---|---|---|
 | <a id="dx103"></a>DX103 | configuration | A connector, source or notifier name is not known. | `dexraflow connector list` shows the names you can use. Check `DEXRAFLOW_CRM`, `DEXRAFLOW_NOTIFIER` and `sources` in `rules.yaml`. |
 | <a id="dx105"></a>DX105 | configuration | This Python version is too old. | Install Python 3.10 or newer and install Dexraflow again in a new virtual environment. |
+| <a id="dx106"></a>DX106 | configuration | The recovery policy is not valid. | `dexraflow recovery validate <file>` names the line and the field. Examples: [docs/recovery](docs/recovery/README.md). |
 | <a id="dx202"></a>DX202 | credentials | The HubSpot key belongs to another account. | Set `HUBSPOT_PORTAL_ID` to the account the key was created in, or use that account's key. |
 | <a id="dx205"></a>DX205 | credentials | The AI provider rejected the key. | Create a new key and put it in `ANTHROPIC_API_KEY`. |
+| <a id="dx206"></a>DX206 | credentials | n8n rejected the API key, or the key may not read executions. | Create a key with `execution:read` and `execution:list` only and put it in `N8N_API_KEY`. |
+| <a id="dx303"></a>DX303 | permissions | A recovery plan has no valid approval: not approved, expired, or something changed since. | Run `dexraflow recovery plan` again, review it and approve it. |
 | <a id="dx501"></a>DX501 | service unavailable | A service could not be reached, or had a temporary failure. The message names it: `Could not reach HubSpot at api.hubapi.com`. The network library's own text is shown only with `--debug`. | Check the network and the service's status page, then run again. Skipped items are picked up on the next run. |
 | <a id="dx502"></a>DX502 | service unavailable | Storage cannot be read or written. | Check `DEXRAFLOW_DB`, free disk space, and that no other program holds the file. Dexraflow stops before changing the CRM when this happens. |
 | <a id="dx601"></a>DX601 | bad data | A service sent an answer Dexraflow could not use. | The item was skipped. If it repeats, run `dexraflow report-bug` and open an issue. |
 | <a id="dx602"></a>DX602 | bad data | The request could not be carried out as asked. | Check the action id or the value you gave. |
+| <a id="dx603"></a>DX603 | bad data | n8n no longer has the execution, never saved its data, or redacted it. | Save failed executions in the workflow's settings. Check this record by hand: Dexraflow does not guess. |
 | <a id="dx901"></a>DX901 | internal | A bug in Dexraflow. | Run the command again with `--debug`, run `dexraflow report-bug`, and open an issue with both. |
 
 ## The "/" command list does not open

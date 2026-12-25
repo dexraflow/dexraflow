@@ -35,6 +35,7 @@ dexraflow monitor              # keep checking every hour
 - [Connect HubSpot](#connect-hubspot)
 - [Run your first check](#run-your-first-check)
 - [Keep monitoring](#keep-monitoring)
+- [Recover a half-finished workflow](#recover-a-half-finished-workflow-experimental)
 - [Customize the checks](#customize-the-checks)
 - [Security and permissions](#security-and-permissions)
 - [Troubleshooting](#troubleshooting)
@@ -61,7 +62,7 @@ You could have a coding agent write a script that checks this. Dexraflow is what
 becomes once it has to keep working: it checks the outcome, not the status; it stores every
 check with an honest outcome, so a failed check is never mistaken for a quiet day; it announces
 each problem once; it tells you when it cannot check; it never writes to your CRM unless you
-turn a rule on; and its checks, connectors and failure modes are tested and shared in the open.
+turn a rule on or approve a plan; and its checks, connectors and failure modes are tested and shared in the open.
 You keep your workflows as they are: Dexraflow reads them from the outside.
 
 Other failure modes are catalogued in [FAILURE_MODES.md](FAILURE_MODES.md), with what is
@@ -247,6 +248,23 @@ sleeps, nothing is checked. For checks around the clock, run it on a machine tha
 `DEXRAFLOW_HEARTBEAT_URL` to an uptime monitor's check URL so you hear about it if the checks
 stop altogether.
 
+## Recover a half-finished workflow (experimental)
+
+An n8n workflow creates a contact and then stops: no score, no owner, no follow-up task. Dexraflow
+reads what n8n did and what HubSpot shows, proposes only what is proven missing, and writes it after
+you approve that exact plan. Then it reads the result back.
+
+```bash
+dexraflow recovery demo        # made-up data: no account, no key, no network
+```
+
+It is approval-based recovery of partially completed n8n-to-HubSpot workflows, for contact
+properties, the owner and one follow-up task. It repairs the HubSpot record. It does not resume or
+change the n8n workflow. When it cannot prove what happened, it writes nothing and says why.
+
+So far it is tested on simulated n8n and HubSpot servers only, not on real accounts. Setup, policies,
+guarantees and limits: [docs/recovery](docs/recovery/README.md).
+
 ## Customize the checks
 
 Everything is in `rules.yaml` (`dexraflow rules init` writes the defaults; a mistake is
@@ -277,7 +295,8 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
 - **Read-only by default.** Every action starts off; `run` only reports until you turn a rule
   on. `doctor` and `audit` never change anything in your tools.
 - **Every write is behind a rule and the allowlist.** A write needs its rule on and the account
-  id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account.
+  id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account. `recovery apply` needs an
+  approved plan instead of a rule, and the same allowlist.
 - **Undo.** Owner changes and reminders can be undone with `dexraflow undo <id>`, and any rule change with
   `dexraflow suggest undo [n]` (or `dexraflow ask undo [n]`, the same). An undone action is
   never retried.
@@ -286,7 +305,7 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
 - **No lead or contact data to any AI model.** Only `ask` calls a model, and it sends rules,
   the schema, reps' display names and scorecard totals.
 - **No telemetry.** Nothing is sent anywhere except the calls you configure: HubSpot, your Slack
-  webhook, and the AI provider when you use `ask`.
+  webhook, the AI provider when you use `ask`, and your n8n when you use `recovery`.
 - **Secrets only in .env.** They are masked in errors, in `--debug` output and in the log file.
 
 The HubSpot key needs these scopes (from the code's own checks and calls):
@@ -692,6 +711,14 @@ and the write guard allow it.
 | `dexraflow report [--all]` | `/report` | The problems found by the last checks. |
 | `dexraflow status` | `/status` | Is monitoring working: last check, stale or failing. |
 | `dexraflow monitor [--every N] [--once]` | `/monitor` | Check every hour until stopped. |
+| `dexraflow recovery demo` | `/recovery demo` | Repair a half-finished n8n workflow, on made-up data. |
+| `dexraflow recovery validate <file>` | `/recovery validate` | Check a recovery policy file. |
+| `dexraflow recovery detect --policy <file>` | `/recovery detect` | Recent n8n executions that did not finish in HubSpot. |
+| `dexraflow recovery inspect --execution-id <id> --policy <file>` | `/recovery inspect` | What one n8n execution did, and what HubSpot shows. |
+| `dexraflow recovery plan --execution-id <id> --policy <file>` | `/recovery plan` | Propose the smallest correction (writes nothing). |
+| `dexraflow recovery approve <plan>` | `/recovery approve` | Approve one exact plan, for a limited time. |
+| `dexraflow recovery apply <plan> [--dry-run]` | `/recovery apply` | Make an approved correction and read it back. |
+| `dexraflow recovery status` | `/recovery status` | Recoveries found, approved, attempted and verified. |
 
 ## Reference
 
@@ -720,6 +747,7 @@ and the write guard allow it.
 | `dexraflow report` | `--all`, `--json` | The problems the last checks found, from local storage. `--all` adds resolved ones. |
 | `dexraflow status` | `--json` | Whether monitoring is working: last check, last success, stale or failing. Exit 0 only when it works. |
 | `dexraflow monitor` | `--every N` (60), `--once` | A round every N minutes until stopped, as `run`, with one message per new problem. `--once` for cron. |
+| `dexraflow recovery <action>` | Many: see [docs/recovery](docs/recovery/README.md#commands) | Repair the HubSpot side of an n8n workflow that stopped half-way (experimental). Only `apply` writes, and only an approved plan. Exit 5 unfinished outcomes found, 4 not enough evidence. |
 | `dexraflow report-bug` | | A summary that is safe to paste into an issue. |
 | `dexraflow rules init` | | Write the default rules.yaml to this folder. |
 
@@ -743,6 +771,8 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `HUBSPOT_PORTAL_ID` | Your HubSpot account id. | Needed for HubSpot |
 | `ALLOWED_WRITE_PORTALS` | Account ids Dexraflow may write to, comma separated. Empty: no write can happen. | Yes |
 | `HUBSPOT_APP_DOMAIN` | Your HubSpot app domain, for record links (default `app.hubspot.com`). | Yes |
+| `N8N_API_URL`, `N8N_API_KEY` | Your n8n address (ending in `/api/v1`) and a key that can read executions, for `dexraflow recovery` (experimental). | Yes |
+| `HUBSPOT_WRITE_TOKEN` | A second HubSpot key, with the read and write scopes, that only `dexraflow recovery apply` uses, so the main one can be read-only. | Yes |
 | `SLACK_WEBHOOK_URL` | A Slack incoming webhook. Without it, messages are printed in the terminal. | Yes |
 | `LEAD_WEBHOOK_SECRET` | The shared secret of the inbound webhook; the endpoint is off while it is empty. | Yes |
 | `WEBHOOK_PORT` | The inbound webhook's port (default 8010). | Yes |

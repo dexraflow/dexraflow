@@ -71,6 +71,7 @@ flowchart LR
 | Guided setup | [`connect.py`](../dexraflow/connect.py) | `connect hubspot` and `init`: scopes explained, key saved and checked, demo forms picked. Never turns writes on. |
 | Audit | [`audit.py`](../dexraflow/audit.py), [`audit_report.py`](../dexraflow/audit_report.py) | Read-only look back over past requests. Opens the CRM read-only: it has no write methods. |
 | Promises | [`promises.py`](../dexraflow/promises.py), [`promise_checks.py`](../dexraflow/promise_checks.py) | A model of what each tool promises, and generic checks for it. [`promise_run.py`](../dexraflow/promise_run.py) runs them during `dexraflow run` ([#36](https://github.com/dexraflow/dexraflow/issues/36)). |
+| Recovery (experimental) | [`recovery/`](../dexraflow/recovery/) | Repairs the HubSpot side of an n8n workflow that stopped half-way, after an approval. Separate from checks, rules and promises, with its own tables in the same SQLite file. See [recovery/design.md](recovery/design.md). |
 | Connector kit | [`connector_kit.py`](../dexraflow/connector_kit.py), [`testing/contracts.py`](../dexraflow/testing/contracts.py) | `dexraflow connector new/check/list`, and the contract tests every connector passes. |
 
 ### One run, step by step
@@ -103,7 +104,10 @@ flowchart LR
 - **Read-only commands.** `audit`, `doctor`, `scorecard`, `owners` (without `pick`),
   `suggest` and `run --dry-run` do not write to the CRM. The audit opens the CRM through a
   wrapper that refuses every write (`tests/test_audit.py`).
-- **Narrow writes.** Dexraflow can create a contact, set an owner and create a task. It never
+- **Recovery writes only approved plans.** `recovery apply` is its one command that can write, through
+  the same guard. The others open HubSpot read-only (`tests/test_recovery_engine.py`).
+- **Narrow writes.** Dexraflow can create a contact, set an owner and create a task. An approved
+  recovery can also set the contact properties its policy names. It never
   deletes records and never edits workflows, properties or settings.
 - **AI is optional.** Only `dexraflow ask` sends anything to a model: the rules and totals,
   never lead or contact data ([`ask.py`](../dexraflow/ask.py), `tests/test_ask.py`).

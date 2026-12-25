@@ -31,7 +31,11 @@ CONTACT_PROPERTIES = ["email", "firstname", "lastname", "createdate", "hubspot_o
 SCOPES = {"set_owner": ["crm.objects.contacts.write"], "create_contact": ["crm.objects.contacts.write"],
           "create_task": ["crm.objects.contacts.write"], "delete_task": ["crm.objects.contacts.write"], "read_emails": ["sales-email-read"],
           "read_calls": ["crm.objects.contacts.read"], "read_meetings": ["crm.objects.contacts.read"],
-          "read_deals": ["crm.objects.deals.read"]}
+          "read_deals": ["crm.objects.deals.read"],
+          # The recovery engine (dexraflow/recovery): the same scopes as above, nothing new.
+          "update_contact_properties": ["crm.objects.contacts.write"], "assign_contact_owner": ["crm.objects.contacts.write"],
+          "create_follow_up_task": ["crm.objects.contacts.write"], "read_tasks": ["crm.objects.contacts.read"],
+          "read_contact": ["crm.objects.contacts.read"], "read_owners": ["crm.objects.owners.read"]}
 BATCH = 100             # HubSpot: "batch operations are limited to 100 records at a time"
 ASSOCIATION_INPUTS = 1000   # HubSpot: at most 1,000 ids in one associations batch read
 TASK_TO_CONTACT = 204   # HubSpot association type "Task to contact"
@@ -42,6 +46,7 @@ class HubSpotError(CRMError):
     body: Any = None
     code = "DX601"
     ambiguous = False      # True when a write may or may not have reached HubSpot
+    wait: float | None = None   # after a rate limit: the seconds HubSpot asked us to wait, if it said
     detail: str | None = None   # the method and address of the call: shown only with --debug, never logged
 
 
@@ -95,14 +100,15 @@ class HubSpotCRM(CRM):
         return cls(token, portal, app_domain=os.environ.get("HUBSPOT_APP_DOMAIN") or "app.hubspot.com")
 
     # -- transport --------------------------------------------------------------
-    def _call(self, method: str, url: str, *, repeatable: bool = True, **kw: Any) -> dict:
+    def _call(self, method: str, url: str, *, repeatable: bool = True, attempts: int = http.ATTEMPTS, **kw: Any) -> dict:
         """One request, with a timeout and retries (see dexraflow/http.py). `repeatable` is
         False for a call that creates something: it is then retried only when HubSpot
         clearly did not act on it."""
         # The message never holds the request address: its path can carry a record id.
         where, host = f"{method} {url.split('?')[0]}", urlsplit(url).netloc or "api.hubapi.com"
         try:
-            r = http.send(lambda: self._s.request(method, url, timeout=self._timeout, **kw), repeatable=repeatable)
+            r = http.send(lambda: self._s.request(method, url, timeout=self._timeout, **kw), repeatable=repeatable,
+                          attempts=attempts)
         except http.Unreachable as e:
             err = HubSpotError(f"Could not reach HubSpot at {host} ({e.reason})")
             err.code, err.ambiguous, err.detail = "DX501", e.ambiguous, where
@@ -111,8 +117,9 @@ class HubSpotCRM(CRM):
         if r.status_code >= 400:
             status = r.status_code
             if status == 429:
-                err = HubSpotError(f"HubSpot at {host} is limiting requests and kept doing so after {http.ATTEMPTS} tries")
-                err.code = "DX401"
+                err = HubSpotError(f"HubSpot at {host} is limiting requests and kept doing so after {attempts} tries"
+                                   if attempts > 1 else f"HubSpot at {host} is limiting requests")
+                err.code, err.wait = "DX401", http.retry_after(r)
             elif status >= 500:
                 err = HubSpotError(f"HubSpot at {host} had a temporary failure (HTTP {status})")
                 err.code, err.ambiguous = "DX501", not repeatable
@@ -133,11 +140,14 @@ class HubSpotCRM(CRM):
         except ValueError:
             return {}
 
-    def write(self, method: str, url: str, *, action: str, **kw: Any) -> dict:
-        """THE write guard: every change to HubSpot goes through here."""
+    def write(self, method: str, url: str, *, action: str, once: bool = False, **kw: Any) -> dict:
+        """THE write guard: every change to HubSpot goes through here. `once` sends the request
+        a single time, for a caller that must look at the record again before each try."""
         self._check_write(action)
+        if once:
+            kw["attempts"] = 1
         try:
-            return self._call(method, url, repeatable=method != "POST", **kw)   # a POST creates a record
+            return self._call(method, url, repeatable=method != "POST" and not once, **kw)   # a POST creates a record
         except HubSpotError as e:
             if e.status == 403:
                 raise MissingScope(action, scopes_from_error(e.body, action)) from e
@@ -166,7 +176,7 @@ class HubSpotCRM(CRM):
 
     def _owner_pages(self, archived: bool) -> list:
         from ..owners import parse_hubspot
-        out, after = [], None
+        out, after, seen = [], None, set()
         while True:
             params: dict[str, Any] = {"limit": 100, "archived": "true" if archived else "false"}
             if after:
@@ -176,6 +186,9 @@ class HubSpotCRM(CRM):
             after = j.get("paging", {}).get("next", {}).get("after")
             if not after:
                 return out
+            if after in seen or len(seen) >= 1000:
+                raise CRMError("HubSpot repeated a page of the owner list, or never ended it")
+            seen.add(after)
 
     @staticmethod
     def _contact(c: dict) -> dict:

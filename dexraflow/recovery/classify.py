@@ -1,0 +1,95 @@
+"""Why a step did not finish: eleven classes, chosen by fixed rules from structured evidence.
+
+No model is involved, and nothing here authorises a write. A class says what evidence it needs,
+whether a correction can be proposed at all, and what a person has to do.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .model import FAILED, NOT_EXECUTED, REPORTED_SUCCESS, Step
+
+TRANSIENT, RATE_LIMIT, AMBIGUOUS, AUTHENTICATION, PERMISSION, INVALID_INPUT = (
+    "temporary_api_failure", "rate_limiting", "ambiguous_timeout", "authentication_failure", "permission_failure", "invalid_input")
+INVALID_MAPPING, MISSING, DUPLICATE, CONCURRENT, UNSUPPORTED = (
+    "invalid_property_mapping", "missing_downstream_operation", "duplicate_or_conflicting_records", "concurrent_modification", "unsupported")
+
+
+@dataclass(frozen=True)
+class FailureClass:
+    name: str
+    title: str
+    evidence: str               # what has to be known before anything is proposed
+    recoverable: bool           # a correction may be proposed once HubSpot shows the outcome is missing
+    verify_first: bool          # wait and look again before concluding anything
+    human: bool                 # a person has to step in, whatever HubSpot shows
+    strategy: str
+    defect: str = ""            # what to fix in the workflow itself, for good
+    approval: bool = True       # always: every write needs a person's yes
+
+
+CLASSES = {c.name: c for c in (
+    FailureClass(TRANSIENT, "Temporary API failure", "the step's error, and HubSpot's current values", True, True, False,
+                 "Look at HubSpot, then set only what is missing", "Turn on Retry On Fail for this node"),
+    FailureClass(RATE_LIMIT, "Rate limiting", "an HTTP 429 in the step's error, and HubSpot's current values", True, False, False,
+                 "Set only what is missing, at a bounded pace", "Turn on Retry On Fail with a longer wait, or send fewer requests at once"),
+    FailureClass(AMBIGUOUS, "Timeout or lost answer", "HubSpot's current values, read after the settle time", True, True, False,
+                 "Never repeat it. Read HubSpot after the settle time, and propose only what is proven missing",
+                 "A retry on this node can repeat a write that worked. Make the step check before it writes"),
+    FailureClass(AUTHENTICATION, "Expired or invalid credentials", "an HTTP 401 in the step's error, and HubSpot's current values", True, False, False,
+                 "Set only what is missing, with Dexraflow's own key", "Renew the HubSpot credential in n8n. Until then every run fails"),
+    FailureClass(PERMISSION, "Insufficient permissions", "an HTTP 403 in the step's error, and HubSpot's current values", True, False, False,
+                 "Set only what is missing, with Dexraflow's own key", "Add the missing scope to the HubSpot credential in n8n"),
+    FailureClass(INVALID_INPUT, "Invalid or missing input", "the authoritative value in the execution", False, False, True,
+                 "None. Dexraflow does not guess a value", "Check what the earlier step produced, and handle the empty or invalid case"),
+    FailureClass(INVALID_MAPPING, "Invalid property mapping", "the policy's mapping, the source value, and what the workflow wrote", True, False, False,
+                 "Set the mapped property from the authoritative value", "Correct the property mapping in the n8n node"),
+    FailureClass(MISSING, "Step did not take effect", "an ended execution, and HubSpot's current values", True, False, False,
+                 "Set only what is missing", "Fix the step that stopped the workflow"),
+    FailureClass(DUPLICATE, "Duplicate or conflicting records", "exactly one matching record", False, False, True,
+                 "None. A person has to choose the record", "Look records up by a unique id"),
+    FailureClass(CONCURRENT, "Changed by someone else", "the time each value was last changed", False, False, True,
+                 "None. The newer change is kept"),
+    FailureClass(UNSUPPORTED, "Unknown or unsupported", "evidence that Dexraflow cannot read or does not support", False, True, True,
+                 "None. Look into it by hand"),
+)}
+
+NEVER_SENT = ("ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH")
+LOST = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "EPIPE")
+_LOST_TEXT = re.compile(r"timed? ?out|socket hang up|connection (?:was )?(?:aborted|reset|closed)|aborted", re.I)
+_NO_PROPERTY = re.compile(r"PROPERTY_DOESNT_EXIST|property .{0,80}does ?n.t exist|property .{0,80}does not exist", re.I)
+
+
+def classify_step(step: Step) -> tuple[str, bool]:
+    """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
+    With Retry On Fail n8n keeps only the last try, so an earlier one may have worked."""
+    cls, ambiguous = _classify(step)
+    return cls, ambiguous or (step.state == FAILED and step.retried)
+
+
+def _classify(step: Step) -> tuple[str, bool]:
+    if step.state == NOT_EXECUTED:
+        return MISSING, False
+    if step.state == REPORTED_SUCCESS:
+        return MISSING, True
+    if step.state != FAILED or step.error is None:
+        return AMBIGUOUS, True
+    e = step.error
+    if e.http_status == 401:
+        return AUTHENTICATION, False
+    if e.http_status == 403:
+        return PERMISSION, False
+    if e.http_status == 429:
+        return RATE_LIMIT, False
+    if e.http_status == 409:
+        return DUPLICATE, False
+    if e.http_status == 408 or (e.http_status is None and (e.code in LOST or _LOST_TEXT.search(e.message))):
+        return AMBIGUOUS, True
+    if e.http_status and e.http_status >= 500:
+        return (AMBIGUOUS if e.http_status == 504 else TRANSIENT), True
+    if e.code in NEVER_SENT:
+        return TRANSIENT, False
+    if e.http_status and 400 <= e.http_status < 500:
+        return (INVALID_MAPPING if _NO_PROPERTY.search(e.message) else INVALID_INPUT), False
+    return UNSUPPORTED, True

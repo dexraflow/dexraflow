@@ -1,0 +1,272 @@
+"""The recovery ledger: operations, plans, attempts, claims and an append-only event log.
+
+It lives in the same SQLite file as the rest of Dexraflow, in tables of its own, created when
+missing (the project's convention). An attempt is committed before its request is sent, so a
+crash leaves a trace, and a claim is taken in an immediate transaction, so two workers never
+correct one record at the same time.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+from ..errors import DexraflowError
+from ..lock import _alive
+from ..util import parse_ts, utcnow
+from .model import APPROVED as OP_APPROVED
+from .model import AWAITING, NONE, RECOVERED, Finding, digest
+
+# plan status
+WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
+APPLYING, DONE, NOT_NEEDED, FAILED, UNRESOLVED = "applying", "recovered", "not_needed", "failed", "unresolved"
+OPEN = (WAITING, APPROVED)
+CLAIM_HOURS = 2
+PLAN_HOURS = 24                # a proposal nobody approved goes stale
+SCHEMA = 1
+
+# attempt results
+INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
+
+
+class Ledger:
+    def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
+        self.path, self._clock, self._lock = str(path), clock, threading.RLock()
+        try:
+            self._c = sqlite3.connect(self.path, check_same_thread=False, timeout=10, isolation_level=None)
+            self._c.executescript("""
+                create table if not exists recovery_meta (key text primary key, value text not null);
+                create table if not exists recovery_operations (
+                  key text primary key, execution_state text not null, verification_state text not null,
+                  recovery_state text not null, updated_at text not null, data text not null);
+                create table if not exists recovery_plans (
+                  id integer primary key, status text not null, digest text not null, same_as text not null,
+                  created_at text not null, updated_at text not null, data text not null, approval text, result text);
+                create table if not exists recovery_attempts (
+                  id integer primary key autoincrement, op_key text not null, plan_id integer not null, action text not null,
+                  started_at text not null, finished_at text, result text not null, reference text);
+                create table if not exists recovery_claims (
+                  record text primary key, plan_id integer not null, token text not null, pid integer not null,
+                  host text not null, claimed_at text not null);
+                create table if not exists recovery_events (
+                  id integer primary key autoincrement, at text not null, plan_id integer, op_key text, event text not null, detail text not null);
+            """)
+            self._c.execute("insert or ignore into recovery_meta values ('schema', ?)", (str(SCHEMA),))
+            found = int(self._c.execute("select value from recovery_meta where key='schema'").fetchone()[0])
+        except sqlite3.Error as e:
+            raise DexraflowError("DX502", f"The recovery ledger in {self.path} could not be opened ({e})") from e
+        if found > SCHEMA:
+            raise DexraflowError("DX502", f"The recovery ledger in {self.path} was written by a newer Dexraflow",
+                                 fix="Upgrade Dexraflow, or use another DEXRAFLOW_DB.")
+
+    def close(self) -> None:
+        self._c.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                self._c.execute("begin immediate")
+            except sqlite3.Error as e:
+                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})") from e
+            try:
+                yield self._c
+            except BaseException:
+                self._c.execute("rollback")
+                raise
+            self._c.execute("commit")
+
+    def now(self) -> datetime:
+        return self._clock()
+
+    def _now(self) -> str:
+        return self._clock().isoformat()
+
+    def _event(self, c: sqlite3.Connection, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
+        c.execute("insert into recovery_events (at, plan_id, op_key, event, detail) values (?,?,?,?,?)",
+                  (self._now(), plan_id, op_key, event, json.dumps(detail, default=str)))
+
+    def event(self, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
+        with self._tx() as c:
+            self._event(c, event, plan_id, op_key, **detail)
+
+    def events(self, plan_id: int | None = None, limit: int = 200) -> list[dict]:
+        where, args = ("where plan_id=?", (plan_id, limit)) if plan_id is not None else ("", (limit,))
+        rows = self._c.execute(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
+        return [{"id": r[0], "at": r[1], "plan": r[2], "operation": r[3], "event": r[4], **json.loads(r[5])} for r in reversed(rows)]
+
+    # -- operations ---------------------------------------------------------------
+    def record(self, f: Finding, **identity: Any) -> dict:
+        """Keep what was found. What Dexraflow already did about it is never set back, and an
+        execution never replaces what was found about a later retry of it."""
+        with self._tx() as c:
+            old = c.execute("select recovery_state, verification_state, data from recovery_operations where key=?", (f.key,)).fetchone()
+            state = old[0] if old else NONE
+            was = json.loads(old[2]) if old else {}
+            f.recovery = state
+            if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
+                return {"recovery": state}
+            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"), "expected": f.expected,
+                    "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
+            c.execute("insert or replace into recovery_operations values (?,?,?,?,?,?)",
+                      (f.key, f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str)))
+            if not old or old[1] != f.verification:
+                self._event(c, "observed", None, f.key, verification=f.verification, execution=f.execution_state)
+        return {"recovery": state}
+
+    def operation(self, key: str) -> dict | None:
+        r = self._c.execute("select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations where key=?", (key,)).fetchone()
+        return self._op(r) if r else None
+
+    @staticmethod
+    def _op(r: tuple) -> dict:
+        return {**json.loads(r[5]), "key": r[0], "execution": r[1], "verification": r[2], "recovery": r[3], "updated_at": r[4]}
+
+    def operations(self) -> list[dict]:
+        return [self._op(r) for r in self._c.execute(
+            "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations order by updated_at desc")]
+
+    def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "") -> None:
+        with self._tx() as c:
+            row = c.execute("select data from recovery_operations where key=?", (key,)).fetchone()
+            if reason and row:                  # the reason from before the write is no longer true
+                c.execute("update recovery_operations set data=? where key=?", (json.dumps({**json.loads(row[0]), "reason": reason}), key))
+            c.execute("update recovery_operations set recovery_state=?, verification_state=coalesce(?, verification_state), updated_at=? where key=?",
+                      (state, verification, self._now(), key))
+
+    # -- plans --------------------------------------------------------------------
+    def add_plan(self, body: dict) -> tuple[dict, bool]:
+        """(the plan, whether it is new). The same proposal is stored once. An older open plan
+        for one of the same operations is withdrawn: only one can be approved."""
+        same, keys = digest(body), {a["key"] for a in body["actions"]}
+        with self._tx() as c:
+            if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
+                raise DexraflowError("DX503", "Another command recovered this while the proposal was being made",
+                                     fix="Run `dexraflow recovery plan` again to see the current state.")
+            for (pid, status, same_as, data, approval, made) in c.execute("select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?)",
+                                                          (WAITING, APPROVED, APPLYING)).fetchall():
+                if not keys & {a["key"] for a in json.loads(data)["actions"]}:
+                    continue
+                if status == APPLYING:
+                    raise DexraflowError("DX503", f"RP-{pid} is being applied to the same record",
+                                         fix=f"Wait for it, or run `dexraflow recovery apply RP-{pid}` to have an interrupted one checked.")
+                until = parse_ts(json.loads(approval)["expires_at"]) if approval else parse_ts(made) + timedelta(hours=PLAN_HOURS)
+                if same_as == same and self._clock() < until:
+                    return self.plan(pid), False
+                c.execute("update recovery_plans set status=?, updated_at=?, result=? where id=?",
+                          (INVALIDATED, self._now(), "a newer plan replaced it", pid))
+                self._event(c, "plan_invalidated", pid, why="a newer plan replaced it")
+                self._reset(c, data)
+            pid = max(1000, c.execute("select coalesce(max(id), 0) from recovery_plans").fetchone()[0]) + 1
+            full = {**body, "id": pid, "created_at": self._now()}
+            c.execute("insert into recovery_plans values (?,?,?,?,?,?,?,null,null)",
+                      (pid, WAITING, digest(full), same, full["created_at"], full["created_at"], json.dumps(full)))
+            for k in keys:
+                c.execute("update recovery_operations set recovery_state=?, updated_at=? where key=?", (AWAITING, self._now(), k))
+            self._event(c, "plan_created", pid, digest=digest(full), actions=[a["kind"] for a in body["actions"]])
+        return self.plan(pid), True
+
+    @staticmethod
+    def _reset(c: sqlite3.Connection, data: str) -> None:
+        """The operations of a plan that is over no longer wait for a decision."""
+        for a in json.loads(data)["actions"]:
+            c.execute("update recovery_operations set recovery_state=? where key=? and recovery_state in (?,?)", (NONE, a["key"], AWAITING, OP_APPROVED))
+
+    def plan(self, plan_id: int) -> dict:
+        r = self._c.execute("select id, status, digest, created_at, updated_at, data, approval, result from recovery_plans where id=?", (plan_id,)).fetchone()
+        if not r:
+            raise DexraflowError("DX602", f"There is no recovery plan RP-{plan_id}", fix="List the plans with `dexraflow recovery status`.")
+        return {"id": r[0], "status": r[1], "digest": r[2], "created_at": r[3], "updated_at": r[4], "body": json.loads(r[5]),
+                "approval": json.loads(r[6]) if r[6] else None, "result": r[7]}
+
+    def plans(self) -> list[dict]:
+        return [self.plan(r[0]) for r in self._c.execute("select id from recovery_plans order by id desc").fetchall()]
+
+    def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None, **detail: Any) -> bool:
+        """Change a plan's status, but only from one of the given ones. False when another
+        process was first."""
+        with self._tx() as c:
+            n = c.execute(f"update recovery_plans set status=?, updated_at=?, result=coalesce(?, result), approval=coalesce(?, approval) "
+                          f"where id=? and status in ({','.join('?' * len(only_from))})",
+                          (to, self._now(), result, json.dumps(approval) if approval else None, plan_id, *only_from)).rowcount
+            if n:
+                self._event(c, f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
+        return bool(n)
+
+    # -- attempts -----------------------------------------------------------------
+    def attempts(self, op_key: str) -> list[dict]:
+        return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
+            "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
+
+    def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
+        """Note the write before it is sent. None when this worker no longer holds the record: it
+        was suspended for hours, and another command took over or closed the plan."""
+        with self._tx() as c:
+            if not c.execute("select 1 from recovery_plans p, recovery_claims k where p.id=? and p.status=? and k.token=?", (plan_id, APPLYING, token)).fetchone():
+                return None
+            n = c.execute("insert into recovery_attempts (op_key, plan_id, action, started_at, result) values (?,?,?,?,?)",
+                          (op_key, plan_id, action, self._now(), INTENT)).lastrowid
+            self._event(c, "attempt_started", plan_id, op_key, action=action, attempt=n)
+        return int(n or 0)
+
+    def finish_attempt(self, attempt_id: int, result: str, reference: str = "", why: str = "") -> None:
+        with self._tx() as c:
+            c.execute("update recovery_attempts set finished_at=?, result=?, reference=? where id=?", (self._now(), result, reference, attempt_id))
+            row = c.execute("select plan_id, op_key from recovery_attempts where id=?", (attempt_id,)).fetchone()
+            self._event(c, "attempt_finished", row[0], row[1], attempt=attempt_id, result=result, why=why, reference=reference)
+
+    # -- claims -------------------------------------------------------------------
+    @contextmanager
+    def claim(self, record: str, plan_id: int) -> Iterator[str]:
+        token, me, host = uuid.uuid4().hex, os.getpid(), socket.gethostname()
+        with self._tx() as c:
+            row = c.execute("select plan_id, pid, host, claimed_at from recovery_claims where record=?", (record,)).fetchone()
+            if row:
+                old = self._clock() - (parse_ts(row[3]) or self._clock()) > timedelta(hours=CLAIM_HOURS)
+                gone = row[2] == host and not _alive(row[1])
+                if not (old or gone):
+                    raise DexraflowError("DX503", f"Another process is applying RP-{row[0]} to the same record",
+                                         fix="Wait for it to finish. Nothing was written by this command.")
+                self._event(c, "claim_taken_over", plan_id, record_plan=row[0])
+            c.execute("insert or replace into recovery_claims values (?,?,?,?,?,?)", (record, plan_id, token, me, host, self._now()))
+        try:
+            yield token
+        finally:
+            with self._tx() as c:
+                c.execute("delete from recovery_claims where record=? and token=?", (record, token))
+
+    # -- retention ----------------------------------------------------------------
+    def purge(self, days: int) -> int:
+        """Remove the values and evidence of what was settled more than `days` ago. Keys, states,
+        attempts and events stay: they are what stops a finished operation from being repeated."""
+        before = (self._clock() - timedelta(days=days)).isoformat()
+        with self._tx() as c:
+            n = 0
+            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status in (?,?)", (before, WAITING, APPROVED)).fetchall():
+                c.execute("update recovery_plans set status=?, result=? where id=?", (EXPIRED, "nobody acted on it in time", pid))      # no approval lasts a day
+                self._event(c, "plan_expired", pid)
+                self._reset(c, data)
+            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status not in (?,?,?)",
+                                       (before, WAITING, APPROVED, APPLYING)).fetchall():
+                body = json.loads(data)
+                if body.get("purged"):
+                    continue
+                kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
+                        "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"]} for a in body["actions"]]}
+                c.execute("update recovery_plans set data=? where id=?", (json.dumps(kept), pid))
+                n += 1
+            for key, data in c.execute("select key, data from recovery_operations where updated_at < ?", (before,)).fetchall():
+                d = json.loads(data)
+                if d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"):
+                    d.update(expected={}, observed={}, evidence=[], reason="")
+                    c.execute("update recovery_operations set data=? where key=?", (json.dumps(d), key))
+                    n += 1
+            self._event(c, "purged", days=days, rows=n)
+        return n

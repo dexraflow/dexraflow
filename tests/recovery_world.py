@@ -1,0 +1,68 @@
+"""One made-up lead, a simulated n8n and HubSpot, and the real recovery engine and adapters."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from dexraflow.crm.hubspot import HubSpotCRM
+from dexraflow.recovery import policy as policies
+from dexraflow.recovery.engine import RecoveryEngine
+from dexraflow.recovery.hubspot import HubSpotDestination
+from dexraflow.recovery.ledger import Ledger
+from dexraflow.recovery.n8n import N8nEvidence
+from dexraflow.testing.recovery_sim import SimHubSpot, SimN8n
+
+EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "recovery"
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+NODES = ["Webhook", "Enrich", "Score lead", "Create contact", "Update qualification", "Assign owner", "Create follow-up task"]
+LEAD = {"email": "ada@example.com", "qualification_score": 87, "status": "qualified", "region": "emea"}
+ERROR_503 = {"!error": {"message": "Service unavailable", "httpCode": "503"}}
+ERROR_429 = {"!error": {"message": "Too many requests", "httpCode": "429"}}
+ERROR_401 = {"!error": {"message": "Authentication expired", "httpCode": "401"}}
+TIMEOUT = {"!error": {"message": "timeout of 10000ms exceeded", "code": "ECONNABORTED"}}
+
+
+class World:
+    def __init__(self, tmp_path, example="qualification.yaml", allowed=("4242",)):
+        self.now, self.slept, self.tmp = T0 + timedelta(hours=1), [], tmp_path
+        self.hubspot, self.n8n = SimHubSpot(lambda: self.now), SimN8n(lambda: self.now)
+        self.path = tmp_path / "policy.yaml"
+        self.path.write_text((EXAMPLES / example).read_text(encoding="utf-8"), encoding="utf-8")
+        self.allowed, self.db = set(allowed), tmp_path / "ledger.db"
+        self.ledger = Ledger(self.db, lambda: self.now)
+        self.hubspot.add_contact("555", T0 + timedelta(seconds=3), email=LEAD["email"])
+
+    @property
+    def policy(self):
+        return policies.load(self.path)
+
+    def edit(self, old, new):
+        text = self.path.read_text(encoding="utf-8")
+        assert old in text
+        self.path.write_text(text.replace(old, new), encoding="utf-8")
+
+    def ran(self, eid="7001", failing=ERROR_429, started=T0, lead=None, contact="555", nodes=None, **more):
+        """An execution that created the contact and then failed to update it."""
+        lead = {**LEAD, **(lead or {})}
+        runs = {"Webhook": {"email": lead["email"]}, "Enrich": {"email": lead["email"]}, "Score lead": lead, "Create contact": {"id": contact}}
+        if failing is not None:
+            runs["Update qualification"] = failing
+        return self.n8n.add(eid, "lead_qualification", nodes or NODES, runs, started=started, **more)
+
+    def engine(self, writes=True, ledger=None):
+        def sleep(s):
+            self.slept.append(s)
+            self.now += timedelta(seconds=s)
+        crm = HubSpotCRM("made-up", "4242", allowed_writes=self.allowed, session=self.hubspot)
+        return RecoveryEngine(N8nEvidence("https://n8n.example.com/api/v1", "made-up", session=self.n8n),
+                              HubSpotDestination(crm, read_only=not writes), ledger or self.ledger, clock=lambda: self.now, sleep=sleep)
+
+    def look(self, eid="7001"):
+        return self.engine(writes=False).inspect(self.policy, eid).findings
+
+    def planned(self, eid="7001"):
+        plan, result, _ = self.engine(writes=False).plan(self.policy, eid)
+        assert plan, [(f.verification, f.reason) for f in result.findings]
+        return plan
+
+    def approved(self, eid="7001"):
+        plan = self.planned(eid)
+        return self.engine(writes=False).approve(plan["id"], "Sam Sample", plan["digest"][:12])

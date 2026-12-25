@@ -99,4 +99,5 @@ def test_the_readme_lists_every_connector_with_its_real_status():
     from dexraflow import connector_kit
     readme = section((ROOT / "README.md").read_text(encoding="utf-8"), "Supported integrations")
     listed = dict(re.findall(r"^\| `(\w+)` \| [^|]+ \| (\w+) \|", readme, re.M))
-    assert listed == {r["name"]: r["status"] for r in connector_kit.all_connectors()}
+    shipped = [r for r in connector_kit.all_connectors() if r["module"].startswith("dexraflow.")]     # other tests define made-up ones
+    assert listed == {r["name"]: r["status"] for r in shipped}

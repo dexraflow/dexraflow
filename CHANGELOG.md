@@ -72,6 +72,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The README's banner and first lines now say "Self-healing infrastructure for GTM systems", the
+  line the recovery docs use, and describe repairing as well as detecting.
 - The README and the connector request template no longer say that a connector must be asked
   for twice before it is built. The README points to the open issues instead.
 - The README leads with installing from GitHub with pipx or pip (no clone needed), the demo,

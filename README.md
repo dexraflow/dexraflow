@@ -1,12 +1,11 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
-  <img src="docs/assets/banner-light.png" width="800" alt="Dexraflow. Self-healing infrastructure for GTM systems.">
+  <img src="docs/assets/banner-light.png" width="100%" alt="Dexraflow. Self-healing infrastructure for GTM systems. Find what failed, approve the repair, verify the result. Example, experimental: an n8n run created a contact but failed to update its qualification. After you approve, qualification_status in HubSpot goes from empty to qualified, and the result is verified.">
 </picture>
 
-**Dexraflow — Self-healing infrastructure for GTM systems.**
-
-Find what failed silently, approve the exact repair, and check that it worked. Open source, for GTM
-engineers, starting with HubSpot inbound leads and n8n workflows.
+**Dexraflow is open-source, self-healing infrastructure for GTM systems.** It finds what failed
+silently, repairs it by the rules and approvals you set, and checks the result. It starts with
+HubSpot inbound leads and n8n workflows.
 
 <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dexraflow/dexraflow/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1a1f&color=0b6e69" alt="CI"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-0b6e69?style=flat-square&labelColor=0f1a1f" alt="MIT licence"></a>
@@ -19,7 +18,8 @@ tells you which got stuck, and can fix them by your rules. Every fix is off unti
 or through any tool that can send a webhook. Salesforce can be read too (experimental).<br>
 **New, and experimental:** it can also [repair](#recover-a-half-finished-workflow-experimental) a
 HubSpot contact that an n8n workflow left half-finished, after you approve the exact change, and
-tell Slack when the same step keeps failing.<br>
+tell Slack when the same step keeps failing. It repairs the record in HubSpot and does not restart
+the n8n run.<br>
 **Status:** developer preview, version 0.4.0. It runs on your own machine or server. It is not
 on PyPI yet: install it from GitHub (below), which gives you the newest code on `main`.
 

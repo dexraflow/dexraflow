@@ -1,58 +1,48 @@
 <!doctype html>
-<!-- The README banner, in the cover style of the brand folder: the plane bar above tool tiles,
-     the lockup and the tagline. Rendered to docs/assets/banner-light.png and banner-dark.png by
-     scripts/build-brand-assets.py (800x240 CSS pixels at 2x). Open with #dark for the dark one. -->
+<!-- The README banner. Rendered to docs/assets/banner-light.png and banner-dark.png by
+     scripts/build-brand-assets.py (1280x480 CSS pixels at 2x). Open with #dark for the dark one. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Dexraflow banner</title>
 <link rel="stylesheet" href="../../brand/tokens.css">
+<link rel="stylesheet" href="hero.css">
 <style>
-  html, body { margin: 0; }
-  body { background: var(--surface); color: var(--ink); font-family: var(--font-sans); overflow: hidden; }
-  .cover { position: relative; width: 800px; height: 240px; overflow: hidden; }
-  .art { position: absolute; top: 0; left: 400px; width: 400px; height: 240px; }
-  .art svg { display: block; width: 400px; height: 240px; }
-  .plane { fill: var(--brand); }
-  .drop { fill: var(--brand); }
-  .t-ink { fill: var(--ink); }
-  .t-brand { fill: var(--brand); }
-  .t-grey { fill: var(--line-strong); }
-  .t-deep { fill: var(--brand-hover); }
-  .node { fill: var(--signal); }
-  .words { position: absolute; left: var(--space-12); bottom: 40px; width: 330px; }
-  .lockup { display: block; width: 300px; height: auto; }
-  .lockup.reversed, [data-theme="dark"] .lockup.normal { display: none; }
-  [data-theme="dark"] .lockup.reversed { display: block; }
-  .tag { margin: var(--space-4) 0 0; font: var(--text-body-lg); color: var(--ink-muted); }
+body { width: 1280px; height: 480px; }
+.logo { left: 50px; top: 42px; height: 48px; }
+h1 { left: 53px; top: 122px; font-size: 84px; line-height: 86px; }
+.support { left: 56px; top: 400px; font-size: 27px; line-height: 34px; }
+.proof { left: 780px; top: 42px; width: 436px; gap: 14px; font-size: 22px; }
+.head { height: 40px; font-size: 20px; }
+.row { height: 50px; }
+.change { height: 82px; }
+.field { font-size: 20px; line-height: 26px; }
+.diff { font-size: 28px; line-height: 36px; }
+.plane { height: 56px; font-size: 24px; }
+.verified { height: 52px; font-size: 24px; }
 </style>
+<script>if (location.hash === "#dark") document.documentElement.dataset.theme = "dark";</script>
 </head>
 <body>
-<div class="cover">
-  <div class="art">
-    <!-- The cover artwork from the brand folder (components/Cover), unchanged: the plane bar,
-         four drops, four tool tiles and one signal node, in a 480x288 view scaled to fit. -->
-    <svg viewBox="0 0 480 288" aria-hidden="true">
-      <rect class="plane" x="16" y="40" width="472" height="24" rx="4"/>
-      <rect class="drop" x="66" y="64" width="4" height="96"/>
-      <rect class="drop" x="186" y="64" width="4" height="96"/>
-      <rect class="drop" x="306" y="64" width="4" height="96"/>
-      <rect class="drop" x="426" y="64" width="4" height="96"/>
-      <circle class="node" cx="188" cy="112" r="12"/>
-      <rect class="t-ink" x="16" y="160" width="104" height="144" rx="8"/>
-      <rect class="t-brand" x="136" y="160" width="104" height="144" rx="8"/>
-      <rect class="t-grey" x="256" y="160" width="104" height="144" rx="8"/>
-      <rect class="t-deep" x="376" y="160" width="120" height="144" rx="8"/>
-    </svg>
+  <img class="logo normal" src="../../brand/logos/dexraflow-lockup.svg" alt="Dexraflow">
+  <img class="logo reversed" src="../../brand/logos/dexraflow-lockup-reversed.svg" alt="Dexraflow">
+  <h1>Self-healing<br>infrastructure<br>for GTM systems.</h1>
+  <p class="support">Find what failed. Approve the repair. Verify the result.</p>
+  <div class="proof">
+    <section class="card">
+      <div class="head">n8n run</div>
+      <div class="row">Create contact<span class="status ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Completed</span></div>
+      <div class="row failed">Update qualification<span class="status bad"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5 18.5 18.5M18.5 5.5 5.5 18.5"/></svg>Failed</span></div>
+    </section>
+    <section class="card">
+      <div class="head"><span>HubSpot</span><span>experimental</span></div>
+      <div class="change">
+        <div class="field">qualification_status</div>
+        <div class="diff"><span class="old">empty</span><svg class="arrow" viewBox="0 0 44 20" aria-hidden="true"><path d="M0 10H40M31 2 40 10 31 18"/></svg><span>qualified</span></div>
+      </div>
+      <div class="plane"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Approved by you</div>
+      <div class="row verified"><span class="status ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Verified in HubSpot</span></div>
+    </section>
   </div>
-  <div class="words">
-    <img class="lockup normal" src="../../brand/logos/dexraflow-lockup.svg" alt="Dexraflow">
-    <img class="lockup reversed" src="../../brand/logos/dexraflow-lockup-reversed.svg" alt="Dexraflow">
-    <p class="tag">Self-healing infrastructure<br>for GTM systems.</p>
-  </div>
-</div>
-<script>
-  if (location.hash === "#dark") document.documentElement.setAttribute("data-theme", "dark");
-</script>
 </body>
 </html>

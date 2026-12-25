@@ -1,19 +1,48 @@
 <!doctype html>
-<!-- The repository's social preview: the brand's plane diagram (docs/brand/patterns/plane-diagram.svg),
-     unchanged and at its own size (1200x630), centred on the surface colour at 1280x640.
-     Rendered to docs/assets/social-preview.png by scripts/build-brand-assets.py. -->
-<html lang="en">
+<!-- The card shown when the repository is shared: the banner's design at 1280x640, dark, with
+     everything at least 60px from the edges. Rendered to docs/assets/social-preview.png by
+     scripts/build-brand-assets.py; upload it in the repository's Settings. -->
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <title>Dexraflow social preview</title>
 <link rel="stylesheet" href="../../brand/tokens.css">
+<link rel="stylesheet" href="hero.css">
 <style>
-  html, body { margin: 0; }
-  body { background: var(--surface); width: 1280px; height: 640px; display: grid; place-items: center; overflow: hidden; }
-  img { display: block; width: 1200px; height: 630px; }
+body { width: 1280px; height: 640px; }
+.logo { left: 57px; top: 104px; height: 56px; }
+h1 { left: 61px; top: 200px; font-size: 80px; line-height: 84px; }
+.support { left: 64px; top: 490px; font-size: 26px; line-height: 34px; }
+.proof { left: 762px; top: 69px; width: 442px; gap: 16px; font-size: 26px; }
+.head { height: 50px; font-size: 26px; }
+.row { height: 62px; }
+.change { height: 112px; }
+.field { font-size: 26px; line-height: 34px; }
+.diff { font-size: 34px; line-height: 46px; }
+.plane { height: 72px; font-size: 30px; }
+.verified { height: 70px; font-size: 30px; }
 </style>
 </head>
 <body>
-<img src="../../brand/patterns/plane-diagram.svg" alt="One control plane above six tools, with one signal in flight">
+  <img class="logo normal" src="../../brand/logos/dexraflow-lockup.svg" alt="Dexraflow">
+  <img class="logo reversed" src="../../brand/logos/dexraflow-lockup-reversed.svg" alt="Dexraflow">
+  <h1>Self-healing<br>infrastructure<br>for GTM systems.</h1>
+  <p class="support">Find what failed. Approve the repair. Verify the result.</p>
+  <div class="proof">
+    <section class="card">
+      <div class="head">n8n run</div>
+      <div class="row">Create contact<span class="status ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Completed</span></div>
+      <div class="row failed">Update qualification<span class="status bad"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5 18.5 18.5M18.5 5.5 5.5 18.5"/></svg>Failed</span></div>
+    </section>
+    <section class="card">
+      <div class="head"><span>HubSpot</span><span>experimental</span></div>
+      <div class="change">
+        <div class="field">qualification_status</div>
+        <div class="diff"><span class="old">empty</span><svg class="arrow" viewBox="0 0 44 20" aria-hidden="true"><path d="M0 10H40M31 2 40 10 31 18"/></svg><span>qualified</span></div>
+      </div>
+      <div class="plane"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Approved by you</div>
+      <div class="row verified"><span class="status ok"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>Verified in HubSpot</span></div>
+    </section>
+  </div>
 </body>
 </html>

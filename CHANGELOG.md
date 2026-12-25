@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow recovery detect --notify` (experimental): one Slack message when the same step of an
+  n8n workflow keeps failing with the same cause, 3 runs in the last 24 hours by default
+  (`--alert-after`, `--lookback-hours`). It names the workflow, the step and what to fix, never a
+  contact. It repeats after about a day at the earliest, and only for new failures.
+  `dexraflow recovery report` now also shows how often each cause was seen.
 - `dexraflow recovery` (experimental): approval-based repair of the HubSpot side of an n8n
   workflow that stopped half-way. It reads the n8n execution and the contact, proposes missing
   properties, a missing owner or a missing follow-up task as one exact plan, and writes only

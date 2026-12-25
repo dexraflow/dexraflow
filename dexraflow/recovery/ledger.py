@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, NONE, RECOVERED, Finding, digest
+from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, Finding, digest
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -102,6 +102,10 @@ class Ledger:
         rows = self._c.execute(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
         return [{"id": r[0], "at": r[1], "plan": r[2], "operation": r[3], "event": r[4], **json.loads(r[5])} for r in reversed(rows)]
 
+    def events_named(self, event: str) -> list[dict]:
+        rows = self._c.execute("select at, detail from recovery_events where event=? order by id", (event,)).fetchall()
+        return [{**json.loads(r[1]), "at": r[0]} for r in rows]
+
     # -- operations ---------------------------------------------------------------
     def record(self, f: Finding, **identity: Any) -> dict:
         """Keep what was found. What Dexraflow already did about it is never set back, and an
@@ -113,7 +117,8 @@ class Ledger:
             f.recovery = state
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
                 return {"recovery": state}
-            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"), "expected": f.expected,
+            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
+                    "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
             c.execute("insert or replace into recovery_operations values (?,?,?,?,?,?)",
                       (f.key, f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str)))

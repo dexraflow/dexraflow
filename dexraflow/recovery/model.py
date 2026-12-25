@@ -105,6 +105,7 @@ class Execution:
     known_steps: list[str] = field(default_factory=list)      # every enabled step of the workflow as it ran
     readable: bool = True                # False: the detail is redacted, too large, or not saved
     why_unreadable: str = ""
+    fetched: bool = True                 # False: the tool did not hand out the detail this time, which says nothing about the workflow
 
     @property
     def baseline(self) -> datetime | None:

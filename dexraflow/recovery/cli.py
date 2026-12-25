@@ -8,15 +8,18 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import re
 import sys
 import time
+from datetime import timedelta
 from typing import Any, Callable
 
 from .. import ui
 from ..config import db_path
 from ..errors import DexraflowError, mask
 from ..util import parse_ts
+from . import alerts
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
@@ -43,7 +46,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--limit", type=int, default=50, metavar="N", help="detect: at most this many executions, 1 to 200 (default 50)")
     p.add_argument("--include-success", action="store_true", help="detect: also check executions that n8n calls successful")
     p.add_argument("--every", type=int, metavar="MINUTES", help="detect: look again every 5 to 1440 minutes until stopped")
-    p.add_argument("--notify", action="store_true", help="plan: tell your Slack channel that a plan waits (no values, no names)")
+    p.add_argument("--notify", action="store_true", help="tell your Slack channel. plan: that a plan waits. detect: that a step keeps failing (no values, no contacts)")
+    p.add_argument("--alert-after", type=int, metavar="N", help="detect --notify: after this many failed runs with the same cause, 2 to 200 (default 3)")
     p.add_argument("--days", type=int, default=90, metavar="N", help="purge: remove the values of what was settled longer ago than this (default 90)")
     p.add_argument("--json", action="store_true", help="print the result as JSON")
     p.add_argument("--no-delay", action="store_true", help="demo: print everything at once")
@@ -222,12 +226,54 @@ def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out:
     return _code([r])
 
 
+def _alert(engine: Any, policy: Any, found: list, complete: bool, notifier: Any, after: int, hours: int) -> tuple[list, str]:
+    """(what keeps failing, what became of the message). It never raises: looking goes on
+    when the message cannot be sent."""
+    from ..notify import ConsoleNotifier
+    problems: list = []
+    try:
+        problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds()}, after, engine.clock() - timedelta(hours=hours))
+        due = alerts.due(problems, engine.ledger, after, alerts.channel_name(notifier))
+        if not due:
+            sure = complete and all(r.execution.fetched and not any(f.execution_state == REPORTED_SUCCESS and f.verification == UNKNOWN for f in r.findings)
+                                    for r in found)
+            return problems, "already_sent" if problems else "none" if sure else "unsure"
+        if not alerts.tell(due, engine.ledger, notifier, hours):
+            return problems, "failed"
+        return problems, "printed" if isinstance(notifier, ConsoleNotifier) else "sent"
+    except Exception as e:
+        print(f"The alert failed: {text(e, 260)}", file=sys.stderr)
+        return problems, "failed"
+
+
+TOLD = {"none": "No step keeps failing in the same way.", "already_sent": "A step keeps failing. An alert about it came before, and is not repeated yet.",
+        "unsure": "No step was seen to keep failing, but not everything could be looked at.", "printed": "A step keeps failing. The alert was only printed here.",
+        "sent": "A step keeps failing. The channel was told.", "failed": "An alert could not be sent, or not be noted. The next look tries again."}
+
+
+def _channel(as_json: bool) -> Any:
+    from ..notify import ConsoleNotifier, get_notifier
+    channel = get_notifier()
+    if isinstance(channel, ConsoleNotifier):
+        hint = "" if os.environ.get("SLACK_WEBHOOK_URL") else " Set SLACK_WEBHOOK_URL to get them in Slack."
+        print(f"Alerts are only printed here.{hint}", file=sys.stderr)
+        if as_json:                 # keep the output JSON
+            channel.out = lambda line: print(line, file=sys.stderr)
+    return channel
+
+
 def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
-    for name, lo, hi in (("lookback_hours", 1, 336), ("limit", 1, 200), ("every", 5, 1440)):
+    after = alerts.DEFAULT_AFTER if a.alert_after is None else a.alert_after
+    if a.alert_after is not None and not a.notify:
+        raise DexraflowError("DX602", "--alert-after needs --notify")
+    for name, lo, hi in (("lookback_hours", 1, 336), ("limit", 1, 200), ("every", 5, 1440), ("alert_after", 2, 200)):
         v = getattr(a, name)
         if v is not None and not lo <= v <= hi:
             raise DexraflowError("DX602", f"--{name.replace('_', '-')} must be {lo} to {hi}")
+    if a.notify and after > a.limit:
+        raise DexraflowError("DX602", f"--limit {a.limit} is less than the {after} failed runs an alert needs, so no alert could come")
     policy, first = policies.load(a.policy), True
+    channel = _channel(a.json) if a.notify else None
     while True:
         try:
             found, complete = engine.detect(policy, a.lookback_hours, a.limit, a.include_success)
@@ -239,8 +285,10 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
             continue
         first = False
         code = _code(found) or (0 if complete else EXIT_UNSURE)
+        problems, told = _alert(engine, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         if a.json:
-            out(json.dumps({"complete": complete, "executions": [_as_json(r) for r in found]}, indent=2))
+            more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
+            out(json.dumps({"complete": complete, "executions": [_as_json(r) for r in found], **more}, indent=2))
         else:
             open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
             out(ui.verdict(f"{ui.plural(len(found), 'execution')} looked at in the last {a.lookback_hours} hours, {len(open_ones)} not confirmed complete.",
@@ -252,6 +300,8 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
             if not a.include_success:
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
+            if channel:
+                out("\n" + TOLD[told])
         if not a.every:
             return code
         time.sleep(a.every * 60)
@@ -431,7 +481,7 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     for title, items, line in (
             ("Records repaired", repaired, lambda r: f"contact {r['contact']}: {r['what'].replace('_', ' ')} (execution {r['execution']})"),
             ("Still open", still, lambda r: f"contact {r['contact'] or 'unknown'}: {r['what'].replace('_', ' ')}: {text(r['why'], 200)}"),
-            ("To fix in the workflows (repairing a record does not fix these)", rows, lambda r: f"{text(r['step'])}: {r['cause'].lower()}. {r['fix']}")):
+            ("To fix in the workflows (repairing a record does not fix these)", rows, lambda r: f"{text(r['step'])}: {r['cause'].lower()}, seen {ui.plural(r['seen'], 'time')}. {r['fix']}")):
         out(ui.heading(title))
         out("\n".join(f"  {line(r)}" for r in items) or "  none")
         out("")

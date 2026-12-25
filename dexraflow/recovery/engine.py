@@ -281,7 +281,7 @@ class RecoveryEngine:
                 try:
                     out.append(self.inspect(policy, e.id))
                 except EvidenceUnavailable as why:
-                    e.readable, e.why_unreadable = False, str(why)
+                    e.readable, e.why_unreadable, e.fetched = False, str(why), False
                     e.root_id = first(e)
                     e.root_known = e.root_id in rows
                     out.append(self.examine(policy, e))

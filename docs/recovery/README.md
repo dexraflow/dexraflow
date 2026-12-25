@@ -12,6 +12,7 @@ completed n8n-to-HubSpot workflows for supported CRM operations.
 - [Set it up](#set-it-up)
 - [Write a policy](#write-a-policy)
 - [From detection to a verified repair](#from-detection-to-a-verified-repair)
+- [Get an alert when a step keeps failing](#get-an-alert-when-a-step-keeps-failing)
 - [Commands](#commands)
 - [What is guaranteed, and what is not](#what-is-guaranteed-and-what-is-not)
 - [Failure classes](#failure-classes)
@@ -161,6 +162,44 @@ What that plan wrote then stays unknown, so look at the contact first.
 The approver's name is the computer's user name or what `--by` says. It is a record, not a login:
 anyone who can run the command and read the keys can approve.
 
+## Get an alert when a step keeps failing
+
+Repairing a contact does not fix the workflow. To hear about a step that keeps failing, add
+`--notify`:
+
+```bash
+dexraflow recovery detect --policy policy.yaml --every 60 --notify
+```
+
+When 3 runs in the last 24 hours failed at the same step with the same [cause](#failure-classes),
+your Slack channel (`SLACK_WEBHOOK_URL`) gets one message:
+
+```text
+Dexraflow: the n8n workflow Lead qualification keeps failing in the same way. In the last 24 hours:
+- Update qualification: 3 runs, rate limiting. Turn on Retry On Fail with a longer wait, or send fewer requests at once. Latest execution: 7003
+This check changed nothing in HubSpot or n8n. Look at one with `dexraflow recovery inspect --execution-id 7003`
+```
+
+- `--alert-after 5` waits for 5 runs. `--lookback-hours 72` counts over three days.
+- It counts runs. A retry in n8n is not a second failure, and a repaired contact still counts.
+- Only the step that failed is named, also one the policy does not cover. The steps after it are not.
+- The same problem is told again after about a day (23 hours) at the earliest, and only when that
+  many new runs failed.
+- Two causes at one step, such as timeouts and 503 errors, are counted apart.
+- Runs that n8n calls successful are looked at only with `--include-success`.
+- At most `--limit` runs are looked at (50 by default), and successful runs count towards it. Raise
+  it for a busy workflow.
+- A message Slack did not take is sent again by the next look. Run one `detect --notify` per
+  workflow: two at the same moment can both send.
+- The message names the workflow, the step, the cause and an execution id. It has no contact, value
+  or error text. Email addresses and web addresses with a path or port are taken out of the
+  workflow's and step's names. Other text in those names is sent as it is. Without Slack it is printed.
+
+It looks only while the command runs, or when cron starts it. **When n8n cannot be read, or HubSpot
+rejects the key or cannot be reached at the start, it prints that and sends no message.** So no alert
+does not prove that all is well. When only contacts cannot be read, the steps that n8n shows as failed
+are still told.
+
 ## Commands
 
 | Command | Writes to HubSpot | What it does |
@@ -168,7 +207,7 @@ anyone who can run the command and read the keys can approve.
 | `dexraflow recovery demo` | never | The whole flow on simulated servers |
 | `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
 | `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
-| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>` |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing |
 | `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
@@ -220,10 +259,10 @@ Not guaranteed:
 - **HubSpot's values are right.** The value comes from the n8n step you name in the policy.
 
 **What is stored**, until `recovery purge` removes the values, in the same local SQLite file as the rest of Dexraflow: ids, states, times,
-error text with secrets masked, the approver's name, and for the properties in the policy the
+workflow and step names, error text with secrets masked, the approver's name, and for the properties in the policy the
 expected values and the ones HubSpot had. `inspect`, `detect` and `plan` all store them. The rest of
 the payload is not stored. Nothing is sent anywhere but to your n8n and HubSpot, and, with
-`plan --notify`, a message without values or names to your Slack channel.
+`--notify`, a message without values or contacts to your Slack channel.
 
 ## Failure classes
 

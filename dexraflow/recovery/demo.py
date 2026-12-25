@@ -97,7 +97,7 @@ def run_demo(out: Callable[[str], None] = print, pace: bool = True, width: int |
     try:
         stage = Stage(folder)
         parser_defaults = dict(target=None, execution_id=None, policy=None, by="Sam Sample", confirm=None, reason=None, dry_run=False, lookback_hours=24,
-                               limit=50, include_success=False, every=None, notify=False, days=90, json=False, no_delay=True)
+                               limit=50, include_success=False, every=None, notify=False, alert_after=None, days=90, json=False, no_delay=True)
 
         def show(text: str) -> None:
             for line in str(text).replace(str(stage.policy), "policy.yaml").split("\n"):

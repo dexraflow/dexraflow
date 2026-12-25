@@ -15,9 +15,12 @@ Detect silent failures across your GTM workflows, starting with HubSpot inbound 
 starts with inbound demo requests: it follows each one from the form to the first logged reply
 in HubSpot and tells you which got stuck.<br>
 **Who it is for:** GTM and RevOps engineers whose demo requests arrive through HubSpot forms,
-or through any tool that can send a webhook.<br>
+or through any tool that can send a webhook. Salesforce can be read too (experimental).<br>
+**New, and experimental:** it can also [repair](#recover-a-half-finished-workflow-experimental) a
+HubSpot contact that an n8n workflow left half-finished, after you approve the exact change, and
+tell Slack when the same step keeps failing.<br>
 **Status:** developer preview, version 0.4.0. It runs on your own machine or server. It is not
-on PyPI yet: install it from GitHub (below).
+on PyPI yet: install it from GitHub (below), which gives you the newest code on `main`.
 
 ```bash
 pipx install "git+https://github.com/dexraflow/dexraflow.git"
@@ -262,7 +265,33 @@ It is approval-based recovery of partially completed n8n-to-HubSpot workflows, f
 properties, the owner and one follow-up task. It repairs the HubSpot record. It does not resume or
 change the n8n workflow. When it cannot prove what happened, it writes nothing and says why.
 
-So far it is tested on simulated n8n and HubSpot servers only, not on real accounts. Setup, policies,
+On your own workflow, it goes like this (`policy.yaml` says what the workflow should have done; start
+from [an example](examples/recovery/qualification.yaml)):
+
+```bash
+dexraflow recovery detect --policy policy.yaml                       # what did not finish; read-only
+dexraflow recovery plan --execution-id 7001 --policy policy.yaml     # the exact correction; writes nothing
+dexraflow recovery approve RP-1001                                   # you approve that plan
+dexraflow recovery apply RP-1001                                     # writes it, then reads it back
+```
+
+**Get an alert when a step keeps failing.** Repairing a contact does not fix the workflow behind it.
+With `--notify`, your Slack channel gets one message when 3 runs in 24 hours failed at the same step
+with the same cause:
+
+```bash
+dexraflow recovery detect --policy policy.yaml --every 60 --notify
+```
+
+```text
+Dexraflow: the n8n workflow Lead qualification keeps failing in the same way. In the last 24 hours:
+- Update qualification: 3 runs, rate limiting. Turn on Retry On Fail with a longer wait, or send fewer requests at once. Latest execution: 7003
+```
+
+The message has no contact data in it. It looks only while the command runs, and it sends nothing when
+n8n cannot be read, so no alert does not prove that all is well.
+
+So far all of this is tested on simulated n8n and HubSpot servers only, not on real accounts. Setup, policies,
 guarantees and limits: [docs/recovery](docs/recovery/README.md).
 
 ## Customize the checks
@@ -305,7 +334,8 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
 - **No lead or contact data to any AI model.** Only `ask` calls a model, and it sends rules,
   the schema, reps' display names and scorecard totals.
 - **No telemetry.** Nothing is sent anywhere except the calls you configure: HubSpot, your Slack
-  webhook, the AI provider when you use `ask`, and your n8n when you use `recovery`.
+  webhook, your heartbeat URL, the AI provider when you use `ask`, your n8n when you use `recovery`,
+  and Salesforce or another connector when you set one up.
 - **Secrets only in .env.** They are masked in errors, in `--debug` output and in the log file.
 
 The HubSpot key needs these scopes (from the code's own checks and calls):
@@ -317,7 +347,8 @@ The HubSpot key needs these scopes (from the code's own checks and calls):
 | The audit telling which lost requests later became a deal (optional) | `crm.objects.deals.read` |
 | Writes: create a contact, assign an owner, create a task (only when a rule is on) | `crm.objects.contacts.write` |
 
-Dexraflow never deletes records and never edits workflows, properties or settings. To report a vulnerability, follow [SECURITY.md](SECURITY.md); please
+The only thing Dexraflow ever deletes in your CRM is a reminder task it created itself, when you undo it and
+nobody has started it. It never edits workflows, property definitions or settings. To report a vulnerability, follow [SECURITY.md](SECURITY.md); please
 do not open a public issue.
 
 ## Troubleshooting
@@ -343,8 +374,9 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Contributions that help most righ
   ([docs/architecture.md](docs/architecture.md#adding-a-check)).
 - **Pick up a good first issue:** [labelled issues](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue)
   and the list in [ROADMAP.md](ROADMAP.md#good-first-issues).
-- **Improve the docs**, especially install notes for Windows and Linux
-  ([#33](https://github.com/dexraflow/dexraflow/issues/33)).
+- **Try the Salesforce connector on a sandbox** and say what happened
+  ([#37](https://github.com/dexraflow/dexraflow/issues/37)).
+- **Improve the docs**, especially where a step did not work for you.
 
 To run the tests (offline; no account or key needed):
 
@@ -391,8 +423,7 @@ setting it up, or with running an audit, can be requested through
 ## Supported capabilities
 
 "Works" means it is built and tested. "Experimental" means it is built and passes its tests
-but has not been confirmed against the real service. "Library only" means the code exists
-and is tested, but no command runs it yet.
+but has not been confirmed against the real service.
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -400,6 +431,10 @@ and is tested, but no command runs it yet.
 | Setup wizard | Works | Opens from `dexraflow` when there is no `.env`. Never switches writes on. |
 | `dexraflow demo` | Works | Made-up data, no account, no key. `--short` shows the first three steps. |
 | `dexraflow doctor` | Works | Read-only setup check. `--send-test` posts one test message to Slack. |
+| `dexraflow connect hubspot` and `dexraflow init` | Works | The guided HubSpot setup. Never switches writes on. |
+| `dexraflow check` | Works | One read-only check, with an honest outcome. |
+| `dexraflow monitor` | Works | A check every hour while it runs, and one message per new problem. |
+| `dexraflow status` and `dexraflow report` | Works | Is monitoring working, and what it found. No network. |
 | `dexraflow run` | Works | Every action starts off. `--dry-run` reports only. |
 | `dexraflow apply <id>` and `dexraflow undo <id>` | Works | Undo covers owner changes and reminders. |
 | `dexraflow scorecard` | Works | |
@@ -410,7 +445,9 @@ and is tested, but no command runs it yet.
 | `dexraflow owners` and `dexraflow owners pick` | Works | Lists owners (name, ID, active), never their emails; `pick` writes `rotation_owner_ids` after asking. |
 | `dexraflow report-bug` | Works | Holds no keys, account ids or lead data. |
 | `dexraflow rules init` | Works | Never overwrites a rules.yaml. |
-| Promise checks | Library only | Tested; not yet run on a schedule. |
+| Promise checks | Works | Part of every `dexraflow run`; not yet in `check` or `monitor`. |
+| `dexraflow recovery` | Experimental | Approval-based repair of a half-finished n8n-to-HubSpot workflow. Tested on simulated servers only. |
+| `dexraflow recovery detect --notify` | Experimental | One Slack message when the same workflow step keeps failing. |
 
 The failure modes these commands detect are listed under [Example failure scenarios](#example-failure-scenarios).
 What Dexraflow does not do, and which platforms are tested, is in
@@ -425,12 +462,16 @@ confirmed against the real service.
 | Connector | Kind | Status | Notes |
 |---|---|---|---|
 | `hubspot` | CRM | official | Reads contacts, owners, logged replies and deals; writes behind the write guard. |
+| `salesforce` | CRM | experimental | Reads Leads (or Contacts), owners and logged replies; writes behind the write guard. Set `DEXRAFLOW_CRM=salesforce`. See [its page](docs/connectors/salesforce.md). |
 | `hubspot_forms` | Lead source | official | The forms listed in `hubspot_form_ids`. |
 | `webhook` | Lead source | official | The inbound webhook, `python -m dexraflow.webhook`. |
 | `generic_webhook` | Lead source | experimental | Reads submissions from any JSON endpoint. |
 | `slack` | Notifier | official | An incoming webhook. |
 | `console` | Notifier | official | Prints messages in the terminal. |
 | `memory` | CRM and lead source | official | Built in, for the demo and the tests; not for real data. |
+
+`dexraflow recovery` also reads n8n executions (experimental). That is part of the recovery feature,
+not a connector in this list.
 
 Other tools can send leads to the inbound webhook, or get their own connector (see
 [Contribute](#contribute)).
@@ -594,8 +635,10 @@ and four generic checks can test them from ids and times alone, so a tool that i
 form-to-CRM can be checked for silent breaks too. HubSpot's form, owner and reply path is the
 first declared set; see [docs/promises.md](docs/promises.md).
 
-The generic checks exist as a tested library. They are not yet run on a schedule, and their
-findings are not yet posted anywhere.
+Every `dexraflow run`, dry or not, lists each promise of the connected CRM and lead sources as
+kept, broken or not checked. With Slack set up, each finding of a broken promise is posted once a
+day, with counts only; a dry run posts nothing. The checks only report. `dexraflow check` and
+`dexraflow monitor` do not show promises yet.
 
 ## Who gets the lead
 
@@ -655,8 +698,7 @@ More examples: [examples/](examples/), including a [custom check](examples/custo
 These are plans, not features. None of them exists in the code today, and there are no dates.
 The longer list, with status, is [ROADMAP.md](ROADMAP.md).
 
-- **Promise checks from a command** ([#36](https://github.com/dexraflow/dexraflow/issues/36)), so failures such as a stopped sync can be detected.
-- **A Salesforce connector** ([#37](https://github.com/dexraflow/dexraflow/issues/37), help wanted).
+- **Promise checks in `dexraflow check` and `dexraflow monitor`.** `dexraflow run` has them today.
 - **Assignment by territory, company size or capacity** ([#38](https://github.com/dexraflow/dexraflow/issues/38)), beyond taking turns through a list.
 - **Goal mode:** say an outcome in plain words and get a plan of rule changes to reach it.
 - **A local dashboard** to see the same results in a browser on your machine.
@@ -755,8 +797,9 @@ Every command also takes `--debug` (the technical details of an error, with secr
 `--plain` (no colour), `--mask` (hide the middle of email addresses) and `--no-banner`.
 
 Exit codes: **0** done; **1** an error, or a failed setup check; **2** `ask` has no AI key, or
-the command line was not understood; **3** a run finished but skipped items because something
-outside failed; **130** stopped with Ctrl-C.
+the command line was not understood; **3** a run or check finished but skipped items because
+something outside failed; **4** not enough data or evidence to say (`check`, `monitor --once`, `recovery`);
+**5** problems found (the same commands); **130** stopped with Ctrl-C.
 
 </details>
 
@@ -785,6 +828,8 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `DEXRAFLOW_HEARTBEAT_URL` | Requested (a plain GET, no data) after each successful `monitor` round, for an uptime monitor. | Yes |
 | `DEXRAFLOW_LOCK_STALE_MINUTES` | Minutes after which a lock left by a killed run is taken over (default 120). | Yes |
 | `GENERIC_WEBHOOK_URL`, `GENERIC_WEBHOOK_API_TOKEN` | The `generic_webhook` source (experimental). | Yes |
+| `SALESFORCE_ACCESS_TOKEN`, `SALESFORCE_INSTANCE_URL`, `SALESFORCE_ORG_ID` | Your Salesforce token, address and org id, for the `salesforce` connector (experimental). | Needed for Salesforce |
+| `SALESFORCE_OBJECT` | `Lead` (default) or `Contact`. | Yes |
 
 Also read when set: `DEXRAFLOW_CRM` and `DEXRAFLOW_NOTIFIER` (pick a connector by name),
 `DEXRAFLOW_DEBUG` (the same as `--debug`), `DEXRAFLOW_THEME=light` (the terminal colours for a light
@@ -854,7 +899,8 @@ promise, so that promise was not checked.
 
 Only when you switch an action's rule on in rules.yaml and add your account id to
 `ALLOWED_WRITE_PORTALS`. Until then it only reports. In `suggest` mode it waits for your
-approval of each action.
+approval of each action. `dexraflow recovery apply` writes only a plan you approved, to an account in
+the same list.
 
 </details>
 
@@ -892,8 +938,8 @@ build a connector with the steps under [Adding a connector](#adding-a-connector)
 `dexraflow undo <id>` puts back the previous owner after an assignment or an escalation, and deletes
 the task a reminder created while the rep has not started it (a task they worked on is left in place).
 `dexraflow suggest undo` reverts the last rule change, whatever made it, and `dexraflow suggest
-undo <n>` change n (`dexraflow ask undo [n]` is the same). A created contact or
-task is not undone; remove it in HubSpot if you need to.
+undo <n>` change n (`dexraflow ask undo [n]` is the same). A created contact is not undone, and
+neither is a correction made by `dexraflow recovery apply`; change those in HubSpot if you need to.
 
 </details>
 

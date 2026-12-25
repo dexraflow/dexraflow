@@ -374,8 +374,8 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Contributions that help most righ
   ([docs/architecture.md](docs/architecture.md#adding-a-check)).
 - **Pick up a good first issue:** [labelled issues](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue)
   and the list in [ROADMAP.md](ROADMAP.md#good-first-issues).
-- **Try the Salesforce connector on a sandbox** and say what happened
-  ([#37](https://github.com/dexraflow/dexraflow/issues/37)).
+- **Help finish the Salesforce test.** The first round on a real test org is done.
+  [#37](https://github.com/dexraflow/dexraflow/issues/37) lists what is left; comment there first.
 - **Improve the docs**, especially where a step did not work for you.
 
 To run the tests (offline; no account or key needed):
@@ -703,7 +703,8 @@ The longer list, with status, is [ROADMAP.md](ROADMAP.md).
 - **Goal mode:** say an outcome in plain words and get a plan of rule changes to reach it.
 - **A local dashboard** to see the same results in a browser on your machine.
 - **A hosted version is planned,** for teams that would rather not run it themselves.
-- **More connectors,** each one only once it has been asked for at least twice.
+- **More connectors.** The ones we want help with are in the
+  [open issues](https://github.com/dexraflow/dexraflow/issues). For another tool, open a connector request first.
 
 ## The guided terminal
 

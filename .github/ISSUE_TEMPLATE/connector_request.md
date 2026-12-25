@@ -5,7 +5,7 @@ labels: enhancement
 ---
 
 <!-- Check the open issues first: if the tool is already requested, add a thumbs-up there.
-     A connector is built once at least two people have asked for it (README, "What is planned"). -->
+     To build one yourself, say so below: you don't have to wait for more people to ask. -->
 
 ## The tool
 

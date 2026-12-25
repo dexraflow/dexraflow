@@ -88,8 +88,15 @@ def test_planned_things_are_only_named_in_the_planned_section():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     planned = section(readme, "What is planned")
     assert "hosted version is planned" in planned.lower()
-    for word in ("goal mode", "dashboard", "hosted version", "salesforce"):
+    for word in ("goal mode", "dashboard", "hosted version"):
         assert word in planned.lower(), f"the planned section should name {word}"
     rest = readme.replace(planned, "")
-    found = re.findall(r"goal mode|dashboard|hosted|salesforce", rest, re.I)
+    found = re.findall(r"goal mode|dashboard|hosted", rest, re.I)
     assert found == [], f"the README names planned things outside 'What is planned': {found}"
+
+
+def test_the_readme_lists_every_connector_with_its_real_status():
+    from dexraflow import connector_kit
+    readme = section((ROOT / "README.md").read_text(encoding="utf-8"), "Supported integrations")
+    listed = dict(re.findall(r"^\| `(\w+)` \| [^|]+ \| (\w+) \|", readme, re.M))
+    assert listed == {r["name"]: r["status"] for r in connector_kit.all_connectors()}

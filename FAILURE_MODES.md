@@ -116,7 +116,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Expected outcome** | Records keep arriving in the target system at the usual rate. |
 | **Failure condition** | Items keep going in at the source, but nothing comes out at the target after the window; or the daily volume falls far below the usual for that weekday. |
 | **Business impact** | Every record during the outage is missing downstream until someone notices. |
-| **Integrations** | Any pair of tools with a connector. |
+| **Integrations** | Form-to-CRM sync (HubSpot forms, inbound webhook, generic webhook). Other tool pairs need a connector that can list both sides. |
 | **Detection signals** | Ids and times of items on both sides, and daily counts. |
 | **Detection method** | `dexraflow run` checks the promise `form_to_contact` with `nothing_came_out` and `volume_dropped` ([`dexraflow/promise_run.py`](dexraflow/promise_run.py), [#36](https://github.com/dexraflow/dexraflow/issues/36)), so a form-to-CRM sync that stops, or form fills that stop arriving, are reported. Other pairs of tools need a connector that can list both sides, so they are not detected yet. GTM-001 covers the form-to-CRM case for a single request. |
 | **Reproduce** | Not yet. |
@@ -152,7 +152,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Business impact** | Routing and scoring that depend on enriched fields quietly degrade. |
 | **Integrations** | The CRM and an enrichment tool. |
 | **Detection signals** | Contacts created; contacts with the enrichment field set. |
-| **Detection method** | `docs/promises.md` describes it as a fuzzy promise ("contact_enriched"), and the `fill_rate_low` and `nothing_came_out` checks exist in the tested library. There is no enrichment connector and no command runs these checks, so Dexraflow does not detect it today. |
+| **Detection method** | `docs/promises.md` describes it as a fuzzy promise ("contact_enriched"), using the `fill_rate_low` and `nothing_came_out` checks. These checks exist in the tested library, but there is no enrichment connector that exposes the enrichment field, so the detection path for this promise is not implemented. |
 | **Reproduce** | Not yet. |
 | **Corrective action** | Report the drop and when it started. |
 | **Limitations** | A single unenriched contact is normal; only a sustained drop is a failure. |
@@ -203,7 +203,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Business impact** | The hardest failures to notice, because every dashboard is green. |
 | **Integrations** | Any. |
 | **Detection signals** | The outcome itself, read from the system where it should appear, not the automation's status. |
-| **Detection method** | This is the idea behind all of Dexraflow: check the outcome, not the status. GTM-001 to GTM-004 are supported instances for inbound leads. A general way to declare an outcome for any automation is the promise model in [`docs/promises.md`](docs/promises.md), not yet run by a command (#36). |
+| **Detection method** | This is the idea behind all of Dexraflow: check the outcome, not the status. GTM-001 to GTM-004 are supported instances for inbound leads, detected during `dexraflow run`. A general way to declare an outcome for any automation is the promise model in [`docs/promises.md`](docs/promises.md). |
 | **Reproduce** | For the supported instances, `dexraflow demo`. |
 | **Corrective action** | Depends on the outcome. |
 | **Limitations** | Each outcome needs a way to read it. |

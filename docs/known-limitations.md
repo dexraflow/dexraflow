@@ -35,7 +35,7 @@ ends with what it could not see.
 - **Owners are assigned by turns through a list,** with weekend, after-hours and fallback
   owners. Territory, company size and capacity are not supported
   ([#38](https://github.com/dexraflow/dexraflow/issues/38)).
-- **A created contact or task is not undone.** Owner changes are.
+- **A created contact cannot be undone.** Owner changes and reminder tasks can be undone.
 - **An interrupted reminder is not retried by itself.** Dexraflow does not look for an
   existing task before creating one, so after an interrupted run it needs
   `dexraflow apply <id> --force` once you have checked the record.

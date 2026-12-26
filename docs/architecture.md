@@ -34,6 +34,7 @@ flowchart LR
 
     subgraph CRM["CRM"]
         HS["HubSpot<br/>crm/hubspot.py"]
+        SF["Salesforce<br/>crm/salesforce.py"]
         GUARD{{"Write guard<br/>ALLOWED_WRITE_PORTALS"}}
     end
 
@@ -164,7 +165,7 @@ These are directions, not commitments. See [ROADMAP.md](../ROADMAP.md).
 - **Promise checks in `check` and `monitor`**, after `run` (#36), and for connectors that
   can list both sides of other promises, so failures such as a stopped enrichment (GTM-007)
   can be detected.
-- **More CRMs**, starting with Salesforce (#37), through the same `CRM` interface.
+- **CRM connectors**, starting with Salesforce (#37) through the same `CRM` interface. Salesforce is experimental (`DEXRAFLOW_CRM=salesforce`): it reads Leads or Contacts, owners and logged replies; writes behind the write guard. Declares `contact_to_owner` and `owner_to_reply` promises but has no `DELETE_TASK` capability.
 - **Routing by territory or segment** (#38), as a design discussion first.
 - **Postgres storage**, behind the same `Storage` interface.
 - **More notifiers** (Microsoft Teams, email).

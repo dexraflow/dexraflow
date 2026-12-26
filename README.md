@@ -686,10 +686,11 @@ What Dexraflow detects today, each with an ID from [FAILURE_MODES.md](FAILURE_MO
 
 All four are shown on made-up data by `dexraflow demo`, and by
 [examples/synthetic-failures](examples/synthetic-failures/), which prints each one with its ID
-and makes no CRM writes. Six more failure modes (a stopped sync, wrong data written by an AI
-agent, a stopped enrichment, duplicates, wrong routing, and automations that report success
-without the outcome) are described but not detected yet. They are open for discussion and
-contributions.
+and makes no CRM writes. Six more failure modes (GTM-005 to GTM-010) are described in
+[FAILURE_MODES.md](FAILURE_MODES.md) with their detection status. GTM-005 (CRM sync silently
+fails) is **Experimental** — detection exists in the library but is not yet confirmed on a real
+account or run by a command. The remaining modes (GTM-006 to GTM-010) are **Proposed** — described
+for discussion and future work. They are open for discussion and contributions.
 
 More examples: [examples/](examples/), including a [custom check](examples/custom-check/) and
 [connector development](examples/connector-development/).

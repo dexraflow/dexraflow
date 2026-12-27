@@ -8,7 +8,9 @@ ends with what it could not see.
 
 - **Four failure modes, all on the inbound lead path:** no contact, no owner, no logged reply,
   and no reply long after (GTM-001 to GTM-004 in [FAILURE_MODES.md](../FAILURE_MODES.md)).
-  The other six catalogued failure modes are proposed, not detected.
+  GTM-005 (CRM synchronization silently fails) is experimental: it is detected in part during
+  `dexraflow run` for form-to-CRM synchronization, and not confirmed on a real account. The
+  remaining five (GTM-006 to GTM-010) are proposed, not detected.
 - **Promise checks run only in `dexraflow run`,** for the promises of the form-to-reply
   path, from the requests a run already reads
   ([#36](https://github.com/dexraflow/dexraflow/issues/36)). `dexraflow check` and
@@ -36,6 +38,8 @@ ends with what it could not see.
   owners. Territory, company size and capacity are not supported
   ([#38](https://github.com/dexraflow/dexraflow/issues/38)).
 - **A created contact cannot be undone.** Owner changes and reminder tasks can be undone.
+- **Reminder-task undo works only on HubSpot, and only while nobody has started the task.**
+  A task a rep has started or completed is left in place.
 - **An interrupted reminder is not retried by itself.** Dexraflow does not look for an
   existing task before creating one, so after an interrupted run it needs
   `dexraflow apply <id> --force` once you have checked the record.

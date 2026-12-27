@@ -112,6 +112,15 @@ All notable changes to this project are recorded here. The format follows
 - Tests calling `cli.cmd_run` now pin the run clock to the test fixture date instead of using wall-clock time.
 - `dexraflow demo` closes its temporary SQLite connections before removing the temporary folder, fixing cleanup on Windows.
 - `dexraflow demo` shows the same figures every day by using a fixed reference date.
+- FAILURE_MODES, the README and docs/known-limitations now give GTM-005's real detection
+  status: Experimental, detected in part during `dexraflow run` for form-to-CRM
+  synchronization only; other tool pairs need connectors that can list both sides.
+- The README, FAILURE_MODES, docs/architecture and docs/known-limitations now describe
+  reminder-task undo correctly: it works only on HubSpot and only while nobody has started
+  the task, and that reminder task is the only CRM record Dexraflow deletes (it never edits
+  workflows, properties or settings).
+- The ROADMAP's Good first issues link to their GitHub issues and ask contributors to
+  comment on the issue before they start.
 
 ## [0.4.0] - 2026-11-29
 

@@ -87,7 +87,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Detection method** | No logged reply after the window: stuck. |
 | **Reproduce** | `dexraflow demo` (casey.placeholder@example.com), or the synthetic-failures example. |
 | **Corrective action** | `remind_owner` creates a HubSpot task for the owner and sends a message, tagging the rep in Slack when `slack_user_ids` maps them. |
-| **Limitations** | Replies made outside HubSpot and never logged look like no reply. Without the `sales-email-read` scope, logged emails cannot be read. The reminder task is not undone. |
+| **Limitations** | Replies made outside HubSpot and never logged look like no reply. Without the `sales-email-read` scope, logged emails cannot be read. Undo deletes the reminder task only on HubSpot, and only while nobody has started it. |
 | **Source and tests** | [`dexraflow/checks/no_reply_remind.py`](dexraflow/checks/no_reply_remind.py); `tests/test_checks.py::test_reminder_creates_a_task_once`, `::test_reply_is_detected_and_stops_everything`. |
 
 ## GTM-004: Lead exceeds the escalation window

@@ -327,7 +327,8 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
 - **Every write is behind a rule and the allowlist.** A write needs its rule on and the account
   id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account. `recovery apply` needs an
   approved plan instead of a rule, and the same allowlist.
-- **Undo.** Owner changes and reminders can be undone with `dexraflow undo <id>`, and any rule change with
+- **Undo.** Owner changes and reminders can be undone with `dexraflow undo <id>` (reminder-task undo works
+  only on HubSpot, and only while nobody has started the task), and any rule change with
   `dexraflow suggest undo [n]` (or `dexraflow ask undo [n]`, the same). An undone action is
   never retried.
 - **Nothing twice.** One action per demo request and check, ever; a failed action records what
@@ -348,9 +349,11 @@ The HubSpot key needs these scopes (from the code's own checks and calls):
 | The audit telling which lost requests later became a deal (optional) | `crm.objects.deals.read` |
 | Writes: create a contact, assign an owner, create a task (only when a rule is on) | `crm.objects.contacts.write` |
 
-The only thing Dexraflow ever deletes in your CRM is a reminder task it created itself, when you undo it and
-nobody has started it. It never edits workflows, property definitions or settings. To report a vulnerability, follow [SECURITY.md](SECURITY.md); please
-do not open a public issue.
+Dexraflow can create a contact, assign an owner and create a task. An approved recovery can also
+set contact properties. The only thing it deletes in your CRM is a HubSpot reminder task that
+Dexraflow created itself, when you undo it and nobody has started it. It never deletes records
+permanently, edits workflows, property definitions or settings. To report a vulnerability,
+follow [SECURITY.md](SECURITY.md); please do not open a public issue.
 
 ## Troubleshooting
 
@@ -437,7 +440,7 @@ but has not been confirmed against the real service.
 | `dexraflow monitor` | Works | A check every hour while it runs, and one message per new problem. |
 | `dexraflow status` and `dexraflow report` | Works | Is monitoring working, and what it found. No network. |
 | `dexraflow run` | Works | Every action starts off. `--dry-run` reports only. |
-| `dexraflow apply <id>` and `dexraflow undo <id>` | Works | Undo covers owner changes and reminders. |
+| `dexraflow apply <id>` and `dexraflow undo <id>` | Works | Undo covers owner changes and reminders (reminder tasks: HubSpot only, before anyone starts the task). |
 | `dexraflow scorecard` | Works | |
 | `dexraflow audit` | Works | Read-only; keeps a local history file. |
 | `dexraflow suggest` | Works | Plain code, no AI. |
@@ -532,7 +535,8 @@ Each action has a mode in rules.yaml:
 
 Nothing is written to HubSpot unless the action's rule is on **and** the HubSpot account id is
 listed in `ALLOWED_WRITE_PORTALS` in `.env` (the write guard). The guard also checks that the
-key belongs to that account. `dexraflow undo <id>` puts back the previous owner, or deletes a reminder task the rep has not started. Every action is
+key belongs to that account. `dexraflow undo <id>` puts back the previous owner, or deletes a HubSpot
+reminder task the rep has not started. Every action is
 recorded once per demo request and check, so nothing is ever done twice, and two runs never
 work at the same time. An action you undo is never tried again for that request: later runs
 list it as "undone by you" among the requests still waiting on a person. `dexraflow run --dry-run` reports without changing, logging or sending
@@ -688,8 +692,9 @@ All four are shown on made-up data by `dexraflow demo`, and by
 [examples/synthetic-failures](examples/synthetic-failures/), which prints each one with its ID
 and makes no CRM writes. Six more failure modes (GTM-005 to GTM-010) are described in
 [FAILURE_MODES.md](FAILURE_MODES.md) with their detection status. GTM-005 (CRM sync silently
-fails) is **Experimental** — detection exists in the library but is not yet confirmed on a real
-account or run by a command. The remaining modes (GTM-006 to GTM-010) are **Proposed** — described
+fails) is **Experimental**: `dexraflow run` detects it in part for form-to-CRM
+synchronization, and it is not yet confirmed on a real account. Other tool pairs need
+connectors that can list both sides. The remaining modes (GTM-006 to GTM-010) are **Proposed** — described
 for discussion and future work. They are open for discussion and contributions.
 
 More examples: [examples/](examples/), including a [custom check](examples/custom-check/) and
@@ -742,7 +747,7 @@ and the write guard allow it.
 | `dexraflow ask "<request>"` | `/ask` | Change the rules in plain words (AI). |
 | `dexraflow doctor` | `/doctor` | Check the setup. |
 | `dexraflow apply <id>` | `/apply` | Do a suggested or blocked action. |
-| `dexraflow undo <id>` | `/undo` | Undo an owner change or a reminder. |
+| `dexraflow undo <id>` | `/undo` | Undo an owner change or a reminder task (HubSpot, before it is started). |
 | `dexraflow owners` | `/owners` | The CRM's owners: name, ID and whether active. |
 | `dexraflow owners pick` | `/owners pick` | Choose who gets new demo requests. |
 | `dexraflow connector list` | `/connector list` | The connectors and their status. |
@@ -777,7 +782,7 @@ and the write guard allow it.
 | `dexraflow doctor` | `--send-test` | The setup check. Read-only, except one Slack test message with `--send-test`. |
 | `dexraflow run` | `--dry-run` | Follow demo requests and act on the stuck ones. |
 | `dexraflow apply <id>` | `--force` | Do a suggested, blocked or failed action. `--force` retries one that was interrupted, after you checked the record. |
-| `dexraflow undo <id>` | | Undo an owner change or a reminder. |
+| `dexraflow undo <id>` | | Undo an owner change or a reminder task (HubSpot, before it is started). |
 | `dexraflow scorecard` | `--days N` (7), `--json`, `--html FILE` | What happened over the last days. |
 | `dexraflow audit` | `--days N` (90), `--html FILE`, `--csv FILE`, `--summary`, `--exclude-domain DOMAIN`, `--deal-rate RATE`, `--deal-value AMOUNT`, `--fresh`, `--no-save`, `--details` | The read-only look-back. |
 | `dexraflow suggest` | `list`, `apply <id> [owner]`, `undo [n]`, `history` | Rule changes from your history, without AI. |
@@ -939,7 +944,7 @@ build a connector with the steps under [Adding a connector](#adding-a-connector)
 <summary><b>How do I undo a change?</b></summary>
 
 `dexraflow undo <id>` puts back the previous owner after an assignment or an escalation, and deletes
-the task a reminder created while the rep has not started it (a task they worked on is left in place).
+a HubSpot reminder task while the rep has not started it (a task they worked on is left in place).
 `dexraflow suggest undo` reverts the last rule change, whatever made it, and `dexraflow suggest
 undo <n>` change n (`dexraflow ask undo [n]` is the same). A created contact is not undone, and
 neither is a correction made by `dexraflow recovery apply`; change those in HubSpot if you need to.

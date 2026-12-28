@@ -774,7 +774,7 @@ and the write guard allow it.
 | `dexraflow` | | The guided terminal: the "/" command list, or the numbered menu; the setup wizard when there is no `.env`. Only in a terminal. |
 | `dexraflow demo` | `--short` | The whole flow on made-up data, or only its first three steps. |
 | `dexraflow doctor` | `--send-test` | The setup check. Read-only, except one Slack test message with `--send-test`. |
-| `dexraflow run` | `--dry-run` | Follow demo requests and act on the stuck ones. |
+| `dexraflow run` | `--dry-run`, `--since YYYY-MM-DD` | Follow demo requests and act on the stuck ones. `--since` (with `--dry-run` only) looks at requests from that date, in the rules.yaml time zone, instead of `lookback_days`, for this run only: at most 365 days back, never in the future. Exit 2 for a wrong `--since`. |
 | `dexraflow apply <id>` | `--force` | Do a suggested, blocked or failed action. `--force` retries one that was interrupted, after you checked the record. |
 | `dexraflow undo <id>` | | Undo an owner change or a reminder. |
 | `dexraflow scorecard` | `--days N` (7), `--json`, `--html FILE` | What happened over the last days. |

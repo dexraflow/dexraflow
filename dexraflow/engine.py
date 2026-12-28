@@ -167,14 +167,18 @@ def skip(kind: str, name: str, error: BaseException) -> dict:
     return {"kind": kind, "name": name, "code": code, "type": CATALOG[code][0], "reason": mask(str(error))[:200]}
 
 
-def build_leads(ctx: Context, sources: list, now: datetime, skipped: list | None = None) -> list[dict]:
+def build_leads(ctx: Context, sources: list, now: datetime, skipped: list | None = None,
+                since: datetime | None = None) -> list[dict]:
     """One lead per email: its form fill, its contact, its owner and its first logged reply.
+
+    The period starts `lookback_days` before `now`, or at `since` when one is given
+    (`dexraflow run --dry-run --since`).
 
     With a `skipped` list, a source or a lead that cannot be read is put on that list and left
     out, and the rest are returned. Without one, the first failure is raised.
     A lead whose contact could not be looked up is never treated as "has no contact".
     """
-    since = now - timedelta(days=int(ctx.rules.get("lookback_days", 7)))
+    since = since or now - timedelta(days=int(ctx.rules.get("lookback_days", 7)))
     account = ctx.crm.account_id
     found: list[dict] = []
     for src in sources:
@@ -244,7 +248,7 @@ class Engine:
         return check
 
     # -- the run ---------------------------------------------------------------
-    def run(self, now: datetime | None = None, dry_run: bool = False) -> dict:
+    def run(self, now: datetime | None = None, dry_run: bool = False, since: datetime | None = None) -> dict:
         """Returns {"leads": [...], "acted": [action rows], "would": [what an off rule or a dry
         run would do], "skipped": [checks the CRM connector cannot support, and why],
         "skipped_items": [sources and leads left out because something outside failed],
@@ -252,14 +256,15 @@ class Engine:
         for a check whose action was already handled: done, waiting for approval, or undone by
         the user; none is acted on again], "resent": number of
         kept messages delivered, "owners_passed_over": {owner id: "deactivated" | "missing"}
-        for owners rules.yaml names who cannot be given leads}."""
+        for owners rules.yaml names who cannot be given leads}.
+        `since` replaces `lookback_days` for this run only (`dexraflow run --dry-run --since`)."""
         now = self.ran_at = now or utcnow()
         self.ctx.storage.check()             # storage must work before anything is read or changed
         report: dict[str, Any] = {"leads": [], "acted": [], "would": [], "skipped": [], "skipped_items": [],
                                   "attention": [], "waiting": [], "resent": 0, "backfilled": 0}
         if not dry_run:
             report["resent"] = self.resend()
-        leads = report["leads"] = build_leads(self.ctx, self.sources, now, report["skipped_items"])
+        leads = report["leads"] = build_leads(self.ctx, self.sources, now, report["skipped_items"], since)
         if not dry_run:
             for lead in leads:
                 self.ctx.storage.upsert_lead(to_row(lead))

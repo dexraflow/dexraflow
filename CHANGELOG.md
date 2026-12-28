@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow run --dry-run --since YYYY-MM-DD`: one dry run looks at the requests from that date,
+  read in the rules.yaml time zone, instead of `lookback_days`, without changing rules.yaml. The
+  report names the period. A date in the future, more than 365 days ago or not a real date is
+  refused, and so is `--since` without `--dry-run`, before anything is read (exit 2) (#85).
 - `dexraflow scorecard --html FILE`: write the scorecard as one self-contained HTML page from
   `scorecard.weekly()`, with escaped CRM text and no external scripts, fonts or images (#83).
 - `dexraflow recovery detect --notify` (experimental): one Slack message when the same step of an

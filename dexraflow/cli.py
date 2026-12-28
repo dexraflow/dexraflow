@@ -49,7 +49,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -72,6 +72,8 @@ from .util import load_dotenv, utcnow
 
 Out = Callable[[str], None]
 EXIT_SKIPPED = 3      # a run finished, but left items out because something outside failed
+EXIT_USAGE = 2        # a flag was wrong: nothing was read or changed
+SINCE_MAX_DAYS = 365  # the same limit as lookback_days
 
 
 def build_engine() -> Engine:
@@ -163,21 +165,56 @@ def _run_next(report: dict, dry_run: bool) -> tuple[str, str]:
     return "dexraflow scorecard", "see how requests did over the last days"
 
 
-def cmd_run(engine: Engine, dry_run: bool, out: Out = print, record: bool = False) -> int:
+class SinceError(ValueError):
+    """A `--since` date that a run cannot use; the message says why."""
+
+
+def since_start(text: str, rules: dict, now: datetime) -> datetime:
+    """The start of the day `text` (YYYY-MM-DD) in the time zone from rules.yaml.
+
+    Refuses a date that is not a real date, one after today there, and one more than
+    SINCE_MAX_DAYS days before today (the limit `lookback_days` has)."""
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(rules.get("timezone") or "UTC")
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        raise SinceError(f"--since {text!r} is not a date: write it as YYYY-MM-DD, for example 2026-12-01.") from None
+    today = now.astimezone(zone).date()
+    if day > today:
+        raise SinceError(f"--since {day} is in the future: today is {today} ({zone.key}).")
+    if (today - day).days > SINCE_MAX_DAYS:
+        raise SinceError(f"--since {day} is more than {SINCE_MAX_DAYS} days ago: the earliest date is "
+                         f"{today - timedelta(days=SINCE_MAX_DAYS)}, the same limit as lookback_days.")
+    return datetime.combine(day, datetime.min.time(), zone)
+
+
+def period_text(rules: dict, since: datetime | None) -> str:
+    """The period a run followed, for its report."""
+    if since is None:
+        return f"from the last {rules['lookback_days']} days"
+    return f"since {since.date()} ({since.tzinfo.key}, set with --since)"
+
+
+def cmd_run(engine: Engine, dry_run: bool, out: Out = print, record: bool = False,
+            since: datetime | None = None) -> int:
     if record:              # stored with its outcome, so `dexraflow status` sees runs started by cron too
         from . import monitoring
         done = monitoring.execute(engine, "run", dry_run=dry_run)
         if done["error"] is not None:
             raise done["error"]
         report = done["report"]
+    elif since is not None:
+        report = engine.run(dry_run=dry_run, since=since)
     else:
         report = engine.run(dry_run=dry_run)
-    report.setdefault("days", engine.ctx.rules["lookback_days"])
+    report.setdefault("days", engine.ctx.rules["lookback_days"] if since is None
+                      else ((getattr(engine, "ran_at", None) or utcnow()) - since).days + 1)
     if "promises" not in report:         # the declared promises, from the requests this run followed (#36)
         report["promises"] = engine.check_promises(report["leads"], getattr(engine, "ran_at", None) or utcnow(), dry_run)
     acted, would = report["acted"], report["would"]
     items, attention = report.get("skipped_items") or [], report.get("attention") or []
-    summary = [f"  Followed {ui.plural(len(report['leads']), 'demo request')} from the last {engine.ctx.rules['lookback_days']} days.",
+    summary = [f"  Followed {ui.plural(len(report['leads']), 'demo request')} {period_text(engine.ctx.rules, since)}.",
                f"  {'Stuck':<26} {len({r['email'] for r in [*acted, *would, *(report.get('waiting') or [])]})}",
                f"  {'Done by this run':<26} {sum(1 for r in acted if r['status'] == 'applied')}",
                f"  {'Waiting for your approval':<26} {sum(1 for r in acted if r['status'] == 'suggested')}",
@@ -488,9 +525,23 @@ def cmd_rules_init(out: Out = print) -> int:
 
 
 # ---------------------------------------------------------------- entry point
-def start_run(dry_run: bool, out: Out = print) -> int:
-    """`dexraflow run`: the setup checks first, then the list of limits, then the run itself."""
+def start_run(dry_run: bool, out: Out = print, since: str | None = None) -> int:
+    """`dexraflow run`: the setup checks first, then the list of limits, then the run itself.
+    `--since` (with `--dry-run` only) replaces lookback_days for this run, and is checked
+    before anything is read."""
     from . import doctor
+    start = None
+    if since is not None:
+        if not dry_run:
+            out("--since works only with --dry-run: a real run on older requests could act on them, or mark "
+                "open problems as resolved. Nothing was read or changed. Try: dexraflow run --dry-run --since "
+                + since)
+            return EXIT_USAGE
+        try:
+            start = since_start(since, load_rules(), utcnow())
+        except SinceError as e:
+            out(f"{e} Nothing was read or changed.")
+            return EXIT_USAGE
     facts = doctor.examine(ai_probe=None)
     if facts.failed:
         for text in doctor.render(facts, only_failures=True):
@@ -507,7 +558,7 @@ def start_run(dry_run: bool, out: Out = print) -> int:
     engine = build_engine()
     offer_audit(engine, out=out)             # once, on a new install, after the setup checks pass
     if dry_run:
-        return cmd_run(engine, True, out)
+        return cmd_run(engine, True, out, since=start)
     with RunLock(engine.ctx.storage.lock_path()):
         return cmd_run(engine, False, out, record=True)
 
@@ -562,6 +613,8 @@ def _parser() -> argparse.ArgumentParser:
     d.add_argument("--send-test", action="store_true", help="post one test message to Slack")
     r = add("run", "follow demo requests and act on the stuck ones")
     r.add_argument("--dry-run", action="store_true", help="report only: change, log and post nothing")
+    r.add_argument("--since", metavar="YYYY-MM-DD",
+                   help="with --dry-run: follow requests from this date (rules.yaml time zone) instead of lookback_days")
     ap_apply = add("apply", "do a suggested, blocked or failed action")
     ap_apply.add_argument("action_id")
     ap_apply.add_argument("--force", action="store_true", help="retry an action that was interrupted, after checking the record")
@@ -720,7 +773,7 @@ def _dispatch(a: argparse.Namespace) -> int:
             marker.write_text(utcnow().isoformat() + "\n", encoding="utf-8")
         return code
     if a.command == "run":
-        return start_run(a.dry_run)
+        return start_run(a.dry_run, since=a.since)
     engine = build_engine()
     if a.command in ("apply", "undo"):
         with RunLock(engine.ctx.storage.lock_path()):

@@ -747,7 +747,7 @@ and the write guard allow it.
 | `dexraflow ask "<request>"` | `/ask` | Change the rules in plain words (AI). |
 | `dexraflow doctor` | `/doctor` | Check the setup. |
 | `dexraflow apply <id>` | `/apply` | Do a suggested or blocked action. |
-| `dexraflow undo <id>` | `/undo` | Undo an owner change or a reminder task (HubSpot, before it is started). |
+| `dexraflow undo <id>` | `/undo` | Undo an owner change or a reminder. |
 | `dexraflow owners` | `/owners` | The CRM's owners: name, ID and whether active. |
 | `dexraflow owners pick` | `/owners pick` | Choose who gets new demo requests. |
 | `dexraflow connector list` | `/connector list` | The connectors and their status. |

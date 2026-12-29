@@ -129,6 +129,9 @@ All notable changes to this project are recorded here. The format follows
   meetings listed on a contact, and could remind or escalate although somebody had replied. It now
   reads every page, up to 2,000 of each. If there are more and no reply was found, the lead is
   skipped with the reason instead of being reported as "no reply".
+- `dexraflow audit` no longer reports a lead as missing when its address is one of a HubSpot
+  contact's additional email addresses. For the addresses it does not find as a primary one, it now
+  also searches the additional ones: one more read request for every five, and no new scope.
 - With Salesforce, the contact-to-owner promise no longer reads "broken: not one owner assigned"
   on every run. Salesforce gives no time for when an owner was assigned, so an owned record now
   counts as owned from when it was created, and the owner-to-reply promise is checked for it

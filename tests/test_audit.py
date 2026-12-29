@@ -359,6 +359,15 @@ class Portal:
         self.subs = [{"submittedAt": MS(ago(2 * DAY + i)), "values": [{"name": "email", "value": f"p{i:03d}@example.com"}]}
                      for i in range(people)]
         self.contacts = {f"p{i:03d}@example.com": str(9000 + i) for i in range(people) if i % 10}      # every tenth never arrived
+        self.additional: dict = {}       # a contact's second address -> its primary one
+        self.batch_knows_additional = False     # True: the batch read also finds a contact by its second address
+
+    def contact(self, email):
+        """As HubSpot returns it: under its primary address, whichever one was asked for."""
+        others = ";".join(a for a, main in self.additional.items() if main == email)
+        return {"id": self.contacts[email], "properties": {
+            "email": email, "createdate": "2026-11-20T10:00:00Z", "hubspot_owner_id": "11",
+            "hubspot_owner_assigneddate": "2026-11-20T10:05:00Z", "hs_additional_emails": others or None}}
 
     def request(self, method, url, **kw):
         path, body, params = url.split("api.hubapi.com")[-1], kw.get("json") or {}, kw.get("params") or {}
@@ -380,10 +389,15 @@ class Portal:
             return Response(200, {"results": [{"id": "11", "firstName": "Riley", "lastName": "Example"}]})
         if path == "/crm/v3/objects/contacts/batch/read":
             assert body["idProperty"] == "email" and len(body["inputs"]) <= 100
-            found = [{"id": self.contacts[i["id"]], "properties": {"email": i["id"], "createdate": "2026-11-20T10:00:00Z",
-                      "hubspot_owner_id": "11", "hubspot_owner_assigneddate": "2026-11-20T10:05:00Z"}}
-                     for i in body["inputs"] if i["id"] in self.contacts]
+            asked = [self.additional.get(i["id"], i["id"]) if self.batch_knows_additional else i["id"] for i in body["inputs"]]
+            found = [self.contact(e) for e in dict.fromkeys(asked) if e in self.contacts]
             return Response(207 if len(found) < len(body["inputs"]) else 200, {"results": found})
+        if path == "/crm/v3/objects/contacts/search":
+            assert 1 <= len(body["filterGroups"]) <= 5                                  # HubSpot: at most 5 groups
+            filters = [f for g in body["filterGroups"] for f in g["filters"]]
+            assert all((f["propertyName"], f["operator"]) == ("hs_additional_emails", "EQ") for f in filters)
+            primary = dict.fromkeys(self.additional[f["value"]] for f in filters if f["value"] in self.additional)
+            return Response(200, {"total": len(primary), "results": [self.contact(e) for e in primary]})
         if path.startswith("/crm/v4/associations/contacts/"):
             kind = path.split("/")[5]
             assert len(body["inputs"]) <= 1000
@@ -441,6 +455,41 @@ def test_hubspot_paging_batches_and_classes(tmp_path, monkeypatch):
     assert one(r, "p005@example.com")["trace"] == "deal" and one(r, "p003@example.com")["trace"] == "lost"
 
 
+@pytest.mark.parametrize("batch_knows_additional", [False, True])
+def test_a_lead_on_a_contact_under_another_address_is_not_reported_missing(tmp_path, monkeypatch, batch_knows_additional):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    portal = Portal(20)                                                   # p000 and p010 are on no contact by primary address
+    portal.contacts["work@example.com"] = "9030"                          # an even id: the rep replied (see Portal)
+    portal.additional = {"other@example.com": "work@example.com", "p010@example.com": "work@example.com"}
+    portal.batch_knows_additional = batch_knows_additional
+    r, _ = hubspot_audit(portal, tmp_path)
+    found = one(r, "p010@example.com")
+    assert found["contact_id"] == "9030" and found["reply_kind"] == "email" and found["class"] != "never_contact"
+    assert one(r, "p000@example.com")["class"] == "never_contact"         # really missing: still reported
+    assert r["totals"]["classes"]["never_contact"] == 1
+
+
+def test_two_addresses_of_one_contact_are_read_once_from_the_earlier_request(tmp_path, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    portal = Portal(11)                                                   # p010 asked a few minutes before p002
+    portal.additional = {"p010@example.com": "p002@example.com"}
+    asked, real = [], HubSpotCRM.first_replies
+    monkeypatch.setattr(HubSpotCRM, "first_replies", lambda self, wanted: asked.extend(wanted) or real(self, wanted))
+    lines = []
+    r, _ = hubspot_audit(portal, tmp_path, progress=lines.append)
+    first = min(one(r, e)["submitted_at"] for e in ("p002@example.com", "p010@example.com"))
+    assert [when for cid, when in asked if cid == "9002"] == [first - timedelta(minutes=15)]
+    assert one(r, "p002@example.com")["contact_id"] == one(r, "p010@example.com")["contact_id"] == "9002"
+    assert "  logged replies: 9 of 9 contacts checked" in lines and "  deals: 9 of 9 contacts checked" in lines
+
+
+def test_a_contact_the_search_returns_without_the_address_is_not_taken():
+    portal = Portal(2)
+    portal.additional = {"p000@example.com": "p001@example.com"}
+    portal.contact = lambda email: {"id": "9001", "properties": {"email": email, "hs_additional_emails": "someone-else@example.com"}}
+    assert HubSpotCRM("t", "424242", allowed_writes=set(), session=portal).contacts_by_emails(["p000@example.com"]) == {}
+
+
 def test_hubspot_retries_on_a_rate_limit(tmp_path, monkeypatch):
     slept = []
     monkeypatch.setattr("time.sleep", slept.append)
@@ -453,7 +502,7 @@ def test_hubspot_audit_makes_only_documented_read_requests_even_with_writes_allo
     portal = Portal(120)
     hubspot_audit(portal, tmp_path)
     reads = re.compile(r"^(GET /form-integrations/v1/submissions/forms/[\w-]+|GET /marketing/v3/forms/[\w-]+|GET /crm/v3/owners|"
-                       r"POST /crm/v3/objects/(contacts|emails|calls|meetings|deals)/batch/read|"
+                       r"POST /crm/v3/objects/(contacts|emails|calls|meetings|deals)/batch/read|POST /crm/v3/objects/contacts/search|"
                        r"POST /crm/v4/associations/contacts/(emails|calls|meetings|deals)/batch/read)$")
     assert portal.calls and all(reads.match(f"{m} {p}") for m, p in portal.calls), sorted({f"{m} {p}" for m, p in portal.calls})
 

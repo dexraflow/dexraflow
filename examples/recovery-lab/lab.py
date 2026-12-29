@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -119,6 +120,24 @@ class Lab:
         self.token = token
         self.relay_crm = self.crm(Tap(self.base))
         self.owner = a.owner or sorted(self.relay_crm.owners())[0]
+        self.leads, self.reused = self.run, bool(a.contacts)
+        if a.contacts:
+            self.reuse(a.contacts)
+
+    def reuse(self, file: Path) -> None:
+        """Take the contacts of an earlier run that broke off, and make no new one. Only reads, and
+        only accepts contacts the lab made and nothing has touched."""
+        d = HubSpotDestination(self.relay_crm, read_only=True)
+        for cid in json.loads(file.read_text(encoding="utf-8"))["contacts"]:
+            s = d.read(cid, ["email", "lastname", "jobtitle", "company", "hubspot_owner_id"])
+            v = {k: f.value or "" for k, f in s.fields.items()} if s else {}
+            m = re.fullmatch(r"dxlab-(\d+)-\w+@example\.com", v.get("email", ""))
+            if not m or v["lastname"] != "Test data" or v["jobtitle"] or v["company"] or v["hubspot_owner_id"] or d.tasks(cid):
+                raise SystemExit(f"Contact {cid} is not an untouched contact of the lab. Nothing was written")
+            self.leads = m[1]
+            self.contacts[v["email"]] = str(cid)
+        if len({e.split("-")[1] for e in self.contacts}) != 1:
+            raise SystemExit("These contacts are not from one run of the lab. Nothing was written")
 
     def crm(self, tap: Tap) -> HubSpotCRM:
         return HubSpotCRM(self.token, self.portal, allowed_writes={self.portal}, session=tap)
@@ -151,6 +170,8 @@ class Lab:
     def contact(self, email: str) -> str:
         """Create it, or find the one an earlier run of the same lead made."""
         if email not in self.contacts:
+            if self.reused:
+                raise HubSpotError("the lab was told to make no new contact")
             if self.real:
                 made = self.relay_crm.write("POST", f"{API}/crm/v3/objects/contacts", action="lab", json={
                     "properties": {"email": email, "firstname": "Dexraflow", "lastname": "Test data"}})
@@ -197,11 +218,14 @@ class Lab:
                     self.connection.close()
                     return
                 body = json.dumps(got[1]).encode()
-                self.send_response(got[0])
-                self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(got[0])
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except ConnectionError:
+                    print(f"n8n did not wait for the answer of {self.path}", flush=True)
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Relay)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
@@ -215,7 +239,7 @@ class Lab:
             lead = "$json" if path == "contact" else "$('Score lead').item.json"
             contact = "null" if path == "contact" else "$('Create contact').item.json.id"
             return node(title, "httpRequest", 4.2, method="POST", url=f"http://127.0.0.1:{PORT}/{path}", sendBody=True, specifyBody="json",
-                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 5000})
+                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 60000})        # many leads at once wait for one HubSpot account
         path, nodes = f"dxlab-{name}-{self.run}", []
         nodes.append({**node("Webhook", "webhook", 2, httpMethod="POST", path=path, responseMode="onReceived", options={}), "webhookId": path})
         if batch:
@@ -241,17 +265,19 @@ class Lab:
         raise SystemExit("n8n did not start answering on the lab's webhook")
 
     def lead(self, tag: str, **more: str) -> dict:
-        return {"email": f"dxlab-{self.run}-{tag}@example.com", "title": TITLE, "company": COMPANY, "region": "emea", **more}
+        return {"email": f"dxlab-{self.leads}-{tag}@example.com", "title": TITLE, "company": COMPANY, "region": "emea", **more}
 
     def ended(self, want: int, name: str = "handoff") -> dict[str, list[dict]]:
         """Every ended execution by the lead it was about, oldest first."""
-        for _ in range(80):
+        for _ in range(720):
             r = requests.get(f"{self.n8n}/executions", headers={"X-N8N-API-KEY": self.reader}, timeout=30,
                              params={"workflowId": self.workflows[name], "limit": 100, "includeData": "true"})
             rows = r.json()["data"]
             if len(rows) >= want:
                 break
             time.sleep(0.25)
+        else:
+            raise SystemExit(f"Only {len(rows)} of {want} executions of the {name} workflow ended in three minutes")
         out: dict[str, list[dict]] = {}
         for e in reversed(rows):
             body = e["data"]["resultData"]["runData"]["Webhook"][0]["data"]["main"][0][0]["json"]["body"]
@@ -488,6 +514,7 @@ def main() -> int:
     p.add_argument("--hubspot", choices=("simulated", "real"), default="simulated")
     p.add_argument("--account", default="", help="the HubSpot test account to write to; needed with --hubspot real")
     p.add_argument("--owner", default="", help="the HubSpot owner id the test contacts get; needed with --hubspot real, as that person can be notified")
+    p.add_argument("--contacts", type=Path, help="the .cleanup.json of a run that broke off: use its contacts and make no new ones")
     p.add_argument("--n8n-version", default="not stated")
     p.add_argument("--out", type=Path, default=Path("recovery-lab-results.json"))
     a = p.parse_args()
@@ -497,6 +524,8 @@ def main() -> int:
         allowed = {x.strip() for x in os.environ.get("ALLOWED_WRITE_PORTALS", "").split(",")}
         if not a.account or a.account not in allowed:
             p.error("--account must name the test account, and it must be in ALLOWED_WRITE_PORTALS")
+        if a.contacts and not a.contacts.is_file():
+            p.error("--contacts must name the .cleanup.json file of an earlier run")
         if not a.owner:
             p.error("--owner must name the owner of the test contacts")
         r = requests.get(f"{API}/account-info/v3/details", headers={"Authorization": f"Bearer {os.environ['HUBSPOT_ACCESS_TOKEN']}"}, timeout=30).json()
@@ -525,6 +554,7 @@ def main() -> int:
         lab.faults[(three[1]["email"], "qualify")] = 429
         lab.fire({"leads": three}, "batch")
         lab.ran = {"handoff": lab.ended(lab.fired), "batch": lab.ended(1, "batch")}
+        ended = time.monotonic()
         print(f"n8n ran {lab.fired + 1} executions.", flush=True)
 
         def one(n: int) -> dict:
@@ -542,9 +572,12 @@ def main() -> int:
             rows = list(pool.map(one, [n for n in SCENARIOS if n != 10 and n not in lost]))
             lab.fired -= 1                          # scenario 14 deleted one
             rows.append(one(10))
-            comparison = compare(lab)
+            try:
+                comparison = compare(lab)
+            except Exception as e:  # noqa: BLE001  the results so far are worth keeping
+                comparison = [{"case": "the comparison broke off", "after_n8n_retry": f"{type(e).__name__}: {str(e)[:300]}", "dexraflow_writes": None}]
             print("Waiting out the settle time of a lost answer ...", flush=True)
-            time.sleep(max(0, 62 - (time.monotonic() - started)))
+            time.sleep(max(0, 62 - (time.monotonic() - ended)))
             rows += pool.map(one, sorted(lost))
     finally:
         for w in lab.workflows.values():            # the lab's own two workflows: off, so that nothing can start them

@@ -39,6 +39,8 @@ to it, and HubSpot says it is a developer test account or a sandbox.
 
 ## Afterwards
 
+- If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It
+  refuses contacts that are not the lab's, or that something has changed.
 - The two workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
 - With a real account, the ids of all contacts and tasks it made are in a `.cleanup.json` file next to
   the results, one for each run. Contacts are noted as they are made, so the list is there even if a run

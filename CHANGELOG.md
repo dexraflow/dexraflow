@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The scorecard now shows HubSpot form names for requests saved by `run` and `audit`.
+  Forms with the same name include their ids. If a name cannot be read, the id is shown instead.
 - `dexraflow recovery` (experimental), after running it against a real n8n 2.50.21 for the first time:
   - an execution that is running, queued or waiting is no longer missed when looking for a newer one
   - the first round of a loop, and a failed step that was handed several items, count as a batch

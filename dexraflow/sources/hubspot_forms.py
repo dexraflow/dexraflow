@@ -1,7 +1,7 @@
 """Demo requests from HubSpot forms (the form ids listed in rules.yaml).
 
-In the look-back audit each form is shown by the name it has in HubSpot. When a name cannot
-be read, the form's id is shown instead and `notes` says why.
+The scorecard and look-back audit show each form by its name in HubSpot. When a name
+cannot be read, the form's id is shown instead and `notes` says why.
 """
 from __future__ import annotations
 
@@ -27,11 +27,9 @@ class HubSpotForms(LeadSource):
         self.notes: list[str] = []                       # one sentence per form whose name could not be read
 
     def fetch(self, since: datetime, until: datetime, ctx: Any) -> list[dict]:
-        if not hasattr(ctx.crm, "form_submissions"):
-            return []                                    # another CRM is connected
         out: list[dict] = []
-        for form_id in ctx.rules.get("hubspot_form_ids") or []:
-            out += ctx.crm.form_submissions(str(form_id), since, until)
+        for form_id in self.parts(ctx):
+            out += self.fetch_part(form_id, since, until, ctx)
         return out
 
     def parts(self, ctx: Any) -> list[str]:
@@ -64,4 +62,8 @@ class HubSpotForms(LeadSource):
         return (self._labels or {}).get(part) or f"HubSpot form {part}"
 
     def fetch_part(self, part: str, since: datetime, until: datetime, ctx: Any) -> list[dict]:
-        return [{**s, "form": self.part_label(part, ctx)} for s in ctx.crm.form_submissions(part, since, until)]
+        submissions = ctx.crm.form_submissions(part, since, until)
+        if not submissions:
+            return []
+        label = self.part_label(part, ctx)
+        return [{**s, "source": label, "form": label} for s in submissions]

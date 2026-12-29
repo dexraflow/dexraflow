@@ -46,3 +46,6 @@ logs/
 # audit reports written with --html hold contact data
 audit*.html
 *report*.html
+
+# Results of examples/recovery-lab, with the ids of what it made
+recovery-lab-results.json*

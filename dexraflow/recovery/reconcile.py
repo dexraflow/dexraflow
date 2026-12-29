@@ -18,6 +18,7 @@ from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 OWNER_FIELD = "hubspot_owner_id"
 MAX_SHOWN = 1000                        # an approver has to be able to read every value whole
 SKEW = timedelta(minutes=2)             # the two services' clocks may differ by this much
+READ_CLASS = {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}
 LABEL = {UPDATE: "Update contact properties", OWNER: "Assign the owner", TASK: "Create the follow-up task"}
 
 
@@ -144,8 +145,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                               .get(step.state, f"n8n: no reliable record of {step.name!r}"))
         return f
 
-    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN) -> Reconciliation:
-        out.findings = [finding(k, state, why, cls) for k in kinds]
+    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN, detail: str = "") -> Reconciliation:
+        out.findings = [finding(k, state, why, cls, detail=detail) for k in kinds]
         return out
 
     # 1. Is this evidence something to build on?
@@ -176,7 +177,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
-        return all_unknown(f"HubSpot could not be read: {e}", {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}.get(e.kind, c.TRANSIENT))
+        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail)
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -198,20 +199,27 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         cls, ambiguous = c.classify_step(step)
         ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name))[1] for e in execution.earlier)     # a retry inherits every doubt
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
+        detail = ""
         try:
             state, why, cls2, changes = _judge(kind, policy, execution, step, expected, snapshot, destination,
                                                operation_key(destination.account_id, execution, policy.name, kind), ambiguous)
         except DestinationError as e:
-            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e}", c.TRANSIENT, []
+            state, why, cls2, changes, detail = UNKNOWN, f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
-        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [])
+        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail)
         f.human_required |= kind == TASK and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
-            if step.name not in execution.steps and step.name not in execution.due:
+            maybe = execution.likely.get(step.name, "") if kind != TASK and step.name not in execution.steps else ""
+            if maybe:
+                f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
+                                  ", and had it returned nothing, the workflow would have ended there without this step")
+            if step.name not in execution.steps and step.name not in execution.due and not maybe:
+                who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: nothing that failed leads straight to it"
+                f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                    f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"
@@ -221,7 +229,28 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.recoverable, f.human_required = False, True
                 f.reason = f"HubSpot shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
         out.findings.append(f)
+    _task_owner(out, destination)
     return out
+
+
+def _task_owner(out: Reconciliation, destination: Destination) -> None:
+    """A follow-up task that nobody will see is not a recovery."""
+    task = next((f for f in out.findings if f.kind == TASK and f.recoverable), None)
+    if not task:
+        return
+    rule = next((f for f in out.findings if f.kind == OWNER), None)
+    known = rule and (rule.recoverable or rule.verification == COMPLETE)
+    who, why, cls = rule.expected.get(OWNER_FIELD) if rule and known else out.owner_id, "", c.INVALID_INPUT
+    if rule and not known and not who:
+        why = "it is not known who should own the task: " + rule.reason
+    elif who and not (rule and rule.recoverable):           # one that is about to be assigned was checked already
+        try:
+            if who not in destination.active_owners():
+                why = f"the contact's owner {who} is not an active HubSpot owner, so nobody would see the task"
+        except DestinationError as e:
+            why, cls = f"HubSpot could not say whether the contact's owner is active: {e}", READ_CLASS.get(e.kind, c.TRANSIENT)
+    if why:
+        task.verification, task.reason, task.failure_class, task.recoverable, task.human_required, task.changes = UNKNOWN, why, cls, False, c.CLASSES[cls].human, []
 
 
 def _judge(kind: str, policy: Policy, execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot,

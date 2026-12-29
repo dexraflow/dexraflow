@@ -76,10 +76,12 @@ class Step:
     ended_at: datetime | None = None
     credential_kind: str = ""
     retried: bool = False                # the tool may have tried it several times and kept only the last result
+    several: bool = False                # it was handed several items, or is part of a loop, whatever its own output shows
+    opaque: bool = False                 # it can do several things inside, such as a sub-workflow: a failure does not say none was done
 
     @property
     def batch(self) -> bool:
-        return self.runs > 1 or len(self.items) > 1
+        return self.several or self.runs > 1 or len(self.items) > 1
 
 
 @dataclass
@@ -93,6 +95,7 @@ class Execution:
     workflow_version: str = ""
     fingerprint: str = ""
     status: str = ""                     # success, error, crashed, canceled, running, waiting, unknown
+    created_at: datetime | None = None
     started_at: datetime | None = None
     stopped_at: datetime | None = None
     retry_of: str | None = None
@@ -101,10 +104,16 @@ class Execution:
     root_known: bool = True             # False: the first execution of its retries could not be found
     earlier: list["Execution"] = field(default_factory=list)  # the executions this one retries, and their other retries before it
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
+    likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
+    blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
+    several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
+    unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
     steps: dict[str, Step] = field(default_factory=dict)
     known_steps: list[str] = field(default_factory=list)      # every enabled step of the workflow as it ran
     readable: bool = True                # False: the detail is redacted, too large, or not saved
     why_unreadable: str = ""
+    pinned: bool = False                 # a test run: some output was typed in by hand
     fetched: bool = True                 # False: the tool did not hand out the detail this time, which says nothing about the workflow
 
     @property
@@ -116,8 +125,13 @@ class Execution:
 
     @property
     def reuses_old_steps(self) -> bool:
-        """Some output comes from another execution, which this one does not name."""
-        return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) for s in self.steps.values())
+        """Some output comes from another execution, which this one does not name. A retry copies the
+        steps that worked, with their old times: those are known from the execution that ran them."""
+        def ran(e: Execution, s: Step) -> bool:
+            return bool(e.started_at and s.started_at and s.started_at >= e.started_at - timedelta(seconds=1))
+        known = {(n, s.started_at) for e in self.earlier for n, s in e.steps.items() if ran(e, s)}
+        return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) and (n, s.started_at) not in known
+                                             for n, s in self.steps.items())
 
     @property
     def finished(self) -> bool:
@@ -129,7 +143,7 @@ class Execution:
         if name in self.steps:
             return self.steps[name]
         sure = self.readable and self.status in ("success", "error") and name in self.known_steps
-        return Step(name, NOT_EXECUTED if sure else UNKNOWN)
+        return Step(name, NOT_EXECUTED if sure else UNKNOWN, several=name in self.several)
 
 
 # ---------------------------------------------------------------- destination
@@ -192,6 +206,7 @@ class Finding:
     evidence: list[str] = field(default_factory=list)
     recovery: str = NONE
     wait_until: datetime | None = None
+    detail: str = ""                     # the destination's own words about a failed read: shown, never stored
 
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:

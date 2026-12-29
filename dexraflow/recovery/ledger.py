@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, Finding, digest
+from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -39,6 +39,11 @@ INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "u
 class Ledger:
     def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
         self.path, self._clock, self._lock = str(path), clock, threading.RLock()
+        try:
+            if self.path != ":memory:" and not Path(self.path).exists():      # it will hold contact values: for this user only
+                os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+        except OSError:
+            pass                                # sqlite says what is wrong with the path
         try:
             self._c = sqlite3.connect(self.path, check_same_thread=False, timeout=10, isolation_level=None)
             self._c.executescript("""
@@ -117,6 +122,7 @@ class Ledger:
             f.recovery = state
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
                 return {"recovery": state}
+            identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
             data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
@@ -138,19 +144,31 @@ class Ledger:
         return [self._op(r) for r in self._c.execute(
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations order by updated_at desc")]
 
-    def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "") -> None:
+    @staticmethod
+    def _held(c: sqlite3.Connection, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
+        """Does this worker still hold the record, and is its plan still in that state? One that was
+        suspended for hours can have been replaced, and must not touch what came after it."""
+        return held is None or bool(c.execute(f"select 1 from recovery_plans p, recovery_claims k where p.id=? and k.token=? and p.status in ({','.join('?' * len(status))})",
+                                              (*held, *status)).fetchone())
+
+    def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
         with self._tx() as c:
+            if not self._held(c, held):
+                return False
             row = c.execute("select data from recovery_operations where key=?", (key,)).fetchone()
             if reason and row:                  # the reason from before the write is no longer true
                 c.execute("update recovery_operations set data=? where key=?", (json.dumps({**json.loads(row[0]), "reason": reason}), key))
             c.execute("update recovery_operations set recovery_state=?, verification_state=coalesce(?, verification_state), updated_at=? where key=?",
                       (state, verification, self._now(), key))
+        return True
 
     # -- plans --------------------------------------------------------------------
     def add_plan(self, body: dict) -> tuple[dict, bool]:
         """(the plan, whether it is new). The same proposal is stored once. An older open plan
         for one of the same operations is withdrawn: only one can be approved."""
-        same, keys = digest(body), {a["key"] for a in body["actions"]}
+        # The execution's status was not part of a plan before: an approval from then still counts.
+        proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
+        same, keys = digest(proposal), {a["key"] for a in body["actions"]}
         with self._tx() as c:
             if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
                 raise DexraflowError("DX503", "Another command recovered this while the proposal was being made",
@@ -194,27 +212,59 @@ class Ledger:
     def plans(self) -> list[dict]:
         return [self.plan(r[0]) for r in self._c.execute("select id from recovery_plans order by id desc").fetchall()]
 
-    def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None, **detail: Any) -> bool:
+    def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,
+             event: str = "", held: tuple[int, str] | None = None, **detail: Any) -> bool:
         """Change a plan's status, but only from one of the given ones. False when another
         process was first."""
         with self._tx() as c:
+            if not self._held(c, held, only_from):
+                return False
             n = c.execute(f"update recovery_plans set status=?, updated_at=?, result=coalesce(?, result), approval=coalesce(?, approval) "
                           f"where id=? and status in ({','.join('?' * len(only_from))})",
                           (to, self._now(), result, json.dumps(approval) if approval else None, plan_id, *only_from)).rowcount
             if n:
-                self._event(c, f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
+                self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
+
+    # -- tasks that were there ----------------------------------------------------
+    def saw_task(self, op_key: str, subject: str) -> None:
+        """HubSpot showed this task, and nothing says Dexraflow made it. An event, because events outlive a purge."""
+        if not self.task_seen(op_key, subject) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
+            self.event("task_seen", op_key=op_key, subject=digest([subject]))
+
+    def task_seen(self, op_key: str, subject: str) -> bool:
+        rows = self._c.execute("select detail from recovery_events where op_key=? and event='task_seen'", (op_key,))
+        return any(json.loads(d).get("subject") == digest([subject]) for (d,) in rows)
 
     # -- attempts -----------------------------------------------------------------
     def attempts(self, op_key: str) -> list[dict]:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
+    def attempted(self, attempt: dict, op_key: str) -> dict:
+        """The action of the plan an attempt was made for. {} when it was purged."""
+        r = self._c.execute("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
+        return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
+
+    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str) -> list[dict]:
+        """Every attempt to create this task for this execution or a retry of it, under any key: a renamed policy
+        or another spelling of n8n's address gives a new key, and the task may exist all the same."""
+        out = []
+        for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (TASK,)).fetchall():
+            o = self.operation(key) or {}
+            if o.get("workflow_id") != workflow_id or (o.get("root_id") or o.get("execution_id")) not in family or o.get("account", account) != account:
+                continue
+            for x in self.attempts(key):
+                a = self.attempted(x, key)          # what was sent. The policy may ask for another task by now
+                if not a or a["step"] == step or a["expected"].get("subject") == subject:
+                    out.append(x)
+        return out
+
     def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
         """Note the write before it is sent. None when this worker no longer holds the record: it
         was suspended for hours, and another command took over or closed the plan."""
         with self._tx() as c:
-            if not c.execute("select 1 from recovery_plans p, recovery_claims k where p.id=? and p.status=? and k.token=?", (plan_id, APPLYING, token)).fetchone():
+            if not self._held(c, (plan_id, token)):
                 return None
             n = c.execute("insert into recovery_attempts (op_key, plan_id, action, started_at, result) values (?,?,?,?,?)",
                           (op_key, plan_id, action, self._now(), INTENT)).lastrowid

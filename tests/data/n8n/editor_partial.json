@@ -1,0 +1,317 @@
+{
+ "id": "190",
+ "finished": false,
+ "mode": "manual",
+ "retryOf": null,
+ "retrySuccessId": null,
+ "status": "error",
+ "createdAt": "2026-12-29T15:13:56.363Z",
+ "startedAt": "2026-12-29T15:13:56.364Z",
+ "stoppedAt": "2026-12-29T15:13:56.394Z",
+ "deletedAt": null,
+ "workflowId": "msCw2MSHJQHQ67KA",
+ "waitTill": null,
+ "workflowVersionId": "77ad2edf-5146-4781-a5f2-2d9feafac314",
+ "data": {
+  "version": 1,
+  "startData": {
+   "destinationNode": {
+    "nodeName": "Notify",
+    "mode": "inclusive"
+   },
+   "runNodeFilter": [
+    "Start",
+    "Create contact",
+    "Notify"
+   ]
+  },
+  "resultData": {
+   "error": {
+    "name": "NodeApiError",
+    "level": "warning",
+    "shouldReport": true,
+    "description": "You have reached your secondly limit.",
+    "tags": {},
+    "timestamp": 1798557236391,
+    "context": {
+     "itemIndex": 0
+    },
+    "functionality": "regular",
+    "node": {
+     "id": "Notify",
+     "name": "Notify",
+     "type": "n8n-nodes-base.httpRequest",
+     "typeVersion": 4.2,
+     "position": [
+      0,
+      0
+     ],
+     "parameters": {
+      "curlImport": "",
+      "method": "POST",
+      "url": "https://api.example.com/rate",
+      "authentication": "none",
+      "provideSslCertificates": false,
+      "sendQuery": false,
+      "sendHeaders": false,
+      "sendBody": true,
+      "contentType": "json",
+      "specifyBody": "json",
+      "jsonBody": "={{ JSON.stringify($json) }}",
+      "options": {},
+      "infoMessage": ""
+     }
+    },
+    "messages": [
+     "Try spacing your requests out using the batching settings under 'Options'"
+    ],
+    "httpCode": "429",
+    "message": "The service is receiving too many requests from you"
+   },
+   "runData": {
+    "Start": [
+     {
+      "startTime": 1798557236370,
+      "executionIndex": 0,
+      "source": [],
+      "hints": [],
+      "executionTime": 1,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {},
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Create contact": [
+     {
+      "startTime": 1798557236374,
+      "executionIndex": 1,
+      "source": [
+       {
+        "previousNode": "Start",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 11,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Notify": [
+     {
+      "startTime": 1798557236388,
+      "executionIndex": 3,
+      "source": [
+       {
+        "previousNode": "Create contact",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 3,
+      "executionStatus": "error",
+      "error": {
+       "name": "NodeApiError",
+       "level": "warning",
+       "shouldReport": true,
+       "description": "You have reached your secondly limit.",
+       "tags": {},
+       "timestamp": 1798557236391,
+       "context": {
+        "itemIndex": 0
+       },
+       "functionality": "regular",
+       "node": {
+        "id": "Notify",
+        "name": "Notify",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+         0,
+         0
+        ],
+        "parameters": {
+         "curlImport": "",
+         "method": "POST",
+         "url": "https://api.example.com/rate",
+         "authentication": "none",
+         "provideSslCertificates": false,
+         "sendQuery": false,
+         "sendHeaders": false,
+         "sendBody": true,
+         "contentType": "json",
+         "specifyBody": "json",
+         "jsonBody": "={{ JSON.stringify($json) }}",
+         "options": {},
+         "infoMessage": ""
+        }
+       },
+       "messages": [
+        "Try spacing your requests out using the batching settings under 'Options'"
+       ],
+       "httpCode": "429",
+       "message": "The service is receiving too many requests from you"
+      }
+     }
+    ]
+   },
+   "lastNodeExecuted": "Notify"
+  }
+ },
+ "customData": {},
+ "workflowData": {
+  "id": "msCw2MSHJQHQ67KA",
+  "name": "Dexraflow lab record manual 1798557235",
+  "nodes": [
+   {
+    "id": "Start",
+    "name": "Start",
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "notice": ""
+    }
+   },
+   {
+    "id": "Create contact",
+    "name": "Create contact",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/contact",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Notify",
+    "name": "Notify",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/rate",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Update qualification",
+    "name": "Update qualification",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/ok",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   }
+  ],
+  "connections": {
+   "Start": {
+    "main": [
+     [
+      {
+       "node": "Create contact",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Create contact": {
+    "main": [
+     [
+      {
+       "node": "Notify",
+       "type": "main",
+       "index": 0
+      },
+      {
+       "node": "Update qualification",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  },
+  "nodeGroups": []
+ }
+}

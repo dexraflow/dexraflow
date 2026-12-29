@@ -6,6 +6,11 @@ Vendor documentation, checked 2026-12-25:
   https://docs.n8n.io/hosting/scaling/execution-data/   what is saved, and pruning
   https://github.com/n8n-io/n8n/tree/master/packages/cli/src/public-api/v1/handlers/executions/spec/paths
 
+Seen on a real n8n 2.50.21 on 2026-12-29 (docs/recovery/validation.md), and handled here:
+  - the list leaves out executions that are running or queued, unless their status is asked for
+  - after a crash without saved progress, every output is a placeholder (isArtificialRecoveredEventItem)
+  - after a crash, the start of the interrupted node is in seconds, all others are in milliseconds
+
 Scopes: execution:read, execution:list. Environment: N8N_API_URL (ends in /api/v1), N8N_API_KEY.
 Redacted data is never asked to be revealed, and no payload is ever stored.
 """
@@ -21,6 +26,7 @@ import requests
 
 from .. import http
 from ..errors import DexraflowError, mask
+from .classify import CRASHED
 from .model import FAILED, REPORTED_SUCCESS, UNKNOWN, Execution, Step, StepError, digest, when
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
@@ -30,8 +36,23 @@ ERROR_CHARS = 300
 STATUSES = ("canceled", "crashed", "error", "new", "running", "success", "unknown", "waiting")
 _STATUS_IN_TEXT = re.compile(r"\b(?:status code|HTTP|code)\s*:?\s*([45]\d\d)\b", re.I)
 # Nodes that may stop on purpose: what comes after them is not known to have been wanted.
-_BRANCHES = ("if", "switch", "filter", "splitInBatches", "compareDatasets", "removeDuplicates", "limit", "itemLists", "stopAndError",
-             "textClassifier", "sentimentAnalysis")
+_BRANCHES = ("if", "switch", "filter", "splitInBatches", "compareDatasets", "removeDuplicates", "limit", "itemLists", "stopAndError")
+# Nodes that hand on an item whenever they get one, so what comes after them was wanted. Every other
+# node may hand on nothing: a Code node, a search, a community node.
+_PASS_ON = ("set", "noOp", "dateTime", "crypto", "renameKeys", "aggregate", "respondToWebhook", "emailSend")
+# These do when they write. n8n leaves an operation out when it is the node's default: "" where that is a write.
+_WRITERS = {"hubspot": True, "salesforce": True, "pipedrive": True, "zohoCrm": True, "slack": True, "gmail": True, "telegram": True, "twilio": True,
+            "microsoftOutlook": True, "microsoftTeams": True, "discord": False, "googleSheets": False, "airtable": False, "notion": False, "sendGrid": False}
+_WRITES = re.compile(r"^(create|update|upsert|append|add|insert|post|send|reply)", re.I)
+_ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a person decides whether it goes on
+_UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
+_SHORT_WAIT = 3600
+# Nodes that can do several things before they fail.
+_OPAQUE = ("executeWorkflow", "code", "aiTransform", "function", "functionItem", "executeCommand", "ssh")
+_PLACEHOLDER = "isArtificialRecoveredEventItem"
+_SECONDS = 100_000_000_000      # below this a number is seconds: as milliseconds it would be before 1974
+_UNFINISHED = ("waiting", "new", "running")      # in the order an execution goes through them
+_TESTS = ("manual", "retry", "evaluation")
 MAX_PAGES = 1000
 _CODES = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH")
 
@@ -69,15 +90,144 @@ def _items(run: dict) -> list[dict]:
     return out
 
 
+def _when(value: Any) -> datetime | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < _SECONDS:
+        value = value * 1000
+    return when(value)
+
+
+def _kind(node: dict) -> str:
+    """The type of one of n8n's own nodes. Of any other nothing is known, whatever its name."""
+    own, _, kind = str(node.get("type", "")).rpartition(".")
+    return kind if own == "n8n-nodes-base" else ""
+
+
+def _parameters(node: dict) -> dict:
+    return node["parameters"] if isinstance(node.get("parameters"), dict) else {}
+
+
+def _fetches(node: dict) -> bool:
+    p = _parameters(node)
+    return _kind(node) == "httpRequest" and str(p.get("method") or p.get("requestMethod") or "GET").upper() == "GET"
+
+
+def _passes_on(node: dict) -> bool:
+    """Does this node always hand on an item, and soon, so that what follows it was meant to run?"""
+    kind, p = _kind(node), _parameters(node)
+    if kind in _BRANCHES or node.get("onError") == "continueErrorOutput" or _ASKS.search(str(p.get("operation") or "")):
+        return False
+    if kind == "wait":                      # for an approval, a form or a far date is not "goes on"
+        amount = p.get("amount", 1)
+        return p.get("resume", "timeInterval") == "timeInterval" and isinstance(amount, (int, float)) and amount * _UNITS.get(p.get("unit", "hours"), 86400) <= _SHORT_WAIT
+    if node.get("alwaysOutputData") or kind in _PASS_ON:
+        return True
+    if kind == "httpRequest":
+        return not _fetches(node)
+    if kind == "merge":
+        return p.get("mode") == "append"
+    if kind not in _WRITERS:
+        return False
+    return bool(_WRITES.match(str(p["operation"]))) if p.get("operation") else _WRITERS[kind] and not p.get("resource")
+
+
+def _links(workflow: dict) -> dict[str, list[list[str]]]:
+    """node -> for each of its outputs, the nodes that follow."""
+    links = workflow.get("connections")
+    return {str(a): [[str(x["node"]) for x in out or []] for out in ((c or {}).get("main") or [])]
+            for a, c in links.items()} if isinstance(links, dict) else {}
+
+
+def _put_out(runs: dict, name: str, output: int, run: int | None = None) -> int | None:
+    """The most items a node handed on over one output. None when there is no record of it."""
+    counts = []
+    for r in (runs.get(name) or []) if run is None else (runs.get(name) or [])[run:run + 1]:
+        data = r.get("data")
+        main = data.get("main") if isinstance(data, dict) else None
+        if isinstance(main, list):
+            counts.append(len(main[output] or []) if output < len(main) else 0)
+    return max(counts, default=None)
+
+
+def _gave(runs: dict, name: str, output: int) -> int | None:
+    """What a node that ended well handed on over one output. A Wait node that is still waiting, or
+    was cancelled while it did, shows its input there: that is not handed on."""
+    ended = [r for r in runs.get(name) or [] if r.get("executionStatus", "success") == "success"]
+    return _put_out({name: ended}, name, output)
+
+
+def _handed(runs: dict, run: dict, feeds: list[tuple[str, int]]) -> int | None:
+    """How many items a run was given. After a crash n8n does not name where they came from: then
+    what the nodes before it put out. None when that is not known either."""
+    named = [s for s in run.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+    counts = [_put_out(runs, str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), int(s.get("previousNodeRun") or 0)) for s in named]
+    if not named or None in counts:
+        counts += [_put_out(runs, a, i) for a, i in feeds]
+    return max((n for n in counts if n is not None), default=None)
+
+
+def _several(workflow: dict, runs: dict) -> set[str]:
+    """The steps that work on more than one record. One that failed has no output to count, and in
+    the first round of a loop every step has one item, so its own output does not tell."""
+    links = _links(workflow)
+    after = {a: {b for out in outs for b in out} for a, outs in links.items()}
+    feeds: dict[str, list[tuple[str, int]]] = {}
+    for a, outs in links.items():
+        for i, out in enumerate(outs):
+            for b in out:
+                feeds.setdefault(b, []).append((a, i))
+
+    def reach(start: str) -> set[str]:
+        seen, queue = set(), list(after.get(start, ()))
+        while queue:
+            n = queue.pop()
+            if n not in seen:
+                seen.add(n)
+                queue += after.get(n, ())
+        return seen
+    inside = {n for n in after if n in reach(n)}                  # the nodes of a loop lead back to themselves
+    entries = [_handed(runs, r, feeds.get(n, [])) for n in inside for r in (runs.get(n) or [])[:1]
+               if not any(isinstance(s, dict) and s.get("previousNode") in inside for s in r.get("source") or [])]
+    out = set() if entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
+    for name, rows in runs.items():
+        for r in rows:
+            n = _handed(runs, r, feeds.get(name, []))
+            if n is None and feeds.get(name) and not r.get("data") or (n or 0) > 1:      # unknown, and it left nothing to count
+                out.add(str(name))
+    out |= {n for n, before in feeds.items() if n not in runs and any((_put_out(runs, a, i) or 0) > 1 for a, i in before)}
+    nodes = {str(n.get("name")): n for n in workflow.get("nodes") or [] if isinstance(n, dict)}
+    kinds = {name: _kind(n) for name, n in nodes.items()}
+    for loop in [n for n in inside & out if kinds.get(n) == "splitInBatches"]:      # each round, whether or not it leads back to the loop
+        done, outs = 0 if (nodes[loop].get("typeVersion") or 3) >= 3 else 1, links.get(loop, [])
+        queue, seen = [b for i, nexts in enumerate(outs) if i != done for b in nexts], {loop}
+        while queue:
+            n = queue.pop()
+            if n not in seen:
+                seen.add(n)
+                out.add(n)
+                queue += () if kinds.get(n) == "aggregate" else after.get(n, ())
+    queue = [n for n in out if kinds.get(n) != "aggregate"]
+    while queue:                    # what did not run because of one of them would have been handed as many
+        a = queue.pop()
+        counted = set() if a in inside else {b for i, nexts in enumerate(links.get(a, [])) if _gave(runs, a, i) is not None for b in nexts}
+        for b in after.get(a, set()) - counted:         # where n8n shows what it put out, that was counted above
+            if b not in runs and b not in out:
+                out.add(b)
+                if kinds.get(b) != "aggregate":
+                    queue.append(b)
+    return out
+
+
 def _step(name: str, runs: list[dict]) -> Step:
     items = [i for r in runs for i in _items(r)]
-    starts = [t for t in (when(r.get("startTime")) for r in runs) if t]
-    ends = [t + timedelta(milliseconds=float(r.get("executionTime") or 0)) for t, r in ((when(r.get("startTime")), r) for r in runs) if t]
+    starts = [t for t in (_when(r.get("startTime")) for r in runs) if t]
+    ends = [t + timedelta(milliseconds=float(r.get("executionTime") or 0)) for t, r in ((_when(r.get("startTime")), r) for r in runs) if t]
     step = Step(name, REPORTED_SUCCESS, len(runs), items, None, min(starts, default=None), max(ends, default=None))
     for r in runs:
         status, raw = r.get("executionStatus"), r.get("error") or r.get("redactedError")
         if raw or status in ("error", "crashed"):
             step.state, step.error = FAILED, _error(raw)
+            if status == "crashed" or isinstance(raw, dict) and raw.get("name") == "NodeCrashedError":
+                step.error.code = CRASHED
         elif status in ("running", "new", "waiting", "unknown", "canceled") and step.state != FAILED:
             step.state = UNKNOWN
     # "Continue on fail" reports success and puts the error in the output.
@@ -87,32 +237,54 @@ def _step(name: str, runs: list[dict]) -> Step:
     return step
 
 
-def _due(workflow: dict, steps: dict[str, Step], status: str) -> set[str]:
-    """The nodes that did not run only because one before them failed, or because the execution
-    was cut off. Follows the connections from there, and stops where the workflow could have
-    chosen not to go on. An execution that ended well skipped its nodes on purpose."""
+def _ended_by(nodes: dict[str, dict], runs: dict, steps: dict[str, Step]) -> str:
+    """The step that ended the execution, if that can have been its purpose. One error ends all of
+    n8n's branches, so a "Stop and Error" on one of them decides for the others too."""
+    for name, step in steps.items():
+        node = nodes.get(name, {})
+        ended = any((r.get("error") or r.get("redactedError") or r.get("executionStatus") == "error") and not r.get("data") for r in runs.get(name) or [])
+        if ended and not (step.error and step.error.code == CRASHED) and \
+                (_kind(node) in ("stopAndError", *_OPAQUE) or not _kind(node)):            # of a node that is not n8n's own nothing is known
+            return name
+    return ""
+
+
+def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """The nodes that did not run although the workflow was on its way to them when it stopped.
+    Three groups: those certainly wanted; those behind a request that could also have returned
+    nothing (with its name); and those behind a node that can choose not to go on, or did (with its
+    name). An execution that ended well skipped its nodes on purpose.
+
+    A node that ended well shows what it handed on, output by output: what follows an output with an
+    item was next in line, what follows an empty one was not wanted. Of a node that failed or never
+    ran only its type tells. After one that may have ended the execution on purpose nothing was."""
     if status == "success":
-        return set()
-    links = workflow.get("connections")
-    if not isinstance(links, dict):
-        return set()
+        return set(), {}, {}
+    links = _links(workflow)
     nodes = {str(n.get("name")): n for n in workflow.get("nodes") or [] if isinstance(n, dict)}
-    due: set[str] = set()
-    cut_off = status in ("crashed", "canceled")
-    queue = [name for name, s in steps.items() if s.state == FAILED or cut_off and (s.items or s.state != REPORTED_SUCCESS)]
-    while queue:
-        name = queue.pop()
-        if str(nodes.get(name, {}).get("type", "")).split(".")[-1] in _BRANCHES:
-            continue
-        outputs = (links.get(name) or {}).get("main") or []
-        if not outputs or not outputs[0] or any(outputs[1:]):      # nothing after it, or more than one way on
-            continue
-        for link in outputs[0]:
-            after = str(link["node"])
-            if after not in due and after not in steps:
-                due.add(after)
-                queue.append(after)
-    return {n for n in due if not nodes.get(n, {}).get("disabled")}
+    stop = _ended_by(nodes, runs, steps)
+    if stop:
+        return set(), {}, {n: stop for n in nodes if n not in steps and not nodes[n].get("disabled")}
+    found: dict[str, tuple[int, str]] = {}
+    queues: tuple[list, list, list] = ([(name, "") for name in steps], [], [])
+    for rank, queue in enumerate(queues):               # the certain ones first: a node reached twice counts as those
+        while queue:
+            name, culprit = queue.pop()
+            node, outputs = nodes.get(name, {}), links.get(name) or []
+            if node.get("disabled"):                    # n8n hands everything straight through, on the first output
+                outputs = outputs[:1]
+                likely = 0
+            else:
+                likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
+            for i, nexts in enumerate(outputs):
+                gave = _gave(runs, name, i)
+                now = max(rank, likely if gave is None else 0 if gave else 2)
+                for after in nexts:
+                    if after not in steps and (after not in found or now < found[after][0]):
+                        found[after] = now, name if now > rank else culprit
+                        queues[now].append((after, found[after][1]))
+    found = {n: x for n, x in found.items() if not nodes.get(n, {}).get("disabled")}
+    return {n for n, (r, _) in found.items() if r == 0}, {n: who for n, (r, who) in found.items() if r == 1}, {n: who for n, (r, who) in found.items() if r == 2}
 
 
 def normalize(raw: dict, instance: str) -> Execution:
@@ -137,10 +309,12 @@ def _normalize(raw: dict, instance: str) -> Execution:
     ex = Execution(connector="n8n", instance=instance, id=str(raw.get("id") or ""), workflow_id=str(raw.get("workflowId") or ""),
                    workflow_name=str(workflow.get("name") or ""), workflow_version=str(raw.get("workflowVersionId") or ""),
                    fingerprint=digest([[[n.get("name"), n.get("type"), n.get("parameters")] for n in nodes], workflow.get("connections")])[:16] if nodes else "",
-                   status=status, started_at=when(raw.get("startedAt")), stopped_at=when(raw.get("stoppedAt")),
+                   status=status, created_at=when(raw.get("createdAt")), started_at=when(raw.get("startedAt")), stopped_at=when(raw.get("stoppedAt")),
                    retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None,
                    retry_success_id=str(raw["retrySuccessId"]) if raw.get("retrySuccessId") else None,
                    known_steps=[str(n.get("name")) for n in nodes])
+    settings = workflow.get("settings") if isinstance(workflow.get("settings"), dict) else {}
+    ex.unsaved = " and ".join(word for word, key in (("successful", "saveDataSuccessExecution"), ("failed", "saveDataErrorExecution")) if settings.get(key) == "none")
 
     def unreadable(why: str) -> Execution:
         ex.readable, ex.why_unreadable = False, why
@@ -151,8 +325,14 @@ def _normalize(raw: dict, instance: str) -> Execution:
     runs = result.get("runData") if isinstance(result, dict) else None
     if isinstance(runs, dict):
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
-        ex.due = _due(workflow, ex.steps, status)
+        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status)
+        ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
+        ex.several = _several(workflow, runs)
+        for name in ex.several & set(ex.steps):
+            ex.steps[name].several = True
         for n in nodes:
+            if str(n.get("name")) in ex.steps and (_kind(n) in _OPAQUE or "langchain" in str(n.get("type"))):
+                ex.steps[str(n.get("name"))].opaque = True
             if n.get("retryOnFail") and str(n.get("name")) in ex.steps:
                 ex.steps[str(n.get("name"))].retried = True
     if raw.get("dataTooLargeToDisplay"):
@@ -163,6 +343,18 @@ def _normalize(raw: dict, instance: str) -> Execution:
         return unreadable("n8n has no saved detail for it (check the workflow's save settings)")
     if not nodes:
         return unreadable("n8n did not return the workflow it ran")
+    if status == "error" and not ex.steps:
+        return unreadable("n8n says it failed, but kept no record of any step")
+    if any(_PLACEHOLDER in i for s in ex.steps.values() for i in s.items):
+        return unreadable("n8n crashed, and kept only placeholders for what the steps produced "
+                          "(turn on `Save execution progress` in the workflow's settings)")
+    start = data.get("startData") if isinstance(data.get("startData"), dict) else {}
+    if start.get("destinationNode") or start.get("runNodeFilter"):
+        return unreadable("it ran only a part of the workflow, from the editor, so what is missing does not say that anything went wrong")
+    pinned = result.get("pinData") or (workflow.get("pinData") if raw.get("mode") in _TESTS else None)
+    if isinstance(pinned, dict) and any(pinned.values()):
+        ex.pinned = True
+        return unreadable("it is a test run from the editor with pinned data, which is not what the steps really produced")
     return ex
 
 
@@ -209,6 +401,9 @@ class N8nEvidence(EvidenceSource):
                                       fix="Check the id in n8n. Without the execution there is no evidence, so nothing can be recovered from it.")
         if r.status_code == 429:
             raise EvidenceUnavailable("n8n is limiting requests and kept doing so", "DX401")
+        if r.status_code == 400 and {"startedAfter", "status"} & set(params):
+            raise EvidenceUnavailable("n8n refused to list executions by their start time or state (HTTP 400)", "DX603",
+                                      fix="Update n8n: older versions do not have these filters in their API. Tested with 2.50.21.")
         if r.status_code != 200:
             raise EvidenceUnavailable(f"n8n answered HTTP {r.status_code}", "DX501" if r.status_code >= 500 else "DX603")
         try:
@@ -228,10 +423,23 @@ class N8nEvidence(EvidenceSource):
         return normalize(body, self.instance)
 
     def executions(self, workflow_id: str, since: datetime, limit: int, detail: bool = False) -> Listing:
+        """The executions since then, newest first. n8n's list leaves out what is running. An
+        execution can move on between two requests, so they are made in the order it moves: waiting,
+        queued, running, and the list last. It is then in at least one of the answers."""
+        after = {"startedAfter": since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+        lists = [self._page_through({"workflowId": workflow_id, "status": status, **({} if status == "new" else after)}, limit, detail)
+                 for status in _UNFINISHED]                 # one that is queued has no start yet
+        going = [e for x in lists for e in x.executions if e.started_at is None or e.started_at >= since]
+        out = self._page_through({"workflowId": workflow_id, **after}, limit, detail)
+        out.complete = out.complete and all(x.complete for x in lists)
+        there = {e.id for e in out.executions}
+        out.executions = [e for e in {e.id: e for e in going}.values() if e.id not in there] + out.executions
+        return out
+
+    def _page_through(self, only: dict, limit: int, detail: bool) -> Listing:
         out, cursor, size, seen = Listing(), None, DETAIL_PAGE if detail else PAGE, set()
         while True:
-            params = {"workflowId": workflow_id, "limit": min(size, limit), "includeData": "true" if detail else "false",
-                      "startedAfter": since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+            params = {**only, "limit": min(size, limit), "includeData": "true" if detail else "false"}
             if cursor:
                 params["cursor"] = cursor
             body = self._get("/executions", params)

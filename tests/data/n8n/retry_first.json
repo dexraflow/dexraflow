@@ -1,0 +1,329 @@
+{
+ "id": "148",
+ "finished": false,
+ "mode": "webhook",
+ "retryOf": null,
+ "retrySuccessId": null,
+ "status": "error",
+ "createdAt": "2026-12-29T14:59:23.410Z",
+ "startedAt": "2026-12-29T14:59:23.414Z",
+ "stoppedAt": "2026-12-29T14:59:23.515Z",
+ "deletedAt": null,
+ "workflowId": "Bb9huKVI8D1ikVUA",
+ "waitTill": null,
+ "workflowVersionId": "2212fe02-04e6-47e5-8da2-9bb8f5680bb2",
+ "data": {
+  "version": 1,
+  "startData": {},
+  "resultData": {
+   "error": {
+    "name": "NodeApiError",
+    "level": "warning",
+    "shouldReport": true,
+    "description": "Authentication credentials not found",
+    "tags": {},
+    "timestamp": 1798556363438,
+    "context": {
+     "itemIndex": 0
+    },
+    "functionality": "regular",
+    "node": {
+     "id": "Update qualification",
+     "name": "Update qualification",
+     "type": "n8n-nodes-base.httpRequest",
+     "typeVersion": 4.2,
+     "position": [
+      0,
+      0
+     ],
+     "parameters": {
+      "curlImport": "",
+      "method": "POST",
+      "url": "https://api.example.com/auth",
+      "authentication": "none",
+      "provideSslCertificates": false,
+      "sendQuery": false,
+      "sendHeaders": false,
+      "sendBody": true,
+      "contentType": "json",
+      "specifyBody": "json",
+      "jsonBody": "={{ JSON.stringify($json) }}",
+      "options": {},
+      "infoMessage": ""
+     }
+    },
+    "messages": [
+     "401 - \"{\\\"status\\\": \\\"error\\\", \\\"message\\\": \\\"Authentication credentials not found\\\", \\\"category\\\": \\\"INVALID_AUTHENTICATION\\\"}\""
+    ],
+    "httpCode": "401",
+    "message": "Authorization failed - please check your credentials"
+   },
+   "runData": {
+    "Webhook": [
+     {
+      "startTime": 1798556363418,
+      "executionIndex": 0,
+      "source": [],
+      "hints": [],
+      "executionTime": 0,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "params": {},
+           "query": {},
+           "body": {
+            "email": "ada@example.com",
+            "qualification_score": 87
+           },
+           "executionMode": "production"
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Create contact": [
+     {
+      "startTime": 1798556363420,
+      "executionIndex": 1,
+      "source": [
+       {
+        "previousNode": "Webhook",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 8,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Update qualification": [
+     {
+      "startTime": 1798556363430,
+      "executionIndex": 2,
+      "source": [
+       {
+        "previousNode": "Create contact",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 8,
+      "executionStatus": "error",
+      "error": {
+       "name": "NodeApiError",
+       "level": "warning",
+       "shouldReport": true,
+       "description": "Authentication credentials not found",
+       "tags": {},
+       "timestamp": 1798556363438,
+       "context": {
+        "itemIndex": 0
+       },
+       "functionality": "regular",
+       "node": {
+        "id": "Update qualification",
+        "name": "Update qualification",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+         0,
+         0
+        ],
+        "parameters": {
+         "curlImport": "",
+         "method": "POST",
+         "url": "https://api.example.com/auth",
+         "authentication": "none",
+         "provideSslCertificates": false,
+         "sendQuery": false,
+         "sendHeaders": false,
+         "sendBody": true,
+         "contentType": "json",
+         "specifyBody": "json",
+         "jsonBody": "={{ JSON.stringify($json) }}",
+         "options": {},
+         "infoMessage": ""
+        }
+       },
+       "messages": [
+        "401 - \"{\\\"status\\\": \\\"error\\\", \\\"message\\\": \\\"Authentication credentials not found\\\", \\\"category\\\": \\\"INVALID_AUTHENTICATION\\\"}\""
+       ],
+       "httpCode": "401",
+       "message": "Authorization failed - please check your credentials"
+      }
+     }
+    ]
+   },
+   "lastNodeExecuted": "Update qualification"
+  },
+  "binaryDataAccess": []
+ },
+ "customData": {},
+ "workflowData": {
+  "id": "Bb9huKVI8D1ikVUA",
+  "name": "Dexraflow lab record retry 1798556362",
+  "nodes": [
+   {
+    "id": "Webhook",
+    "name": "Webhook",
+    "webhookId": "dxrec-retry-1798556362",
+    "type": "n8n-nodes-base.webhook",
+    "typeVersion": 2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "multipleMethods": false,
+     "httpMethod": "POST",
+     "path": "dxrec-retry-1798556362",
+     "authentication": "none",
+     "responseMode": "onReceived",
+     "contentTypeNotice": "",
+     "options": {}
+    }
+   },
+   {
+    "id": "Create contact",
+    "name": "Create contact",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/contact",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Update qualification",
+    "name": "Update qualification",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/auth",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Create follow-up task",
+    "name": "Create follow-up task",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/ok",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   }
+  ],
+  "connections": {
+   "Webhook": {
+    "main": [
+     [
+      {
+       "node": "Create contact",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Create contact": {
+    "main": [
+     [
+      {
+       "node": "Update qualification",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Update qualification": {
+    "main": [
+     [
+      {
+       "node": "Create follow-up task",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  },
+  "nodeGroups": []
+ }
+}

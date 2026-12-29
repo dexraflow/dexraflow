@@ -322,6 +322,7 @@ BEGUN = {"Webhook": {"email": "ada@example.com"}, "Enrich": {"email": "ada@examp
 def test_a_branch_that_was_not_taken_is_not_missing_however_the_execution_ended(full, status):
     e = by_hand(full, "7001", {**BEGUN, "Qualified?": LEAD}, status, [*NODES[:4], "Qualified?", *NODES[4:], "Send rejection"])
     next(n for n in e["workflowData"]["nodes"] if n["name"] == "Qualified?")["type"] = "n8n-nodes-base.if"
+    e["data"]["resultData"]["runData"]["Qualified?"][0]["data"]["main"] = [[], [{"json": LEAD}]]       # it left on the other output
     full.now += timedelta(hours=2)
     assert all((f.verification, f.recoverable) == (UNKNOWN, False) for f in full.look())
 
@@ -392,7 +393,7 @@ def test_detect_reads_the_later_executions_once_and_finds_the_same(w):
     w.n8n.calls.clear()
     found = {r.execution.id: r.findings[0].verification for r in w.engine(writes=False).detect(w.policy, 24, 50)[0]}
     assert found.pop("7001") == CONFLICTED and set(found.values()) == {INCOMPLETE}
-    assert sum(p.endswith("/executions") for _, p in w.n8n.calls) == 2
+    assert sum(p.endswith("/executions") for _, p in w.n8n.calls) == 2 * 4      # two lists, each: waiting, queued, running, and the rest
     monkey = w.engine(writes=False)
     monkey._read_ahead = lambda *a: None                                             # without the shortcut: the same answer
     assert {r.execution.id: r.findings[0].verification for r in monkey.detect(w.policy, 24, 50)[0]} == {**found, "7001": CONFLICTED}
@@ -788,6 +789,8 @@ def test_polling_survives_an_outage_but_not_a_wrong_start(w, monkeypatch, capsys
     rounds = []
 
     class Engine:
+        unfinished = 0
+
         def detect(self, *a):
             rounds.append(1)
             if len(rounds) == 2:

@@ -56,16 +56,18 @@ CLASSES = {c.name: c for c in (
 )}
 
 NEVER_SENT = ("ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH")
-LOST = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "EPIPE")
+CRASHED = "CRASHED"             # the tool stopped in the middle of the step
+LOST = (CRASHED, "ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "EPIPE")
 _LOST_TEXT = re.compile(r"timed? ?out|socket hang up|connection (?:was )?(?:aborted|reset|closed)|aborted", re.I)
 _NO_PROPERTY = re.compile(r"PROPERTY_DOESNT_EXIST|property .{0,80}does ?n.t exist|property .{0,80}does not exist", re.I)
 
 
 def classify_step(step: Step) -> tuple[str, bool]:
     """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
-    With Retry On Fail n8n keeps only the last try, so an earlier one may have worked."""
+    With Retry On Fail n8n keeps only the last try, so an earlier one may have worked. A sub-workflow
+    or a script can have done its work before the part that failed."""
     cls, ambiguous = _classify(step)
-    return cls, ambiguous or (step.state == FAILED and step.retried)
+    return cls, ambiguous or (step.state == FAILED and (step.retried or step.opaque))
 
 
 def _classify(step: Step) -> tuple[str, bool]:

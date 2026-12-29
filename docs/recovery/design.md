@@ -74,8 +74,8 @@ execution seen twice is therefore the same operation.
 1. **Later changes win.** If HubSpot's history shows the field was changed after the execution
    started, the engine stops with a conflict, whoever made the change. The one exception is a value
    this execution provably wrote itself, and only if the policy sets `correct_mapping: true`.
-2. **Newer executions win.** Before proposing, and again before writing, the engine looks for later
-   executions about the same subject. A retry is as old as the first execution of its chain. If it
+2. **Newer executions win.** Before proposing, before writing, and again after any wait, the engine
+   looks for later executions about the same subject, also those still running or queued. A retry is as old as the first execution of its chain. If it
    cannot rule one out, it abstains.
 3. **Several items means a person decides.** If a step handled more than one item, the engine does
    not guess which item belongs to which record.
@@ -91,7 +91,7 @@ execution seen twice is therefore the same operation.
 
 ## Security
 
-- `inspect`, `detect`, `plan` and `demo` build a destination that cannot write.
+- `inspect`, `detect` and `plan` build a destination that cannot write. `demo` writes only to a simulated one.
 - `HUBSPOT_WRITE_TOKEN` is optional. When set, only `apply` uses it, so the everyday token can be
   read-only.
 - The n8n key is sent over HTTPS only, except to this computer.
@@ -109,9 +109,11 @@ dependency.
 
 The real n8n and HubSpot adapters run against in-process simulated services with fault injection
 (lost answers, refused writes, rate limits, a crash after the write). No test uses the network.
+`tests/data/n8n` holds answers recorded from a real n8n, and
+[the lab](../../examples/recovery-lab/) runs 14 scenarios on a real one, only when you start it.
 
 ## Limits of the first version
 
 HubSpot contacts only. One record per plan. Three kinds of correction: set properties, assign an
 owner, create one follow-up task. The approver's name is what the operating system or `--by` says; it
-is a record, not a login. Not yet tried on a real n8n and HubSpot pair.
+is a record, not a login. No write to a real HubSpot account yet: see [validation](validation.md).

@@ -13,9 +13,10 @@ RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED = (
 class DestinationError(Exception):
     """A call that failed. `ambiguous` is True when a write may or may not have taken effect."""
 
-    def __init__(self, kind: str, message: str, ambiguous: bool = False, code: str = "DX601", wait: float | None = None):
+    def __init__(self, kind: str, message: str, ambiguous: bool = False, code: str = "DX601", wait: float | None = None, detail: str = ""):
         super().__init__(message)
         self.kind, self.ambiguous, self.code, self.wait = kind, ambiguous, code, wait
+        self.detail = detail                 # the destination's own words. They can hold a contact's values
 
 
 @dataclass

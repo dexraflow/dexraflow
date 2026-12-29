@@ -292,8 +292,9 @@ Dexraflow: the n8n workflow Lead qualification keeps failing in the same way. In
 The message has no contact data in it. It looks only while the command runs, and it sends nothing when
 n8n cannot be read, so no alert does not prove that all is well.
 
-So far all of this is tested on simulated n8n and HubSpot servers only, not on real accounts. Setup, policies,
-guarantees and limits: [docs/recovery](docs/recovery/README.md).
+So far this was tested on one real n8n and one HubSpot test account with made-up contacts, never on real
+leads. The alerts were tested on simulated servers only. Setup, policies, guarantees and limits:
+[docs/recovery](docs/recovery/README.md).
 
 ## Customize the checks
 
@@ -378,7 +379,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Contributions that help most righ
   ([docs/architecture.md](docs/architecture.md#adding-a-check)).
 - **Pick up a good first issue:** [labelled issues](https://github.com/dexraflow/dexraflow/labels/good%20first%20issue)
   and the list in [ROADMAP.md](ROADMAP.md#good-first-issues).
-- **Help finish the Salesforce test.** The first round on a real test org is done.
+- **Help finish the Salesforce test.** It has only been tried in part on a real test org.
   [#37](https://github.com/dexraflow/dexraflow/issues/37) lists what is left; comment there first.
 - **Improve the docs**, especially where a step did not work for you.
 
@@ -450,7 +451,7 @@ but has not been confirmed against the real service.
 | `dexraflow report-bug` | Works | Holds no keys, account ids or lead data. |
 | `dexraflow rules init` | Works | Never overwrites a rules.yaml. |
 | Promise checks | Works | Part of every `dexraflow run`; not yet in `check` or `monitor`. |
-| `dexraflow recovery` | Experimental | Approval-based repair of a half-finished n8n-to-HubSpot workflow. Tested on simulated servers only. |
+| `dexraflow recovery` | Experimental | Approval-based repair of a half-finished n8n-to-HubSpot workflow. Tested on a real n8n and a HubSpot test account, not on real leads. |
 | `dexraflow recovery detect --notify` | Experimental | One Slack message when the same workflow step keeps failing. |
 
 The failure modes these commands detect are listed under [Example failure scenarios](#example-failure-scenarios).
@@ -668,7 +669,7 @@ day, with counts only; a dry run posts nothing. The checks only report. `dexrafl
 
 ## Architecture overview
 
-Dexraflow is a Python package with no server component. A run reads **lead sources**
+Dexraflow is a Python package you run yourself. Its only server is the optional webhook receiver. A run reads **lead sources**
 (`dexraflow/sources/`), looks each request up in the **CRM** (`dexraflow/crm/`), and asks
 each **check** (`dexraflow/checks/`) whether the request is stuck. The **engine**
 (`dexraflow/engine.py`) follows the mode in `rules.yaml`, records every action in local

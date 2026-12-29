@@ -6,8 +6,32 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `dexraflow recovery` (experimental), after running it against a real n8n 2.50.21 for the first time:
+  - an execution that is running, queued or waiting is no longer missed when looking for a newer one
+  - the first round of a loop, and a failed step that was handed several items, count as a batch
+  - after a crash of n8n, placeholders are not taken for data and start times are read correctly
+  - a Code node, a search or an unknown node may have skipped what follows it, so no task is proposed
+  - what follows an approval that was never given, or a branch that was not taken, is not proposed
+  - what stood next in line when another step failed is proposed, also in a workflow that fans out
+  - the follow-up task can be recovered after a retry in n8n that failed too
+  - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
+  - a follow-up task that was seen in HubSpot and is gone is not made again
+  - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
+  - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
+  - a task HubSpot accepted but does not list yet stays open instead of failed, and renaming the
+    policy cannot lead to a second one
+  - no follow-up task for an inactive owner, or for nobody when the owner is unclear
+  - `detect` says how many executions have not ended, the proposal says when n8n crashed or the
+    execution was stopped, and HubSpot's reason for a refused write is shown
+  - a new database file can only be read by its user
+
 ### Added
 
+- `examples/recovery-lab`: an opt-in script that runs the recovery engine against your own test n8n,
+  scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
+  Dexraflow supports passed on both.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

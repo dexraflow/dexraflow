@@ -1,0 +1,387 @@
+{
+ "id": "189",
+ "finished": false,
+ "mode": "webhook",
+ "retryOf": null,
+ "retrySuccessId": null,
+ "status": "error",
+ "createdAt": "2026-12-29T15:13:55.804Z",
+ "startedAt": "2026-12-29T15:13:55.808Z",
+ "stoppedAt": "2026-12-29T15:13:55.841Z",
+ "deletedAt": null,
+ "workflowId": "erkf6Iezxc9B2V3P",
+ "waitTill": null,
+ "workflowVersionId": "db964fd3-7bf0-410f-8fbf-f4aa62871b97",
+ "data": {
+  "version": 1,
+  "startData": {},
+  "resultData": {
+   "error": {
+    "name": "NodeOperationError",
+    "level": "warning",
+    "shouldReport": true,
+    "tags": {},
+    "timestamp": 1798557235838,
+    "context": {},
+    "functionality": "regular",
+    "node": {
+     "id": "Stop: spam lead",
+     "name": "Stop: spam lead",
+     "type": "n8n-nodes-base.stopAndError",
+     "typeVersion": 1,
+     "position": [
+      0,
+      0
+     ],
+     "parameters": {
+      "errorType": "errorMessage",
+      "errorMessage": "spam lead"
+     }
+    },
+    "messages": [],
+    "message": "spam lead"
+   },
+   "runData": {
+    "Webhook": [
+     {
+      "startTime": 1798557235812,
+      "executionIndex": 0,
+      "source": [],
+      "hints": [],
+      "executionTime": 0,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "params": {},
+           "query": {},
+           "body": {
+            "email": "ada@example.com",
+            "qualification_score": 87
+           },
+           "executionMode": "production"
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Create contact": [
+     {
+      "startTime": 1798557235816,
+      "executionIndex": 1,
+      "source": [
+       {
+        "previousNode": "Webhook",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 13,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Update qualification": [
+     {
+      "startTime": 1798557235831,
+      "executionIndex": 2,
+      "source": [
+       {
+        "previousNode": "Create contact",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 2,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "501",
+           "ok": true
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Is spam?": [
+     {
+      "startTime": 1798557235835,
+      "executionIndex": 3,
+      "source": [
+       {
+        "previousNode": "Create contact",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 2,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ],
+        []
+       ]
+      }
+     }
+    ],
+    "Stop: spam lead": [
+     {
+      "startTime": 1798557235838,
+      "executionIndex": 4,
+      "source": [
+       {
+        "previousNode": "Is spam?",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 2,
+      "executionStatus": "error",
+      "error": {
+       "name": "NodeOperationError",
+       "level": "warning",
+       "shouldReport": true,
+       "tags": {},
+       "timestamp": 1798557235838,
+       "context": {},
+       "functionality": "regular",
+       "node": {
+        "id": "Stop: spam lead",
+        "name": "Stop: spam lead",
+        "type": "n8n-nodes-base.stopAndError",
+        "typeVersion": 1,
+        "position": [
+         0,
+         0
+        ],
+        "parameters": {
+         "errorType": "errorMessage",
+         "errorMessage": "spam lead"
+        }
+       },
+       "messages": [],
+       "message": "spam lead"
+      }
+     }
+    ]
+   },
+   "lastNodeExecuted": "Stop: spam lead"
+  },
+  "binaryDataAccess": []
+ },
+ "customData": {},
+ "workflowData": {
+  "id": "erkf6Iezxc9B2V3P",
+  "name": "Dexraflow lab record stop 1798557235",
+  "nodes": [
+   {
+    "id": "Webhook",
+    "name": "Webhook",
+    "webhookId": "dxrec-stop-1798557235",
+    "type": "n8n-nodes-base.webhook",
+    "typeVersion": 2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "multipleMethods": false,
+     "httpMethod": "POST",
+     "path": "dxrec-stop-1798557235",
+     "authentication": "none",
+     "responseMode": "onReceived",
+     "contentTypeNotice": "",
+     "options": {}
+    }
+   },
+   {
+    "id": "Create contact",
+    "name": "Create contact",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/contact",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Is spam?",
+    "name": "Is spam?",
+    "type": "n8n-nodes-base.if",
+    "typeVersion": 2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "conditions": {
+      "options": {
+       "caseSensitive": true,
+       "leftValue": "",
+       "typeValidation": "loose",
+       "version": 1
+      },
+      "combinator": "and",
+      "conditions": [
+       {
+        "id": "1",
+        "leftValue": "={{ 1 }}",
+        "rightValue": 1,
+        "operator": {
+         "type": "number",
+         "operation": "equals"
+        }
+       }
+      ]
+     },
+     "options": {}
+    }
+   },
+   {
+    "id": "Stop: spam lead",
+    "name": "Stop: spam lead",
+    "type": "n8n-nodes-base.stopAndError",
+    "typeVersion": 1,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "errorType": "errorMessage",
+     "errorMessage": "spam lead"
+    }
+   },
+   {
+    "id": "Update qualification",
+    "name": "Update qualification",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/ok",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   }
+  ],
+  "connections": {
+   "Webhook": {
+    "main": [
+     [
+      {
+       "node": "Create contact",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Create contact": {
+    "main": [
+     [
+      {
+       "node": "Is spam?",
+       "type": "main",
+       "index": 0
+      },
+      {
+       "node": "Update qualification",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Is spam?": {
+    "main": [
+     [
+      {
+       "node": "Stop: spam lead",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  },
+  "nodeGroups": []
+ }
+}

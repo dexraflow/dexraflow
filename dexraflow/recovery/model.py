@@ -106,6 +106,7 @@ class Execution:
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
     steps: dict[str, Step] = field(default_factory=dict)
@@ -125,8 +126,10 @@ class Execution:
     @property
     def reuses_old_steps(self) -> bool:
         """Some output comes from another execution, which this one does not name. A retry copies the
-        steps that worked, with their old times: those are known from the execution it retries."""
-        known = {(n, s.started_at) for e in self.earlier for n, s in e.steps.items()}
+        steps that worked, with their old times: those are known from the execution that ran them."""
+        def ran(e: Execution, s: Step) -> bool:
+            return bool(e.started_at and s.started_at and s.started_at >= e.started_at - timedelta(seconds=1))
+        known = {(n, s.started_at) for e in self.earlier for n, s in e.steps.items() if ran(e, s)}
         return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) and (n, s.started_at) not in known
                                              for n, s in self.steps.items())
 

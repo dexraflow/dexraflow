@@ -219,7 +219,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
                 f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: " + (
-                    f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
+                    f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"

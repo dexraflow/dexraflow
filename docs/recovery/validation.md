@@ -65,7 +65,7 @@ Limits of this record:
 - Date: 2026-12-29. n8n 2.50.21 (real). Its steps called a local server that answered with faults.
 - 400, 401, 403, 429, 503, a timeout and a dropped connection were each read with the right state and
   class, also when the step was set to continue on fail. A retry was linked to its first execution.
-- Ten recorded answers are now test data in [tests/data/n8n](../../tests/data/n8n/), without stack
+- Thirteen recorded answers are now test data in [tests/data/n8n](../../tests/data/n8n/), without stack
   traces and request headers.
 
 What n8n does that the simulator did not, each a defect in Dexraflow that is now fixed:
@@ -79,6 +79,8 @@ What n8n does that the simulator did not, each a defect in Dexraflow that is now
 | Shows one item per step in the first round of a loop | Took a loop over many leads for one lead |
 | Copies the steps that worked into a retry, with their old times | Refused the follow-up task after every retry |
 | Shows an item on a Wait step that was cancelled before its approval | Proposed what came after the approval |
+| Ends every branch when a "Stop and Error" on one of them runs | Took the other branches for missing, and proposed them |
+| Runs only a part of the workflow for "Execute step", also when that is retried | Took the rest of the workflow for missing |
 
 ## Record 3: HubSpot, reads only
 

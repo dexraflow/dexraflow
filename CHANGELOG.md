@@ -16,6 +16,8 @@ All notable changes to this project are recorded here. The format follows
   - what follows an approval that was never given, or a branch that was not taken, is not proposed
   - what stood next in line when another step failed is proposed, also in a workflow that fans out
   - the follow-up task can be recovered after a retry in n8n that failed too
+  - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
+  - a follow-up task that was seen in HubSpot and is gone is not made again
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
   - a task HubSpot accepted but does not list yet stays open instead of failed, and renaming the

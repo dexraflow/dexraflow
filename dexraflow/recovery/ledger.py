@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
+from .model import AWAITING, COMPLETE, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -120,12 +120,15 @@ class Ledger:
             state = old[0] if old else NONE
             was = json.loads(old[2]) if old else {}
             f.recovery = state
+            seen = digest([f.expected.get("subject")]) if f.kind == TASK and f.verification == COMPLETE else was.get("seen")
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
+                if seen != was.get("seen"):
+                    c.execute("update recovery_operations set data=? where key=?", (json.dumps({**was, "seen": seen}), f.key))
                 return {"recovery": state}
             identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
             data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
-                    "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
+                    "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now(), "seen": seen}
             c.execute("insert or replace into recovery_operations values (?,?,?,?,?,?)",
                       (f.key, f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str)))
             if not old or old[1] != f.verification:
@@ -145,11 +148,11 @@ class Ledger:
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations order by updated_at desc")]
 
     @staticmethod
-    def _held(c: sqlite3.Connection, held: tuple[int, str] | None) -> bool:
-        """Does this worker still hold the record, and is its plan still being applied? One that was
+    def _held(c: sqlite3.Connection, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
+        """Does this worker still hold the record, and is its plan still in that state? One that was
         suspended for hours can have been replaced, and must not touch what came after it."""
-        return held is None or bool(c.execute("select 1 from recovery_plans p, recovery_claims k where p.id=? and p.status=? and k.token=?",
-                                              (held[0], APPLYING, held[1])).fetchone())
+        return held is None or bool(c.execute(f"select 1 from recovery_plans p, recovery_claims k where p.id=? and k.token=? and p.status in ({','.join('?' * len(status))})",
+                                              (*held, *status)).fetchone())
 
     def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
         with self._tx() as c:
@@ -217,7 +220,7 @@ class Ledger:
         """Change a plan's status, but only from one of the given ones. False when another
         process was first."""
         with self._tx() as c:
-            if not self._held(c, held):
+            if not self._held(c, held, only_from):
                 return False
             n = c.execute(f"update recovery_plans set status=?, updated_at=?, result=coalesce(?, result), approval=coalesce(?, approval) "
                           f"where id=? and status in ({','.join('?' * len(only_from))})",

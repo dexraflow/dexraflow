@@ -31,6 +31,7 @@ LOOKS = 3
 RETRY_CHAIN = 10
 NOT_OURS = "it is in HubSpot now, but nothing shows that Dexraflow wrote it"
 WAS_THERE = "stopped before writing: the task was in HubSpot when this began, and is not listed now. Someone may have deleted it"
+WAS_SEEN = "the task was in HubSpot at an earlier look, and is not listed now. Someone may have deleted it, so Dexraflow does not make it again"
 REPLACED = "was closed or taken over while this command was suspended, so it stopped"
 MAY_ARRIVE = "someone else made this task, and Dexraflow's may still be on its way. Run this again after the settle time"
 NOT_ALONE = "Dexraflow's task is in HubSpot, but please look at the contact"
@@ -169,8 +170,8 @@ class RecoveryEngine:
 
     def _already_tried(self, f: Finding, policy: Policy, execution: Execution) -> tuple[str, str, str] | None:
         """A finished operation is never repeated, and a create that may have worked never sent again."""
-        tried = self.ledger.attempts(f.key)
-        if (self.ledger.operation(f.key) or {}).get("recovery") == RECOVERED:
+        tried, known = self.ledger.attempts(f.key), self.ledger.operation(f.key) or {}
+        if known.get("recovery") == RECOVERED:
             done = {x["field"] for t in tried if t["result"] != L.NOT_APPLIED for x in self.ledger.attempted(t, f.key).get("changes", [])}
             new = [x.field for x in f.changes if x.field not in done]
             if done and new and len(new) == len(f.changes):
@@ -180,6 +181,8 @@ class RecoveryEngine:
         if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(
                 self.destination.account_id, execution.workflow_id, {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}, f.step, str(f.expected.get("subject") or "")))):
             return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
+        if f.kind == TASK and known.get("seen") == digest([f.expected.get("subject")]):
+            return UNKNOWN, WAS_SEEN, c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
             if self.clock() < until:
@@ -456,8 +459,14 @@ class RecoveryEngine:
         if policy.digest != body["policy"]["digest"]:
             return plan, [], "its policy was changed"
         fresh = self.inspect(policy, body["workflow"]["execution_id"])
-        rows = [{"label": a["label"], "state": state, "why": why} for a in body["actions"] for state, why in [self._compare(a, plan, fresh)]]
+        rows = [{"label": a["label"], "state": state, "why": why + self._words(a, fresh)} for a in body["actions"] for state, why in [self._compare(a, plan, fresh)]]
         return plan, rows, next((r["why"] for r in rows if r["state"] not in ("ready", "done")), "")
+
+    @staticmethod
+    def _words(action: dict, fresh: Reconciliation) -> str:
+        """HubSpot's own words about a failed read, for the screen. They are never stored."""
+        said = next((f.detail for f in fresh.findings if f.key == action["key"]), "")
+        return f". HubSpot said: {said}" if said else ""
 
     def apply(self, plan_id: int) -> dict:
         """Make the approved correction, once, and read it back. Returns {status, results}."""
@@ -496,12 +505,12 @@ class RecoveryEngine:
                 if state == "done":
                     there.add(a["key"])
                 if state == "unknown":
-                    raise Refused(f"The current state could not be confirmed: {why}", STANDS)
+                    raise Refused(f"The current state could not be confirmed: {why}{self._words(a, fresh)}", STANDS)
                 if state == "changed":
                     self._close(plan, L.INVALIDATED, why, NONE)
                     raise Refused(f"RP-{plan_id} no longer fits: {why}")
-            if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,)):
-                raise Refused(f"RP-{plan_id} was changed by someone else in the meantime")
+            if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,), held=(plan_id, token)):
+                raise Refused(f"RP-{plan_id} {REPLACED}", SEE_HISTORY)
             return self._execute(plan, policy, fresh.execution, token, there)
 
     def _still_approved(self, plan: dict) -> None:
@@ -556,7 +565,7 @@ class RecoveryEngine:
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
-                                     UNKNOWN if outcome in ("unverified", "unresolved") else None, why)
+                                     UNKNOWN if outcome in ("unverified", "unresolved") or why == WAS_THERE else None, why)
             if outcome not in ("recovered", "not_needed"):
                 break                      # the rest was approved as part of this plan, in this order
         return self._settle(plan, results, token)

@@ -201,7 +201,7 @@ def _found(result: Any) -> list[str]:
 
 
 def _as_json(result: Any) -> dict:
-    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "failure_class", "recoverable", "human_required", "expected", "evidence")
+    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
     return {"execution": result.execution.id, "workflow": result.execution.workflow_id, "contact": result.object_id, "not_covered": result.not_covered,
             "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
 

@@ -250,7 +250,10 @@ Guaranteed by the code, and tested:
   a branch, a Code node, a search, a wait for an approval or for more than an hour, or a node Dexraflow
   does not know. After a failed lookup (an HTTP Request with GET) properties and the owner can be
   proposed, with a note to check, but never a task.
-- A task that was in HubSpot when `apply` began is not made again, even if it is gone a moment later.
+- After a "Stop and Error", a Code node, a sub-workflow or a node that is not n8n's own ended the
+  execution, nothing else is proposed: that can have been its purpose.
+- A run of only a part of the workflow from the editor ("Execute step") is no evidence.
+- A task that Dexraflow once saw in HubSpot is not made again when it is no longer listed.
 - An execution that is running, queued or waiting counts as a later one.
 - A look at HubSpot that took more than 10 seconds is not used for a write. It is made again.
 - A follow-up task is never created for an inactive owner, or for nobody when the owner is unclear.

@@ -18,7 +18,7 @@ from dexraflow.recovery import classify as c
 from dexraflow.recovery import cli
 from dexraflow.recovery import ledger as L
 from dexraflow.recovery.engine import Refused
-from dexraflow.recovery.model import COMPLETE, CONFLICTED, FAILED, INCOMPLETE, UNKNOWN, Execution, Step, StepError, digest
+from dexraflow.recovery.model import COMPLETE, CONFLICTED, FAILED, INCOMPLETE, TASK, UNKNOWN, Execution, Step, StepError, digest
 from dexraflow.recovery.n8n import normalize
 from dexraflow.recovery.sources import EvidenceUnavailable
 from dexraflow.testing.fake_http import FakeResponse
@@ -132,6 +132,33 @@ def test_an_approval_that_was_never_given_is_not_jumped():
     assert not e.due and e.blocked == {"Update qualification": "Approval"}
 
 
+def test_an_execution_that_was_stopped_on_purpose_wanted_nothing_more():
+    raw = json.loads((DATA / "stopped_on_purpose.json").read_text(encoding="utf-8"))
+    del raw["data"]["resultData"]["runData"]["Update qualification"]            # had the check been drawn above it, n8n would have stopped before it
+    e = normalize(raw, "n8n.example.com")
+    assert not e.due and not e.likely and e.blocked == {"Update qualification": "Stop: spam lead"} and e.ended_by == "Stop: spam lead"
+
+
+@pytest.mark.parametrize("name", ["editor_partial", "editor_partial_retry"])
+def test_a_run_of_a_part_of_the_workflow_is_no_evidence(name):
+    e = recorded(name)                                                           # a retry of one keeps to the same part
+    assert not e.readable and "only a part of the workflow" in e.why_unreadable
+
+
+@pytest.mark.parametrize("version, output", [(3, 1), (2, 0), (None, 1)])
+def test_a_loop_whose_work_does_not_lead_back_is_a_batch_too(version, output):
+    raw = json.loads((DATA / "loop_first_round.json").read_text(encoding="utf-8"))
+    flow = raw["workflowData"]
+    links, loop = flow["connections"], next(n for n in flow["nodes"] if n["name"] == "Loop")
+    to = lambda *names: [{"node": n, "type": "main", "index": 0} for n in names]     # noqa: E731
+    del links["Assign owner"]                                                   # the work ends there, and a pause goes on with the loop
+    links["Pause"], links["Loop"] = {"main": [to("Loop")]}, {"main": [[], []]}
+    links["Loop"]["main"][output] = to("Create contact", "Pause")
+    flow["nodes"].append({"name": "Pause", "type": "n8n-nodes-base.wait", "parameters": {}})
+    loop["typeVersion"] = version
+    assert {"Create contact", "Update qualification", "Assign owner"} <= normalize(raw, "n8n.example.com").several
+
+
 def test_the_workflow_says_when_successes_are_not_saved():
     assert recorded("success_not_saved").unsaved == "successful" and recorded("code_node").unsaved == ""
 
@@ -231,6 +258,32 @@ def test_the_output_an_item_left_on_tells_what_was_wanted(full, status, type_, t
     assert task.recoverable is (taken == 0 and status == "error")                  # a cut-off execution may have made it
 
 
+@pytest.mark.parametrize("type_, blocks", [("n8n-nodes-base.stopAndError", True), ("n8n-nodes-base.code", True), ("n8n-nodes-base.executeWorkflow", True),
+                                           ("n8n-nodes-community.checkLead", True), ("n8n-nodes-base.httpRequest", False)])
+def test_a_deliberate_stop_on_one_branch_counts_for_the_others(full, type_, blocks):
+    e = full.ran(nodes=[*NODES[:4], "Stop: spam lead", *NODES[4:]], failing=None, status="error")
+    node(e, "Stop: spam lead")["type"] = type_
+    e["workflowData"]["connections"]["Create contact"]["main"] = [[{"node": n, "type": "main", "index": 0} for n in ("Stop: spam lead", "Update qualification")]]
+    e["workflowData"]["connections"].pop("Stop: spam lead")
+    e["data"]["resultData"]["runData"]["Stop: spam lead"] = [{"startTime": int((T0 + timedelta(seconds=9)).timestamp() * 1000), "executionTime": 1, "executionStatus": "error",
+                                                              "source": [{"previousNode": "Create contact"}], "error": {"message": "spam lead"}}]
+    found = full.look()
+    assert [f.recoverable for f in found] == [not blocks] * 3
+    if blocks:
+        assert "'Stop: spam lead' ended the execution, and may have been meant to" in found[0].reason
+
+
+def test_a_code_node_that_crashed_did_not_stop_it_on_purpose(full):
+    """It leads to the update as well, but the contact step had handed the lead to the update itself."""
+    e = full.ran(nodes=[*NODES[:4], "Notes", *NODES[4:]], failing=None, status="crashed")
+    node(e, "Notes")["type"] = "n8n-nodes-base.code"
+    e["workflowData"]["connections"]["Create contact"]["main"] = [[{"node": n, "type": "main", "index": 0} for n in ("Notes", "Update qualification")]]
+    e["data"]["resultData"]["runData"]["Notes"] = [{"startTime": int((T0 + timedelta(seconds=9)).timestamp() * 1000), "executionTime": 1, "executionStatus": "crashed",
+                                                    "source": [], "error": {"name": "NodeCrashedError", "message": "Node crashed, possible out-of-memory issue"}}]
+    full.now += timedelta(hours=2)
+    assert full.look()[0].recoverable, full.look()[0].reason
+
+
 def test_a_fan_out_is_recovered_whole(full):
     e = full.ran()
     links = e["workflowData"]["connections"]
@@ -251,13 +304,27 @@ def test_the_task_is_recovered_after_a_retry_that_failed_too(full):
     assert not full.look("7002")[2].recoverable                                     # a doubt of the first one still counts
 
 
+def test_a_retry_does_not_explain_steps_that_the_first_one_borrowed(full):
+    """7000 lost the answer to its task. Someone ran the rest again from the editor (7001), then retried that (7002)."""
+    first = full.ran("7000", started=T0 - 20 * MIN)
+    lost = {"startTime": 1, "executionTime": 1, "executionStatus": "error", "error": {"code": "ECONNRESET"}}
+    first["data"]["resultData"]["runData"]["Create follow-up task"] = [lost]
+    again, retry = full.ran("7001"), full.ran("7002", started=T0 + 5 * MIN, retryOf="7001", mode="retry")
+    for x in (again, retry):
+        for name in NODES[:4]:
+            x["data"]["resultData"]["runData"][name][0]["startTime"] = first["data"]["resultData"]["runData"][name][0]["startTime"]
+    full.n8n.executions.pop("7000")                                              # n8n deletes old executions
+    for eid in ("7001", "7002"):
+        assert "may have created" in full.look(eid)[2].reason and not full.look(eid)[2].recoverable
+
+
 def test_a_step_behind_a_finished_reducer_has_one_item(full):
     nodes = [*NODES[:4], "Notes", "Summarise", *NODES[4:]]
     e = full.ran(nodes=nodes, failing=None, status="canceled")
     rows = e["data"]["resultData"]["runData"]
     rows["Notes"] = [{**rows["Create contact"][0], "data": {"main": [[{"json": {"n": i}} for i in range(4)]]}, "source": [{"previousNode": "Create contact"}]}]
     rows["Summarise"] = [{**rows["Create contact"][0], "source": [{"previousNode": "Notes"}]}]
-    assert full.look()[0].recoverable
+    assert full.look()[0].recoverable, full.look()[0].reason
     rows["Summarise"][0].update(executionStatus="error", data=None, error={"message": "x"})
     assert "handled several items" in full.look()[0].reason
 
@@ -556,6 +623,37 @@ def test_a_task_seen_at_the_start_is_not_made_when_a_later_read_misses_it(full):
     assert len(tasks(full)) == 1 and result["status"] == L.FAILED and "not listed now" in result["results"][2]["why"]
 
 
+@pytest.mark.parametrize("look", ["dry run", "inspect", "plan"])
+def test_a_task_seen_at_any_earlier_look_is_not_made(full, look):
+    full.ran()
+    plan = full.approved()
+    full.hubspot.add_task("555", "Follow up with the new lead")
+    {"dry run": lambda: full.engine().check_apply(plan["id"]), "inspect": full.look, "plan": lambda: full.engine().inspect(full.policy, "7001")}[look]()
+    full.hubspot.tasks.clear()                                                   # deleted, or missing from a list that lags
+    with pytest.raises(Refused, match="at an earlier look"):
+        full.engine().apply(plan["id"])
+    task = full.look()[2]
+    assert not tasks(full) and task.verification == "UNKNOWN" and task.human_required
+    full.now += timedelta(days=100)
+    full.ledger.purge(30)
+    assert not full.look()[2].recoverable                                        # nor does a purge make it forget
+
+
+def test_a_task_that_went_missing_is_reported_as_open(full):
+    full.ran()
+    plan, answer, writes = full.approved(), full.hubspot.answer, []
+    full.hubspot.add_task("555", "Follow up with the new lead")
+
+    def gone(method, path, kw):
+        writes.extend([path] if method == "PATCH" else [])
+        if len(writes) == 2:
+            full.hubspot.tasks.clear()
+        return answer(method, path, kw)
+    full.hubspot.answer = gone
+    assert full.engine().apply(plan["id"])["status"] == L.FAILED
+    assert next(o for o in full.ledger.operations() if o["kind"] == TASK)["verification"] == "UNKNOWN"
+
+
 def test_an_edited_policy_does_not_hide_what_was_attempted(full):
     full.ran()
     full.engine().apply(full.approved()["id"])
@@ -585,6 +683,34 @@ def test_the_words_of_a_failed_read_are_shown_and_not_stored(w):
     e._account_ok = True
     (f,) = e.inspect(w.policy, "7001").findings
     assert "Ada Example" in f.detail and "Ada Example" not in "\n".join(sqlite3.connect(w.db).iterdump())
+
+
+def test_the_words_of_a_failed_read_are_in_every_output(w):
+    w.ran()
+    plan, answer = w.approved(), w.hubspot.answer
+    w.hubspot.answer = lambda method, path, kw: FakeResponse(400, {"message": "Property lead_score was archived"}) if "/contacts/" in path else answer(method, path, kw)
+    e, out = w.engine(), []
+    assert "lead_score was archived" in cli._as_json(e.inspect(w.policy, "7001"))["operations"][0]["detail"]
+    with pytest.raises(Refused, match="lead_score was archived"):
+        w.engine().apply(plan["id"])
+    cli.cmd_apply(w.engine(), plan["id"], True, False, out.append)
+    assert "lead_score was archived" in "\n".join(out)
+    assert "was archived" not in "\n".join(sqlite3.connect(w.db).iterdump())
+
+
+def test_a_worker_that_was_replaced_does_not_use_up_the_approval(w):
+    w.ran()
+    plan, answer, asleep = w.approved(), w.hubspot.answer, []
+
+    def sleepy(method, path, kw):
+        if not asleep and "/contacts/" in path:                                 # suspended while it looked; another command took the claim, then stopped
+            asleep.append(1)
+            sqlite3.connect(w.db, isolation_level=None).execute("update recovery_claims set token='another'")
+        return answer(method, path, kw)
+    w.hubspot.answer = sleepy
+    with pytest.raises(Refused, match="taken over"):
+        w.engine().apply(plan["id"])
+    assert w.ledger.plan(plan["id"])["status"] == L.APPROVED and not w.hubspot.writes
 
 
 def test_a_worker_that_was_replaced_changes_nothing_any_more(w):

@@ -329,7 +329,8 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
   id in `ALLOWED_WRITE_PORTALS`, and the key must belong to that account. `recovery apply` needs an
   approved plan instead of a rule, and the same allowlist.
 - **Undo.** Owner changes and reminders can be undone with `dexraflow undo <id>` (reminder-task undo works
-  only on HubSpot, and only while nobody has started the task), and any rule change with
+  only on HubSpot, and only while nobody has started the task; an owner somebody changed since is
+  left as it is), and any rule change with
   `dexraflow suggest undo [n]` (or `dexraflow ask undo [n]`, the same). An undone action is
   never retried.
 - **Nothing twice.** One action per demo request and check, ever; a failed action records what
@@ -831,6 +832,7 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `SLACK_WEBHOOK_URL` | A Slack incoming webhook. Without it, messages are printed in the terminal. | Yes |
 | `LEAD_WEBHOOK_SECRET` | The shared secret of the inbound webhook; the endpoint is off while it is empty. | Yes |
 | `WEBHOOK_PORT` | The inbound webhook's port (default 8010). | Yes |
+| `WEBHOOK_HOST` | The address the inbound webhook listens on (default `127.0.0.1`, this computer only; `0.0.0.0` in the Docker image). | Yes |
 | `ANTHROPIC_API_KEY` | Your AI provider key, for `dexraflow ask` only. | Yes |
 | `DEXRAFLOW_AI_MODEL` | The model `ask` uses (default `claude-opus-5-5`). | Yes |
 | `DEXRAFLOW_RULES` | Where rules.yaml is (default `./rules.yaml`). | Yes |
@@ -955,6 +957,7 @@ build a connector with the steps under [Adding a connector](#adding-a-connector)
 
 `dexraflow undo <id>` puts back the previous owner after an assignment or an escalation, and deletes
 a HubSpot reminder task while the rep has not started it (a task they worked on is left in place).
+If somebody changed the owner in the CRM since, undo refuses and names the current owner.
 `dexraflow suggest undo` reverts the last rule change, whatever made it, and `dexraflow suggest
 undo <n>` change n (`dexraflow ask undo [n]` is the same). A created contact is not undone, and
 neither is a correction made by `dexraflow recovery apply`; change those in HubSpot if you need to.

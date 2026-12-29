@@ -62,5 +62,18 @@ class Check(ABC):
         """(title, sentence) for a row whose status is 'applied' or 'suggested'."""
 
 
+def require_own_owner(ctx: Any, row: dict) -> None:
+    """Call before undoing an owner change: raises NotUndoable unless the contact still belongs
+    to the owner this action set. A person who changed (or cleared) the owner since then made a
+    choice, and undo must not overwrite it."""
+    current = ctx.crm.contact_by_id(row["contact_id"])
+    if not current:
+        raise NotUndoable("the contact no longer exists, so there is no owner to put back")
+    ours, now = (row.get("after_value") or {}).get("owner_id"), current.get("owner_id")
+    if str(now or "") != str(ours or ""):
+        raise NotUndoable(f"the owner was changed since. Dexraflow set {ctx.owner_name(ours)}; the contact now belongs to "
+                          f"{ctx.owner_name(now)}, and was left as it is")
+
+
 def start_of(lead: dict) -> datetime | None:
     return lead.get("started_at") or lead.get("created_at")

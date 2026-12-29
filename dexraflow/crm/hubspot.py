@@ -38,6 +38,10 @@ SCOPES = {"set_owner": ["crm.objects.contacts.write"], "create_contact": ["crm.o
           "read_contact": ["crm.objects.contacts.read"], "read_owners": ["crm.objects.owners.read"]}
 BATCH = 100             # HubSpot: "batch operations are limited to 100 records at a time"
 ASSOCIATION_INPUTS = 1000   # HubSpot: at most 1,000 ids in one associations batch read
+ADDITIONAL = "hs_additional_emails"     # a contact's other addresses, joined with ";"
+SEARCH_GROUPS = 5       # HubSpot: at most 5 filter groups (joined by OR) in one search
+ACTIVITY_PAGE = 500      # HubSpot: at most 500 associated records in one page
+ACTIVITY_PAGES = 4       # pages of emails, calls or meetings read for one contact: 2,000 of each
 TASK_TO_CONTACT = 204   # HubSpot association type "Task to contact"
 
 
@@ -199,14 +203,18 @@ class HubSpotCRM(CRM):
                 "first_name": (p.get("firstname") or "").strip(), "last_name": (p.get("lastname") or "").strip()}
 
     def _search(self, filters: list[dict]) -> list[dict]:
+        return [self._contact(c) for c in self._search_any([filters], CONTACT_PROPERTIES)]
+
+    def _search_any(self, groups: list[list[dict]], properties: list[str]) -> list[dict]:
+        """The contacts, as HubSpot sends them, that match every filter of at least one group."""
         out, after = [], None
         while True:
-            body: dict[str, Any] = {"filterGroups": [{"filters": filters}], "properties": CONTACT_PROPERTIES, "limit": 100,
+            body: dict[str, Any] = {"filterGroups": [{"filters": g} for g in groups], "properties": properties, "limit": 100,
                                     "sorts": [{"propertyName": "createdate", "direction": "ASCENDING"}]}
             if after:
                 body["after"] = after
             j = self._call("POST", f"{API}/crm/v3/objects/contacts/search", json=body)
-            out += [self._contact(c) for c in j.get("results", [])]
+            out += j.get("results", [])
             after = j.get("paging", {}).get("next", {}).get("after")
             if not after:
                 return out
@@ -229,31 +237,51 @@ class HubSpotCRM(CRM):
                 return None
             raise
 
+    def _activity_ids(self, contact_id: str, kind: str) -> tuple[list[str], bool]:
+        """The contact's linked emails, calls or meetings, and whether that is all of them
+        (False when HubSpot had more after ACTIVITY_PAGES pages)."""
+        ids: list[str] = []
+        params: dict[str, Any] = {"limit": ACTIVITY_PAGE}
+        for _ in range(ACTIVITY_PAGES):
+            j = self._call("GET", f"{API}/crm/v4/objects/contacts/{contact_id}/associations/{kind}", params=dict(params))
+            ids += [str(r["toObjectId"]) for r in j.get("results", [])]
+            after = ((j.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                return ids, True
+            params["after"] = after
+        return ids, False
+
     def first_reply(self, contact_id: str, after: datetime) -> dict | None:
         """Read from the contact's associations, not its activity-date properties (tasks
         created by a workflow update those without anyone replying). Inbound emails from
-        the lead are not a reply."""
+        the lead are not a reply.
+
+        None means every linked email, call and meeting was read. A contact with more than
+        ACTIVITY_PAGES pages of one kind raises HubSpotError when no reply was among those read;
+        when one was, it is returned, though an earlier one may be among those not read."""
         best: dict | None = None
+        unread: list[str] = []
         for kind in ("emails", "calls", "meetings"):
             try:
-                j = self._call("GET", f"{API}/crm/v4/objects/contacts/{contact_id}/associations/{kind}", params={"limit": 100})
-                ids = [str(r["toObjectId"]) for r in j.get("results", [])]
-                if not ids:
-                    continue
-                batch = self._call("POST", f"{API}/crm/v3/objects/{kind}/batch/read", json={
-                    "inputs": [{"id": i} for i in ids[:100]], "properties": ["hs_timestamp", "hs_createdate", "hs_email_direction"]})
+                ids, complete = self._activity_ids(contact_id, kind)
+                rows = self._batch_read(kind, ids, ["hs_timestamp", "hs_createdate", "hs_email_direction"])
             except HubSpotError as e:
                 if e.status != 403:
                     raise
                 self.scope_gaps.update(scopes_from_error(e.body, f"read_{kind}"))
                 continue
-            for o in batch.get("results", []):
+            if not complete:
+                unread.append(kind)
+            for o in rows:
                 p = o.get("properties", {}) or {}
                 if kind == "emails" and (p.get("hs_email_direction") or "").upper() == "INCOMING_EMAIL":
                     continue
                 ts = parse_ts(p.get("hs_timestamp")) or parse_ts(p.get("hs_createdate"))
                 if ts and ts > after and (best is None or ts < best["at"]):
                     best = {"at": ts, "kind": kind[:-1]}
+        if best is None and unread:
+            raise HubSpotError(f"HubSpot lists more than {ACTIVITY_PAGE * ACTIVITY_PAGES:,} {' and '.join(unread)} on this contact, "
+                               "and no reply was among those read, so Dexraflow cannot tell whether anyone replied")
         return best
 
     # -- bulk reads, used by the look-back audit ---------------------------------
@@ -282,9 +310,27 @@ class HubSpotCRM(CRM):
         return out
 
     def contacts_by_emails(self, emails: list[str]) -> dict[str, dict]:
+        """A contact counts for each of its addresses, the primary one and the additional ones.
+        The batch read finds the primary ones; what it leaves is searched among the additional ones."""
         wanted = sorted({e.strip().lower() for e in emails if e and e.strip()})
-        found = (self._contact(c) for c in self._batch_read("contacts", wanted, CONTACT_PROPERTIES, id_property="email"))
-        return {c["email"]: c for c in found if c["email"]}
+        properties = [*CONTACT_PROPERTIES, ADDITIONAL]
+        out: dict[str, dict] = {}
+
+        def add(rows: list[dict]) -> None:
+            for row in rows:
+                contact = self._contact(row)
+                if contact["email"] in wanted:
+                    out[contact["email"]] = contact             # the primary address wins
+                for other in ((row.get("properties") or {}).get(ADDITIONAL) or "").lower().split(";"):
+                    if other.strip() in wanted:
+                        out.setdefault(other.strip(), contact)
+
+        add(self._batch_read("contacts", wanted, properties, id_property="email"))
+        missing = [e for e in wanted if e not in out]
+        for i in range(0, len(missing), SEARCH_GROUPS):
+            add(self._search_any([[{"propertyName": ADDITIONAL, "operator": "EQ", "value": e}]
+                                  for e in missing[i:i + SEARCH_GROUPS]], properties))
+        return out
 
     def first_replies(self, wanted: list[tuple[str, datetime]]) -> dict[str, dict]:
         after = {str(cid): when for cid, when in wanted}

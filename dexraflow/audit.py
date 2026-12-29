@@ -214,16 +214,20 @@ def collect(crm: CRM, sources: list, storage: Storage, rules: dict, days: int = 
         e = s["email"].strip().lower()
         first[e] = min(first.get(e, s["submitted_at"]), s["submitted_at"])
     replies: dict[str, dict] = state.get("replies") or {}
+    ids = list(dict.fromkeys(c["id"] for _, c in sorted(contacts.items())))      # one contact can hold several addresses
     if limits["replies"]:
         done = set(state.get("replies_done") or [])
-        wanted = [(c["id"], max(c["created_at"] or first[e], first[e] - timedelta(minutes=15)))
-                  for e, c in sorted(contacts.items()) if e in first and c["id"] not in done]
-        for chunk in _chunks(wanted, 100):
+        wanted: dict[str, datetime] = {}
+        for e, c in sorted(contacts.items()):
+            if e in first and c["id"] not in done:
+                after = max(c["created_at"] or first[e], first[e] - timedelta(minutes=15))
+                wanted[c["id"]] = min(after, wanted.get(c["id"], after))    # two addresses of one contact: the earlier request
+        for chunk in _chunks(list(wanted.items()), 100):
             replies.update(ro.first_replies(chunk))
             done.update(cid for cid, _ in chunk)
             state.put("replies", replies)
             state.put("replies_done", sorted(done))
-            progress(f"  logged replies: {len(done)} of {len(contacts)} contacts checked")
+            progress(f"  logged replies: {len(done)} of {len(ids)} contacts checked")
         gaps = sorted(getattr(crm, "scope_gaps", None) or [])
         if gaps:
             limits["notes"].append(f"Some replies could not be read: the CRM token lacks the scope(s) {', '.join(gaps)}.")
@@ -233,14 +237,14 @@ def collect(crm: CRM, sources: list, storage: Storage, rules: dict, days: int = 
     deals: dict[str, list[dict]] = state.get("deals") or {}
     if limits["deals"]:
         done = set(state.get("deals_done") or [])
-        todo = [c["id"] for _, c in sorted(contacts.items()) if c["id"] not in done]
+        todo = [cid for cid in ids if cid not in done]
         try:
             for chunk in _chunks(todo, 100):
                 deals.update(ro.deals_for(chunk))
                 done.update(chunk)
                 state.put("deals", deals)
                 state.put("deals_done", sorted(done))
-                progress(f"  deals: {len(done)} of {len(contacts)} contacts checked")
+                progress(f"  deals: {len(done)} of {len(ids)} contacts checked")
         except MissingScope as e:
             limits["deals"] = False
             limits["notes"].append(f"Deals could not be read: the CRM token lacks the scope {', '.join(e.scopes)}. "

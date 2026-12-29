@@ -25,6 +25,8 @@ python -m dexraflow.webhook
 ```
 
 It listens on `POST http://localhost:8010/hooks/lead` (change the port with `WEBHOOK_PORT`).
+Only programs on the same computer can reach it. If your reverse proxy runs on another machine,
+see [who can reach it](connectors/webhook.md#who-can-reach-it).
 
 ## 2. Connect Tally to Make
 

@@ -18,7 +18,13 @@ ends with what it could not see.
   of promise.
 - **Replies outside HubSpot** that are never logged there look like no reply. Without the
   optional `sales-email-read` scope, logged emails cannot be read either.
+- **Contacts with a very long history.** For one lead, `dexraflow run` and `check` read at
+  most 2,000 emails, 2,000 calls and 2,000 meetings from HubSpot. If there are more and none of those read is
+  a reply, the lead is listed as skipped with the reason: no reminder and no escalation.
 - **Form fills HubSpot filed as spam** are not returned by its API, so they are not seen.
+- **A lead who used a contact's additional email address.** `dexraflow audit` finds such a lead on
+  its HubSpot contact. `dexraflow run` and `check` look at the primary address only, so they can
+  report "no contact" for it.
 - **Forms and tools that are not connected** are not seen. Any tool that can send a web
   request can use the inbound webhook.
 
@@ -42,6 +48,8 @@ ends with what it could not see.
 - **A created contact cannot be undone.** Owner changes and reminder tasks can be undone.
 - **Reminder-task undo works only on HubSpot, and only while nobody has started the task.**
   A task a rep has started or completed is left in place.
+- **Owner undo works only while the owner is still the one Dexraflow set.** If somebody changed
+  or cleared the owner since, undo refuses and leaves the contact as it is.
 - **An interrupted reminder is not retried by itself.** Dexraflow does not look for an
   existing task before creating one, so after an interrupted run it needs
   `dexraflow apply <id> --force` once you have checked the record.

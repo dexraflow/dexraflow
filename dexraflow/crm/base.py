@@ -121,7 +121,8 @@ class CRM(Connector, ABC):
         Input: `contact_id`; `after`, a timezone-aware datetime.
         Output: {"at": timezone-aware datetime, "kind": "email" | "call" | "meeting"} for the
                 earliest outbound email, call or meeting logged after `after`, or None.
-                Messages sent by the lead do not count.
+                Messages sent by the lead do not count. None means "no reply": raise CRMError
+                when the connector could not read enough of the history to say so.
         Errors: CRMError as for `owners`; NotSupported when the capability is not declared.
         Writes: no.
         """

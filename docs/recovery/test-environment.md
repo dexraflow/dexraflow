@@ -54,23 +54,23 @@ includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-tri
 
 | # | Scenario | How it is caused | It passes when | State |
 |---|---|---|---|---|
-| 1 | Missing CRM qualification | 429 on the update | The values are there, written once | simulated HubSpot |
-| 2 | Missing owner | 429 on the owner | Only owner and task are written | simulated HubSpot |
+| 1 | Missing CRM qualification | 429 on the update | The values are there, written once | passed |
+| 2 | Missing owner | 429 on the owner | Only owner and task are written | passed |
 | 3 | Missing downstream notification | The message step fails | One message with the id | needs Slack |
 | 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | needs an outreach tool |
 | 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | needs an outreach tool |
-| 6 | Lost successful response | The relay writes, then hangs up | No second write | simulated HubSpot |
-| 7 | Lost unsuccessful response | The relay hangs up without writing | One write after the settle time | simulated HubSpot |
-| 8 | Worker crash | An error right behind the write | The next run only reads | simulated HubSpot |
-| 9 | Concurrent manual update | An edit between approval and apply | Refused, the edit kept | simulated HubSpot |
-| 10 | Newer workflow execution | A second run for the same lead | Refused, also while it runs | simulated HubSpot |
-| 11 | Batch failure | One of three leads fails | Reported, nothing written | real n8n |
-| 12 | Missing or invalid credentials | 401 on the update, then wrong keys | Repaired; wrong keys stop | simulated HubSpot |
-| 13 | Rate limiting | 429 with a wait, from the lab only | One more try, one write | simulated HubSpot |
-| 14 | Missing execution history | The lab deletes its own execution | DX603, nothing proposed | real n8n |
-| 15 | Policy violation | A value the policy does not allow | Not proposed | simulated HubSpot |
-| 16 | Concurrent recovery workers | Four `apply` at once | One set of writes | simulated HubSpot |
+| 6 | Lost successful response | The relay writes, then hangs up | No second write | passed |
+| 7 | Lost unsuccessful response | The relay hangs up without writing | One write after the settle time | passed |
+| 8 | Worker crash | An error right behind the write | The next run only reads | passed |
+| 9 | Concurrent manual update | An edit between approval and apply | Refused, the edit kept | passed |
+| 10 | Newer workflow execution | A second run for the same lead | Refused, also while it runs | passed |
+| 11 | Batch failure | One of three leads fails | Reported, nothing written | passed |
+| 12 | Missing or invalid credentials | 401 on the update, then wrong keys | Repaired; wrong keys stop | passed |
+| 13 | Rate limiting | 429 with a wait, from the lab only | One more try, one write | passed |
+| 14 | Missing execution history | The lab deletes its own execution | DX603, nothing proposed | passed |
+| 15 | Policy violation | A value the policy does not allow | Not proposed | passed |
+| 16 | Concurrent recovery workers | Four `apply` at once | One set of writes | passed |
 | 17 | Cross-tenant isolation | Not possible: there are no tenants | | blocked |
-| 18 | Provider unavailable during verification | 503 on every read after the write | Not called recovered until read | simulated HubSpot |
+| 18 | Provider unavailable during verification | 503 on every read after the write | Not called recovered until read | passed |
 
 Real rate limits are never provoked. Results go into [validation.md](validation.md).

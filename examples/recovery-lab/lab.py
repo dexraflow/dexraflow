@@ -414,14 +414,20 @@ def batch(lab: Lab) -> tuple:
     return x, "a step that handled several leads is reported as not supported, and nothing is proposed", "; ".join(seen.values())
 
 
+def wrong_hubspot_key(lab: Lab, x: Case) -> str:
+    """Only for the real HubSpot: the simulated one takes any key. Nothing can be written with it."""
+    wrong = HubSpotDestination(HubSpotCRM("pat-na1-wrong", lab.portal, session=requests.Session()))
+    engine = RecoveryEngine(N8nEvidence(lab.n8n, lab.reader), wrong, Ledger(lab.tmp / "wrong-key.db"))
+    return refused(lambda: engine.inspect(policies.load(x.path), x.execution))
+
+
 def credentials(lab: Lab) -> tuple:
     x = lab.case("s12")
     first = recovers(x, 3)
     bad_n8n = refused(lambda: N8nEvidence(lab.n8n, "wrong-key").execution(x.execution))
     said = f"n8n's own 401: {first}. A wrong n8n key: {bad_n8n}"
     if lab.real:
-        wrong = HubSpotDestination(HubSpotCRM("pat-na1-wrong", lab.portal, session=requests.Session()))
-        said += f". A wrong HubSpot key: {refused(wrong.check_account)}"
+        said += f". A wrong HubSpot key: {wrong_hubspot_key(lab, x)}"
     return x, "a 401 in n8n is recovered with Dexraflow's own key; a wrong key of Dexraflow's stops it", said
 
 

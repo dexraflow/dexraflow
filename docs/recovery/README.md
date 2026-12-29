@@ -3,8 +3,8 @@
 **Dexraflow — Self-healing infrastructure for GTM systems.** Approval-based recovery of partially
 completed n8n-to-HubSpot workflows for supported CRM operations.
 
-> **Experimental.** Reading n8n was tested on a real n8n 2.50.21. Every write so far went to a
-> simulated HubSpot: no correction has been made in a real account yet. See
+> **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
+> contacts. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)

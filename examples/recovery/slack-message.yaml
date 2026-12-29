@@ -1,0 +1,44 @@
+# The score, and the Slack message that tells the team about the lead.
+# Check it with:  dexraflow recovery validate examples/recovery/slack-message.yaml
+policy: recover_lead_notice
+version: 1
+mode: approval_required            # every write needs a person's yes; read_only only proposes
+
+workflow:
+  connector: n8n
+  id: lead_qualification           # the id in the workflow's address in n8n
+
+sources:                           # a short name for each n8n node a value may come from
+  lead: Webhook
+  source: Score lead
+  contact: Create contact
+
+subject:
+  key: hubspot_contact_id
+  from: contact.id
+  correlation: lead.email
+
+outcome:
+  destination: hubspot
+  object: contact
+  step: Update qualification
+  required_fields:
+    lead_score: {expected_from: source.qualification_score, type: number, min: 0, max: 100}
+  message:                         # sent last, and only when n8n provably did not send it
+    destination: slack
+    step: Tell the sales channel   # the n8n node that should have sent it
+    channel: C0123456789           # the channel's id, not its name. Also in ALLOWED_WRITE_CHANNELS
+    text: New qualified lead       # the same words the n8n node uses, without emoji
+    about: lead.email              # a value the n8n node's message has too: it tells which lead
+    include: {Score: source.qualification_score, Region: source.region}
+
+recovery:
+  allowed_actions: [update_contact_properties, send_channel_message]
+  allowed_fields: [lead_score]
+  max_attempts: 2
+  max_batch_size: 1
+  approval_expiry_minutes: 30
+  settle_minutes: 5
+  on_conflict: escalate
+  on_unknown: abstain
+  verification_required: true

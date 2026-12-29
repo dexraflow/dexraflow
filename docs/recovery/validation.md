@@ -21,6 +21,8 @@
 | A whole recovery | **3** | Real n8n and the same account, made-up contacts |
 | Dates, numbers, multi-select and custom properties | 2 | Simulated HubSpot |
 | n8n Cloud, n8n in queue mode, other n8n versions | 1 | Not tried |
+| Sending a missing Slack message, and finding it again | **3** | One private test channel, one app, one day. HubSpot was simulated |
+| Slack's own refusals of Dexraflow, rate limits, long channels, other apps' message formats | 2 | Simulated Slack |
 | Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot
@@ -43,7 +45,7 @@ HubSpot developer test account**. The table holds for both.
 |---|---|---|---|
 | 1 | Missing CRM qualification | pass | Three writes, read back. A second `apply` wrote nothing |
 | 2 | Missing owner | pass | Only the owner and the task were written |
-| 3 | Missing downstream notification | **blocked** | Slack is not a recovery destination |
+| 3 | Missing downstream notification | **blocked** | Slack was not a recovery destination then. See record 4 |
 | 4 | Missing outreach enrollment | **blocked** | No outreach connector |
 | 5 | Duplicate enrollment | **blocked** | No outreach connector |
 | 6 | Lost successful response | pass | HubSpot had the values, so they were not written again |
@@ -111,6 +113,36 @@ What n8n does that the simulator did not, each a defect in Dexraflow that is now
   (DX201), and a write refused before anything was sent (DX302).
 - `validate`, `inspect`, `plan` and `detect` ran with the real n8n and the real HubSpot together. The
   contact in the execution did not exist there, and Dexraflow said so and proposed nothing.
+
+## Record 4: Slack messages on a real Slack
+
+- Date: 2026-12-29 (UTC). Code: `6b75e1c`, run by [the Slack lab](../../examples/recovery-lab/), which was added after it.
+- n8n 2.50.21 (real), one private Slack channel made for this test (real), HubSpot (simulated).
+- 9 messages were posted: 6 by Dexraflow, 2 by the lab in the role of n8n, 1 reply in a thread.
+- How it was checked: after each scenario the channel was read without Dexraflow's code. Afterwards a separate
+  script read it once more: one message for each lead that should have one, and nothing else.
+- Machine-readable: [real Slack](validation/2026-12-29-n8n-2.50.21-slack-test-channel.json). Without the ids of the messages.
+
+| # | Scenario | Result | What happened |
+|---|---|---|---|
+| t01 | A failed update kept the message from being sent | pass | Refused while the channel was not allowed. Then fields first, one message, word for word as approved |
+| t02 | Slack refused n8n's message | pass | n8n's own Slack node got `invalid_auth` from Slack. Sent once |
+| t03 | n8n's message arrived, its answer was lost | pass | Found, nothing sent |
+| t04 | n8n's message was lost | pass | Left to a person, also after the settle time |
+| t05 | The answer to Dexraflow's post is lost | pass | Found by its id, not sent again |
+| t06 | Crash right after the post | pass | The next `apply` only read |
+| t07 | Four workers at once | pass | One posted, three were refused |
+| t08 | A mention and a link in a value | pass | `<!here>` arrived as plain text and notified nobody |
+| t09 | The message was deleted | pass | Not sent again. Slack keeps a placeholder when the message had a reply |
+| t10 | Dexraflow's own request never arrives | pass | Not called recovered, not sent a second time |
+
+Limits of this record:
+
+- Lost answers, the crash and the 429 of the update were injected by the lab. Slack itself refused only the
+  made-up token, and never limited a request.
+- The messages of t03, t04 and t09 went through the lab's relay, not through n8n's Slack node.
+- HubSpot and Slack have not been tried together on real accounts.
+- `apply` was called through the engine, not the command line.
 
 ## Compared with n8n's own retry
 

@@ -12,6 +12,7 @@ from recovery_world import ERROR_401, ERROR_429, ERROR_503, LEAD, NODES, T0, TIM
 from dexraflow.errors import DexraflowError
 from dexraflow.recovery import classify as c
 from dexraflow.recovery import ledger as L
+from dexraflow.recovery import policy as policies
 from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.model import (AWAITING, COMPLETE, CONFLICTED, FAILED, INCOMPLETE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER,
                                       RECOVERED, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE)
@@ -592,3 +593,29 @@ def test_every_class_needs_an_approval_and_says_what_it_needs():
 
 def test_the_sample_nodes_match_the_policy(w):
     assert set(w.policy.sources.values()) | {w.policy.update_step} <= set(NODES)
+
+
+def test_a_task_seen_on_one_contact_does_not_stand_for_one_on_another(tmp_path):
+    """Two policies for one workflow: the same words, but another step and another contact."""
+    w = World(tmp_path)
+    text = """policy: {name}
+version: 1
+mode: approval_required
+workflow: {{connector: n8n, id: lead_qualification}}
+sources: {{c: {source}}}
+subject: {{key: hubspot_contact_id, from: c.id}}
+outcome:
+  destination: hubspot
+  object: contact
+  task: {{step: {step}, subject: Call back}}
+recovery: {{allowed_actions: [create_follow_up_task], max_attempts: 1, approval_expiry_minutes: 30}}
+"""
+    lead, referrer = (policies.parse(text.format(name=n, source=s, step=t)) for n, s, t in
+                      (("lead_task", "Create contact", "Task for lead"), ("referrer_task", "Create referrer", "Task for referrer")))
+    w.hubspot.add_contact("777", T0 + timedelta(seconds=4), email="ref@example.com")
+    w.hubspot.add_task("555", "Call back", at=T0 + timedelta(seconds=4))
+    w.n8n.add("7001", "lead_qualification", ["Webhook", "Create contact", "Create referrer", "Task for lead", "Task for referrer"],
+              {"Webhook": {"x": 1}, "Create contact": {"id": "555"}, "Create referrer": {"id": "777"}, "Task for lead": {"id": "9001"}, "Task for referrer": ERROR_429}, started=T0)
+    look = lambda p: w.engine(writes=False).inspect(p, "7001").findings[0]             # noqa: E731
+    assert look(lead).verification == COMPLETE
+    assert (look(referrer).verification, look(referrer).recoverable) == (INCOMPLETE, True)

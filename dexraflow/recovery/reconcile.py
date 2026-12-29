@@ -5,21 +5,25 @@ error, a missing permission, a cut-off list, an empty search or a doubtful match
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from ..errors import mask
 from . import classify as c
-from .destinations import AUTH, PERMISSION, Destination, DestinationError
-from .model import (COMPLETE, CONFLICTED, INCOMPLETE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, Change, Execution,
-                    FieldState, Finding, Snapshot, Step, operation_key)
+from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination
+from .model import (COMPLETE, CONFLICTED, CREATES, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, Change,
+                    Execution, FieldState, Finding, Message, Snapshot, Step, operation_key, place)
 from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
 MAX_SHOWN = 1000                        # an approver has to be able to read every value whole
 SKEW = timedelta(minutes=2)             # the two services' clocks may differ by this much
 READ_CLASS = {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}
-LABEL = {UPDATE: "Update contact properties", OWNER: "Assign the owner", TASK: "Create the follow-up task"}
+LABEL = {UPDATE: "Update contact properties", OWNER: "Assign the owner", TASK: "Create the follow-up task",
+         MESSAGE: "Send the Slack message"}
+TOO_OLD = timedelta(days=30)            # Slack can hide or delete old messages, and nobody needs that news any more
 
 
 class Unresolved(Exception):
@@ -87,6 +91,13 @@ def expected_of(kind: str, policy: Policy, execution: Execution) -> dict[str, st
 def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]:
     if kind == TASK:
         return {"subject": policy.task.subject, "body": policy.task.body}
+    if kind == MESSAGE:
+        rule = policy.message
+        about, *rest = [" ".join(str(value_of(r, policy, execution)).split()) for r in (rule.about, *(r for _, r in rule.include))]       # one line each
+        if len(about) < 3:
+            raise Unresolved(f"{rule.about.text()} is too short to tell which lead a message is about")
+        lines = [rule.text, f"Lead: {about}", *(f"{name}: {value}" for (name, _), value in zip(rule.include, rest))]
+        return {"channel": rule.channel, "text": rule.text, "about": about, "message": "\n".join(lines)}
     if kind == OWNER:
         raw = normalize(value_of(policy.owner.ref, policy, execution), "string")
         if policy.owner.routes:
@@ -125,11 +136,12 @@ def _wrote_it(step: Step, name: str, fs: FieldState) -> bool:
             and step.started_at - SKEW <= fs.changed_at <= step.ended_at + SKEW)
 
 
-def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime) -> Reconciliation:
-    """One finding per operation the policy describes."""
+def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
+              skip: tuple[str, ...] = ()) -> Reconciliation:
+    """One finding per operation the policy describes, except those in `skip`."""
     out = Reconciliation(execution)
-    kinds = policy.kinds()
-    covered = {policy.step_for(k) for k in kinds}
+    kinds = [k for k in policy.kinds() if k not in skip]
+    covered = {policy.step_for(k) for k in policy.kinds()}
     out.not_covered = [n for n in execution.known_steps if n not in covered and execution.step(n).state != REPORTED_SUCCESS] if execution.readable else []
 
     def finding(kind: str, state: str, why: str, cls: str = "", **kw) -> Finding:
@@ -196,41 +208,55 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         except Unresolved as e:
             out.findings.append(finding(kind, UNKNOWN, f"what should be there is not known: {e.why}", e.failure_class))
             continue
-        cls, ambiguous = c.classify_step(step)
-        ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name))[1] for e in execution.earlier)     # a retry inherits every doubt
+        cls, ambiguous = c.classify_step(step, kind)
+        ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name), kind)[1] for e in execution.earlier)     # a retry inherits every doubt
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
         detail = ""
         try:
-            state, why, cls2, changes = _judge(kind, policy, execution, step, expected, snapshot, destination,
-                                               operation_key(destination.account_id, execution, policy.name, kind), ambiguous)
+            key = operation_key(destination.account_id, execution, policy.name, kind)
+            state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous) if kind == MESSAGE else
+                                         _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous))
         except DestinationError as e:
-            state, why, cls2, changes, detail = UNKNOWN, f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
+            state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
         f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail)
-        f.human_required |= kind == TASK and state == UNKNOWN and ambiguous
+        f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
-            maybe = execution.likely.get(step.name, "") if kind != TASK and step.name not in execution.steps else ""
+            maybe = execution.likely.get(step.name, "") if kind not in CREATES and step.name not in execution.steps else ""
             if maybe:
                 f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
                                   ", and had it returned nothing, the workflow would have ended there without this step")
             if step.name not in execution.steps and step.name not in execution.due and not maybe:
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                f.reason = f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
                     f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"
+            elif kind == MESSAGE and now - execution.baseline > TOO_OLD:
+                f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
+                f.reason = f"the execution is more than {TOO_OLD.days} days old, and Slack may no longer show a message from then"
             elif not f.recoverable:
                 f.reason += f". {c.CLASSES[cls].title}: {c.CLASSES[cls].strategy}"
             elif wrong:
                 f.recoverable, f.human_required = False, True
-                f.reason = f"HubSpot shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
+                f.reason = f"{place(kind)} shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
         out.findings.append(f)
     _task_owner(out, destination)
+    hold_message(out)
     return out
+
+
+def hold_message(out: Reconciliation) -> None:
+    """People are told only about a record that is right, or that the same plan puts right first."""
+    message = next((f for f in out.findings if f.kind == MESSAGE and f.recoverable), None)
+    other = next((f for f in out.findings if f.kind != MESSAGE and f.verification != COMPLETE and not f.recoverable), None)
+    if message and other:
+        message.verification, message.reason, message.failure_class = UNKNOWN, f"nobody is told yet, because this is not settled: {other.label}. {other.reason}", other.failure_class
+        message.recoverable, message.human_required, message.changes, message.wait_until = False, other.human_required, [], other.wait_until
 
 
 def _task_owner(out: Reconciliation, destination: Destination) -> None:
@@ -302,3 +328,71 @@ def _judge_task(execution: Execution, expected: dict[str, str], snapshot: Snapsh
         return UNKNOWN, ("n8n may have created the task, and HubSpot shows none on the contact. "
                          "Creating it could make a second one, so a person has to look"), c.AMBIGUOUS, []
     return INCOMPLETE, "the contact has no such task, and n8n never got to create it", "", [Change("task", None, expected["subject"])]
+
+
+def _plain(text: str) -> str:
+    """For comparing only: without Slack's marks for bold, italics and so on, without case, and with one kind of apostrophe."""
+    text = unicodedata.normalize("NFC", text).replace("\u2019", "'").replace("\u2018", "'")
+    text = re.sub(r"(?<!\w)[*_~`]+|(?<![*_~`])[*_~`]+(?!\w)", "", text)
+    return "\n".join(" ".join(line.split()) for line in text.splitlines()).casefold()
+
+
+def _mentions(says: str, value: str) -> bool:
+    """`value` as a whole: 555 is not in 15550, nor ada@example.com in ada@example.com.au."""
+    words = r"\s+".join(re.escape(w) for w in value.split())
+    return bool(re.search(r"(?<![\w.%+@/-])(?<!\w')" + words + r"(?![\w@-]|[./]\w)", says))
+
+
+def _about(says: str, value: str) -> str:
+    """Is this lead meant? "yes", "maybe" or "". An address is exact, except inside a path. A name is not: "Ann Lee"
+    can be a part of "Ann Lee Smith", "Smith" of "Smith & Sons", and some scripts put no space between words."""
+    if "@" in value:
+        return "yes" if _mentions(says, value) else "maybe" if _mentions(says.replace("/", " "), value) else ""
+    if value not in " ".join(says.split()):
+        return ""
+    joined = "".join("x" if unicodedata.category(x)[0] == "M" else x for x in says)            # \w leaves out vowel signs
+    alone = any(not re.search(r"[\w&] ?\Z", joined[max(0, m.start() - 2):m.start()]) and not re.match(r" ?[\w&]", joined[m.end():m.end() + 2])
+                for m in re.finditer(re.escape(value), says))
+    return "yes" if alone and _mentions(says, value) else "maybe"
+
+
+def _is_it(m: Message, expected: dict[str, str], key: str) -> str:
+    """Is this the message? "yes", "maybe" (a person has to look) or "". Only an app's message can be a "yes" by its
+    words: a person who writes the same ones may as well be asking where it is."""
+    if m.key == key or marker(key) in m.text:
+        return "yes"
+    says, text, about = _plain(m.text), _plain(expected["text"]), _plain(expected["about"])
+    if text not in " ".join(says.split()):
+        return ""
+    if m.key or marker("") in m.text:        # Dexraflow's own, under another key: only its own line says who it is about
+        return "yes" if _plain(f"Lead: {expected['about']}") in says.split("\n") else ""
+    told = _about(re.sub(r"\s+".join(re.escape(w) for w in text.split()), "|", says), about)
+    return "yes" if told == "yes" and m.by_app and _mentions(says, text) else "maybe" if told else ""
+
+
+def _judge_message(execution: Execution, step: Step, expected: dict[str, str], channel: MessageDestination | None, key: str,
+                   ambiguous: bool) -> tuple[str, str, str, list[Change]]:
+    if channel is None:
+        return UNKNOWN, "no Slack connection is set up here", c.UNSUPPORTED, []
+    messages = channel.messages(expected["channel"], execution.baseline - SKEW)
+    # What Slack told n8n, when this step says so: n8n's own node calls the id `message_timestamp`.
+    said = step.items[0] if step.state == REPORTED_SUCCESS and len(step.items) == 1 else {}
+    sent, where = str(said.get("message_timestamp") or said.get("ts") or ""), said.get("channel")
+    there = [m for m in messages if _is_it(m, expected, key) == "yes" or (sent and m.id == sent and where in (None, expected["channel"]))]
+    if len(there) > 1:
+        return CONFLICTED, f"the channel has {len(there)} such messages already", c.DUPLICATE, []
+    if there:
+        return COMPLETE, "the channel already has the message", "", []
+    if sent and isinstance(where, str) and where != expected["channel"]:
+        return UNKNOWN, f"n8n sent a message to the channel {where[:30]}, which is not the one in the policy", c.UNSUPPORTED, []
+    if sent:
+        return UNKNOWN, "n8n sent the message, and it is not in the channel now. Someone may have deleted it", c.UNSUPPORTED, []
+    if ambiguous:
+        return UNKNOWN, ("n8n may have sent the message, and the channel shows none that fits. "
+                         "Sending it could tell people twice, so a person has to look"), c.AMBIGUOUS, []
+    if any(_is_it(m, expected, key) for m in messages):
+        return UNKNOWN, "a message in the channel may already tell it, or be about another lead. A person has to look", c.UNSUPPORTED, []
+    # Counted, because the approver has to know: one more of them after the approval stops the plan.
+    near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages)
+    return INCOMPLETE, ("the channel has no such message, and n8n never got to send it"
+                        + (f". Please check: {near} other message{'s' if near > 1 else ''} there mention{'' if near > 1 else 's'} this lead" if near else "")), "", [Change("message", None, expected["message"])]

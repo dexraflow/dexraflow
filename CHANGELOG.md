@@ -17,7 +17,7 @@ All notable changes to this project are recorded here. The format follows
   - what stood next in line when another step failed is proposed, also in a workflow that fans out
   - the follow-up task can be recovered after a retry in n8n that failed too
   - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
-  - a follow-up task that was seen in HubSpot and is gone is not made again
+  - a follow-up task that was seen in HubSpot and is gone is not made again, also after the policy is renamed
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
   - a task HubSpot accepted but does not list yet stays open instead of failed, and renaming the
@@ -26,12 +26,20 @@ All notable changes to this project are recorded here. The format follows
   - `detect` says how many executions have not ended, the proposal says when n8n crashed or the
     execution was stopped, and HubSpot's reason for a refused write is shown
   - a new database file can only be read by its user
+  - an error that a disabled step only handed on from an earlier one is not taken for its own
 
 ### Added
 
+- `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
+  A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
+  again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one
+  private Slack channel, with made-up leads. New settings: `SLACK_BOT_TOKEN` and
+  `ALLOWED_WRITE_CHANNELS`, which is empty by default, so nothing can be posted. `dexraflow doctor`
+  checks both without posting. New error codes: DX208 and DX304. Policies without a message work as before.
 - `examples/recovery-lab`: an opt-in script that runs the recovery engine against your own test n8n,
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
-  Dexraflow supports passed on both.
+  Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
+  ten passed in a real test channel.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

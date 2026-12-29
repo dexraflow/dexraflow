@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -17,13 +18,16 @@ import yaml
 
 from ..config import ConfigError
 from ..rules_check import Problem
-from .model import ACTIONS, OWNER, TASK, UPDATE, digest
+from .model import ACTIONS, MESSAGE, OWNER, TASK, UPDATE, digest
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,99}")
 PATH = re.compile(r"([a-z][a-z0-9_]*)((?:\.[A-Za-z0-9_-]+)+)")
 SUBJECT_KEYS = ("hubspot_contact_id", "email", "contact_property")
 MODES = ("approval_required", "read_only")
 TYPES = ("string", "number", "boolean")
+CHANNEL = re.compile(r"[CG][A-Z0-9]{7,20}")          # a Slack channel's id. Not a name, a person or a direct message
+LABEL = re.compile(r"[^\W_][\w ./-]{0,39}")
+MAX_WORDS, MAX_LINES = 200, 10
 # Never set by a recovery: identity, system fields, the owner (it has its own action), and the
 # lifecycle stage, which HubSpot only lets an integration move forward.
 RESERVED = {"email", "hs_object_id", "hubspot_owner_id", "createdate", "lastmodifieddate", "lifecyclestage",
@@ -70,6 +74,15 @@ class TaskRule:
 
 
 @dataclass(frozen=True)
+class MessageRule:
+    step: str
+    channel: str
+    text: str                                 # fixed words, the first line of the message
+    about: Ref                                # what tells which lead a message is about
+    include: tuple[tuple[str, Ref], ...] = () # label -> value, one line each
+
+
+@dataclass(frozen=True)
 class Policy:
     name: str
     version: int
@@ -95,12 +108,15 @@ class Policy:
     correct_mapping: bool
     digest: str = ""
     path: str = field(default="", compare=False)
+    message: MessageRule | None = None
 
     def kinds(self) -> list[str]:
-        return [k for k, on in ((UPDATE, self.fields), (OWNER, self.owner), (TASK, self.task)) if on]
+        """In the order they are done. People are told last, when the record is right."""
+        return [k for k, on in ((UPDATE, self.fields), (OWNER, self.owner), (TASK, self.task), (MESSAGE, self.message)) if on]
 
     def step_for(self, kind: str) -> str:
-        return {UPDATE: self.update_step, OWNER: self.owner and self.owner.step, TASK: self.task and self.task.step}[kind] or ""
+        return {UPDATE: self.update_step, OWNER: self.owner and self.owner.step, TASK: self.task and self.task.step,
+                MESSAGE: self.message and self.message.step}[kind] or ""
 
 
 # ---------------------------------------------------------------- reading
@@ -264,7 +280,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     subject_ref = ref("subject.from", sub.get("from")) if sub.get("from") else Ref("", ("",))
     correlation = ref("subject.correlation", sub["correlation"]) if sub.get("correlation") else None
 
-    o = section("outcome", ("destination", "object", "step", "required_fields", "owner", "task"), ("destination", "object"),
+    o = section("outcome", ("destination", "object", "step", "required_fields", "owner", "task", "message"), ("destination", "object"),
                 top.get("outcome") or {})
     if o.get("destination") and o["destination"] != "hubspot":
         bad("outcome.destination", f"`{o['destination']}` is not supported. Only hubspot is")
@@ -333,8 +349,38 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
             if "{{" in str(t["subject"]) + str(t.get("body", "")):
                 bad("outcome.task.subject", "must be fixed text: templates and expressions are not supported")
             task = TaskRule(words("outcome.task.step", t["step"]), words("outcome.task.subject", t["subject"]), str(t.get("body") or ""))
-    if not (rf or o.get("owner") or o.get("task")) and o:
-        bad("outcome", "names nothing to recover: add `required_fields`, `owner` or `task`")
+
+    message = None
+    if o.get("message") is not None:
+        m = section("outcome.message", ("destination", "step", "channel", "text", "about", "include"), ("destination", "step", "channel", "text", "about"), o["message"])
+        if m.get("destination") not in (None, "", "slack"):
+            bad("outcome.message.destination", f"`{m['destination']}` is not supported. Only slack is")
+        if m.get("channel") not in (None, "") and not CHANNEL.fullmatch(str(m["channel"])):
+            bad("outcome.message.channel", "must be the channel's id, such as C0123456789. Slack shows it at the end of the channel's details")
+        say = " ".join(words("outcome.message.text", m["text"]).split()) if m.get("text") not in (None, "") else ""
+        if say and not any(x.isalnum() for x in say):
+            bad("outcome.message.text", "must have a word in it")
+        if "{{" in say:
+            bad("outcome.message.text", "must be fixed text: templates and expressions are not supported. Put values under `include`")
+        if len(say) > MAX_WORDS:
+            bad("outcome.message.text", f"must be at most {MAX_WORDS} characters")
+        if any(unicodedata.category(x) in ("So", "Sk", "Cs", "Co", "Cn") for x in say):
+            bad("outcome.message.text", "must have no emoji: Slack stores them in another way, so the message could not be recognised")
+        lines_in = m.get("include")
+        if lines_in is not None and (not isinstance(lines_in, dict) or len(lines_in) > MAX_LINES):
+            bad("outcome.message.include", f"must be a list of at most {MAX_LINES} names, each with a value such as source.score")
+            lines_in = None
+        rows = []
+        for k, v in (lines_in or {}).items():
+            if not LABEL.fullmatch(str(k)):
+                bad(f"outcome.message.include.{k}", "is not a name: use letters, digits and spaces, at most 40")
+            rows.append((str(k), ref(f"outcome.message.include.{k}", v)))
+        if m.get("step") and str(m["step"]).strip() in {str(x).strip() for x in (o.get("step"), *(s.get("step") for s in (o.get("owner"), o.get("task")) if isinstance(s, dict))) if x}:
+            bad("outcome.message.step", "is a step that writes to HubSpot. Name the n8n node that sends the Slack message")
+        if m.get("step") and m.get("about"):
+            message = MessageRule(words("outcome.message.step", m["step"]), str(m.get("channel") or ""), say, ref("outcome.message.about", m["about"]), tuple(rows))
+    if not (rf or o.get("owner") or o.get("task") or o.get("message")) and o:
+        bad("outcome", "names nothing to recover: add `required_fields`, `owner`, `task` or `message`")
 
     pre: list[tuple[str, str]] = []
     if top.get("preconditions") is not None:
@@ -374,9 +420,9 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         diff = sorted(set(allowed_fields) ^ wanted)
         bad("recovery.allowed_fields", f"must name exactly the fields in `required_fields`. Different: {', '.join(diff)}")
     for k, _ in pre:
-        if k in wanted and (owner or task):
-            bad(f"preconditions.{k}", "cannot be a precondition here: the plan sets it first, and would then stop itself before the owner or the task")
-    for kind, on in ((UPDATE, fields), (OWNER, owner), (TASK, task)):
+        if k in wanted and (owner or task or message):
+            bad(f"preconditions.{k}", "cannot be a precondition here: the plan sets it first, and would then stop itself before the owner, the task or the message")
+    for kind, on in ((UPDATE, fields), (OWNER, owner), (TASK, task), (MESSAGE, message)):
         if on and kind not in allowed:
             bad("recovery.allowed_actions", f"must include {kind}, because `outcome` asks for it")
         if not on and kind in allowed:
@@ -400,7 +446,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path), []
+                  digest(data), path, message), []
 
 
 # ---------------------------------------------------------------- values

@@ -830,6 +830,7 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `N8N_API_URL`, `N8N_API_KEY` | Your n8n address (ending in `/api/v1`) and a key that can read executions, for `dexraflow recovery` (experimental). | Yes |
 | `HUBSPOT_WRITE_TOKEN` | A second HubSpot key, with the read and write scopes, that only `dexraflow recovery apply` uses, so the main one can be read-only. | Yes |
 | `SLACK_WEBHOOK_URL` | A Slack incoming webhook. Without it, messages are printed in the terminal. | Yes |
+| `SLACK_BOT_TOKEN`, `ALLOWED_WRITE_CHANNELS` | A Slack bot token, and the channel ids `dexraflow recovery apply` may post a missing message to (experimental). Empty: no such message can be sent. | Yes |
 | `LEAD_WEBHOOK_SECRET` | The shared secret of the inbound webhook; the endpoint is off while it is empty. | Yes |
 | `WEBHOOK_PORT` | The inbound webhook's port (default 8010). | Yes |
 | `WEBHOOK_HOST` | The address the inbound webhook listens on (default `127.0.0.1`, this computer only; `0.0.0.0` in the Docker image). | Yes |

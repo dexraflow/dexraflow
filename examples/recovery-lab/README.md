@@ -37,6 +37,27 @@ python examples/recovery-lab/lab.py --hubspot real --account <test account id> -
 The lab stops before the first write unless the account is in `ALLOWED_WRITE_PORTALS`, the key belongs
 to it, and HubSpot says it is a developer test account or a sandbox.
 
+## With Slack messages
+
+`slack_lab.py` tries ten ways a message can go missing, with a real n8n and a simulated HubSpot. It
+needs `credential:create` and `credential:delete` on `N8N_ADMIN_KEY` as well, for a credential with a
+made-up token: n8n's own Slack node asks Slack with it, and Slack refuses. That happens in both modes.
+
+```bash
+python examples/recovery-lab/slack_lab.py                 # a simulated Slack
+```
+
+With a real Slack it **posts at most 10 messages** to one channel, each with "Dexraflow test" in it. One is
+a reply in a thread, and it deletes the message above that reply. Use a private channel only you are in:
+
+```bash
+export SLACK_BOT_TOKEN=
+export ALLOWED_WRITE_CHANNELS=<channel id>
+python examples/recovery-lab/slack_lab.py --slack real --channel <channel id>
+```
+
+The ids of its messages are in a `.messages.json` file next to the results, noted as they are posted. Those messages stay until you delete them.
+
 ## Afterwards
 
 - If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It

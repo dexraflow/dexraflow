@@ -62,15 +62,21 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
     "DX207": (CREDENTIALS, "The mail server did not take the message",
               "The login, an address or the port is wrong, or the server offers no encrypted connection with a valid certificate.",
               "Check the EMAIL_ settings in .env against your mail provider's page. The port is usually 587 or 465."),
+    "DX208": (CREDENTIALS, "Slack rejected the bot token",
+              "SLACK_BOT_TOKEN was mistyped or revoked, or the app was removed from the workspace.",
+              "Copy the Bot User OAuth Token from the app's OAuth & Permissions page into SLACK_BOT_TOKEN in .env, then run `dexraflow doctor`."),
     "DX301": (PERMISSIONS, "The HubSpot token lacks a scope",
               "The HubSpot app was created without a permission this feature needs.",
               "Add the scope named above to the app in HubSpot, then run `dexraflow doctor`."),
     "DX302": (PERMISSIONS, "The write guard refused a change",
-              "The account id is not listed in ALLOWED_WRITE_PORTALS, so Dexraflow may not change that CRM.",
-              "Add the account id to ALLOWED_WRITE_PORTALS in .env once you want Dexraflow to act there."),
+              "The account id is not listed in ALLOWED_WRITE_PORTALS, or the Slack channel is not in ALLOWED_WRITE_CHANNELS, so Dexraflow may not write there.",
+              "Add the account id to ALLOWED_WRITE_PORTALS, or the channel id to ALLOWED_WRITE_CHANNELS, in .env once you want Dexraflow to act there."),
     "DX303": (PERMISSIONS, "A valid approval is needed",
               "The plan was not approved, its approval expired, or something it relies on changed since.",
               "Run `dexraflow recovery plan` again, review the proposal and approve it."),
+    "DX304": (PERMISSIONS, "The Slack app may not read or post in the channel",
+              "The app was not invited to the channel, the channel id is wrong, or the app lacks a scope.",
+              "Invite the app to the channel, and give it chat:write and groups:history (channels:history for a public channel). Then run `dexraflow doctor`."),
     "DX401": (RATE_LIMIT, "The service is limiting requests",
               "Too many requests were made in a short time, by Dexraflow or by other tools on the same account.",
               "Nothing is needed: the skipped items are picked up on the next run. If it happens every run, run less often or lower `lookback_days`."),
@@ -110,7 +116,7 @@ _PATTERNS = [
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 _URL = re.compile(r"(https?://[A-Za-z0-9.-]+(?::\d+)?)(/[^\s\"'<>)\]]*)?")
 _HOST = re.compile(r"host='([A-Za-z0-9.-]+)'")
-SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "api.anthropic.com": "the AI provider"}
+SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "slack.com": "Slack", "api.anthropic.com": "the AI provider"}
 
 
 def secret_values() -> list[str]:

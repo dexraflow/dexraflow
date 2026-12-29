@@ -8,7 +8,8 @@ from dexraflow.recovery.engine import RecoveryEngine
 from dexraflow.recovery.hubspot import HubSpotDestination
 from dexraflow.recovery.ledger import Ledger
 from dexraflow.recovery.n8n import N8nEvidence
-from dexraflow.testing.recovery_sim import SimHubSpot, SimN8n
+from dexraflow.recovery.slack import SlackChannels
+from dexraflow.testing.recovery_sim import SimHubSpot, SimN8n, SimSlack
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "recovery"
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
@@ -24,6 +25,7 @@ class World:
     def __init__(self, tmp_path, example="qualification.yaml", allowed=("4242",)):
         self.now, self.slept, self.tmp = T0 + timedelta(hours=1), [], tmp_path
         self.hubspot, self.n8n = SimHubSpot(lambda: self.now), SimN8n(lambda: self.now)
+        self.slack, self.channels = SimSlack(lambda: self.now), {"C0123456789"}
         self.path = tmp_path / "policy.yaml"
         self.path.write_text((EXAMPLES / example).read_text(encoding="utf-8"), encoding="utf-8")
         self.allowed, self.db = set(allowed), tmp_path / "ledger.db"
@@ -53,7 +55,8 @@ class World:
             self.now += timedelta(seconds=s)
         crm = HubSpotCRM("made-up", "4242", allowed_writes=self.allowed, session=self.hubspot)
         return RecoveryEngine(N8nEvidence("https://n8n.example.com/api/v1", "made-up", session=self.n8n),
-                              HubSpotDestination(crm, read_only=not writes), ledger or self.ledger, clock=lambda: self.now, sleep=sleep)
+                              HubSpotDestination(crm, read_only=not writes), ledger or self.ledger, clock=lambda: self.now, sleep=sleep,
+                              channel=SlackChannels("xoxb-made-up", self.channels if writes else set(), read_only=not writes, session=self.slack))
 
     def look(self, eid="7001"):
         return self.engine(writes=False).inspect(self.policy, eid).findings

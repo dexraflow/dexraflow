@@ -1,0 +1,120 @@
+{
+ "date": "2026-12-29T20:38:09+00:00",
+ "commit": "v0.4.0-50-g6b75e1c-dirty",
+ "n8n": {
+  "real": true,
+  "version": "2.50.21"
+ },
+ "slack": {
+  "real": true,
+  "environment": "one private test channel"
+ },
+ "hubspot": {
+  "real": false
+ },
+ "verification": "conversations.history read without Dexraflow's code after each scenario",
+ "posts": 9,
+ "scenarios": [
+  {
+   "scenario": "t01",
+   "name": "a failed update kept the message from being sent",
+   "result": "pass",
+   "expected": "the fields are repaired first, then the message is sent once; without the channel in the guard nothing is written",
+   "observed": "guard empty: refused, DX302: Write refused (send_channel_message): the Slack channel the channel is not in ALLOWED_WRITE_CHANNELS; then recovered, 1 message, word for word as approved, with its id in the metadata; a second apply posted nothing",
+   "n8n_execution": "374",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t02",
+   "name": "Slack refused n8n's message",
+   "result": "pass",
+   "expected": "n8n's own Slack node was refused by Slack (made-up token), so the message is sent once",
+   "observed": "n8n recorded: Slack error response: \"invalid_auth\"; recovered, 1 message",
+   "n8n_execution": "375",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t03",
+   "name": "n8n's message arrived, its answer was lost",
+   "result": "pass",
+   "expected": "n8n's message arrived although its answer was lost, so nothing is sent",
+   "observed": "VERIFIED_COMPLETE: the channel already has the message",
+   "n8n_execution": "376",
+   "posts_by_dexraflow": 0,
+   "posts": 0
+  },
+  {
+   "scenario": "t04",
+   "name": "n8n's message was lost",
+   "result": "pass",
+   "expected": "n8n may have sent it and the channel shows nothing: a person has to look, also after the settle time",
+   "observed": "UNKNOWN: n8n may have sent the message, and the channel shows none that fits. Sending it could tell people twice, so a person has to look",
+   "n8n_execution": "377",
+   "posts_by_dexraflow": 0,
+   "posts": 0
+  },
+  {
+   "scenario": "t05",
+   "name": "the answer to Dexraflow's post is lost",
+   "result": "pass",
+   "expected": "Slack's answer to Dexraflow is lost: the message is found by its id and not sent again",
+   "observed": "first apply recovered, second recovered, 1 message",
+   "n8n_execution": "378",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t06",
+   "name": "crash right after the post",
+   "result": "pass",
+   "expected": "after a crash right behind the post, the next apply only reads",
+   "observed": "recovered, 1 message",
+   "n8n_execution": "379",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t07",
+   "name": "four workers at once",
+   "result": "pass",
+   "expected": "of four workers one posts",
+   "observed": "['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503'], 1 message",
+   "n8n_execution": "380",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t08",
+   "name": "a mention and a link in a value",
+   "result": "pass",
+   "expected": "a mention and a labelled link in a value arrive as plain characters",
+   "observed": "recovered, 1 message. Slack stored: Region: &lt;!here&gt; &amp; &lt;https://example.com|click here&gt;",
+   "n8n_execution": "381",
+   "posts_by_dexraflow": 1,
+   "posts": 1
+  },
+  {
+   "scenario": "t09",
+   "name": "the message was deleted",
+   "result": "pass",
+   "expected": "a message that was deleted is not sent again, also when its thread keeps a placeholder",
+   "observed": "Slack shows ['tombstone'] in its place; UNKNOWN: n8n sent the message, and it is not in the channel now. Someone may have deleted it",
+   "n8n_execution": "382",
+   "posts_by_dexraflow": 0,
+   "posts": 1
+  },
+  {
+   "scenario": "t10",
+   "name": "Dexraflow's own request never arrives",
+   "result": "pass",
+   "expected": "Dexraflow's own request is lost: it is not called recovered, and not sent a second time",
+   "observed": "first apply unresolved, second refused, DX303, no message",
+   "n8n_execution": "383",
+   "posts_by_dexraflow": 0,
+   "posts": 0
+  }
+ ],
+ "note": "Dexraflow itself was unchanged since commit 6b75e1c; -dirty is the lab and the simulator only"
+}

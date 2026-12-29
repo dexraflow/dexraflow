@@ -7,7 +7,8 @@ time zone. Every line says pass, warn or fail; a warn or a fail adds the cause a
 It is read-only. It creates, changes and sends nothing:
   * HubSpot: it asks which scopes the key has and which account it belongs to.
   * Slack: it only checks that Slack's server answers from this machine. The webhook is not
-    used, so nothing is posted. `--send-test` posts one test message, and only then.
+    used, so nothing is posted. `--send-test` posts one test message, and only then. With a bot
+    token it asks who the bot is, and reads one message of each channel it may post to.
   * Storage: it takes the database's write lock and lets go again, without writing.
   * AI: it asks the provider for its list of models, which costs nothing.
 
@@ -352,6 +353,36 @@ def check_slack(f: Facts, http: Any, send_test: bool) -> None:
         _line(f, FAIL, "Slack", f"did not take the test message (HTTP {r.status_code}).", "DX501" if r.status_code >= 500 else "DX203")
 
 
+def check_slack_bot(f: Facts, http: Any) -> None:
+    """The bot that `dexraflow recovery` uses. Only reads, and only warns: nothing else needs it."""
+    from .config import allowed_write_channels
+    from .recovery.destinations import DestinationError
+    from .recovery.slack import SlackChannels
+    token, channels = os.environ.get("SLACK_BOT_TOKEN") or "", sorted(allowed_write_channels())
+    if not token.strip():
+        if channels:
+            _line(f, WARN, "Slack bot", "is not set up: ALLOWED_WRITE_CHANNELS is filled in, but SLACK_BOT_TOKEN is not.", "DX102")
+        return
+    bot = SlackChannels(token, session=http)
+    try:
+        bot.check_account()
+    except DestinationError as e:
+        _line(f, WARN, "Slack bot", f"could not be checked: {e}.", e.code)
+        return
+    if bot.scopes is not None and "chat:write" not in bot.scopes:
+        _line(f, WARN, "Slack bot", "lacks the scope chat:write, so it cannot post.", "DX304")
+    else:
+        _line(f, PASS, "Slack bot", "has a valid token.")
+    if not channels:
+        _line(f, PASS, "Setting ALLOWED_WRITE_CHANNELS", "is empty, so a recovery cannot post to Slack. That is the safe start.")
+    for i, channel in enumerate(channels, 1):
+        try:
+            bot.can_read(channel)
+            _line(f, PASS, f"Slack channel {i} of {len(channels)}", "can be read, and a recovery may post there. Nothing was posted.")
+        except DestinationError as e:
+            _line(f, WARN, f"Slack channel {i} of {len(channels)}", f"cannot be read: {e}.", e.code)
+
+
 def check_storage(f: Facts) -> None:
     path = db_path()
     if str(path) == ":memory:":
@@ -541,6 +572,7 @@ def examine(*, http: Any = None, send_test: bool = False, ai_probe: Callable[[st
     check_scopes(f)
     if network:
         check_slack(f, http, send_test)
+        check_slack_bot(f, http)
     check_storage(f)
     check_ai(f, ai_probe if network else None)
     check_clock(f, date)

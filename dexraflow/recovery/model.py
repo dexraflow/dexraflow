@@ -21,10 +21,22 @@ NONE, AWAITING, APPROVED, RECOVERING = "NONE", "AWAITING_APPROVAL", "APPROVED", 
 RECOVERED, RECOVERY_FAILED, REJECTED = "RECOVERED", "RECOVERY_FAILED", "REJECTED"
 RECOVERY_STATES = (NONE, AWAITING, APPROVED, RECOVERING, RECOVERED, RECOVERY_FAILED, REJECTED)
 
-# The three corrections that exist
+# The four corrections that exist
 UPDATE, OWNER, TASK = "update_contact_properties", "assign_contact_owner", "create_follow_up_task"
-ACTIONS = (UPDATE, OWNER, TASK)
-SIDE_EFFECTS = {UPDATE: "idempotent", OWNER: "idempotent", TASK: "creates a record"}
+MESSAGE = "send_channel_message"
+ACTIONS = (UPDATE, OWNER, TASK, MESSAGE)
+SIDE_EFFECTS = {UPDATE: "idempotent", OWNER: "idempotent", TASK: "creates a record", MESSAGE: "creates a record"}
+CREATES = (TASK, MESSAGE)            # sent again, these would be there twice
+PLACE = {MESSAGE: "Slack"}           # where the outcome of an action is seen. HubSpot for all the others
+
+
+def place(kind: str) -> str:
+    return PLACE.get(kind, "HubSpot")
+
+
+def words_of(expected: dict) -> str:
+    """The fixed words by which a task or a message is recognised: its subject, or its first line."""
+    return str(expected.get("subject") or expected.get("text") or "")
 
 
 _FRACTION = re.compile(r"\.(\d{1,9})(?=$|[Zz+-])")
@@ -177,6 +189,16 @@ class Task:
     body: str = ""
     created_at: datetime | None = None
     status: str = ""
+
+
+@dataclass
+class Message:
+    """One message of a channel, as plain text, whoever sent it."""
+    id: str
+    text: str                            # one line per part, so that what is not said together does not look so
+    key: str = ""                        # the operation Dexraflow sent it for
+    by_app: bool = True                  # False: a person typed it
+    quoted: str = ""                     # the text of an older message that this one only shows
 
 
 # ---------------------------------------------------------------- operations and plans

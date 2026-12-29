@@ -23,13 +23,15 @@ from . import alerts
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .model import COMPLETE, INCOMPLETE, REPORTED_SUCCESS, UNKNOWN, Execution
+from .model import COMPLETE, INCOMPLETE, MESSAGE, REPORTED_SUCCESS, UNKNOWN, Execution, place
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
 WITH_PLAN = ("show", "approve", "reject", "cancel", "apply")
 EXIT_UNSURE, EXIT_FOUND = 4, 5
 SCOPE = "Dexraflow repairs the HubSpot record. It does not resume or change the n8n workflow."
+SCOPE_SLACK = "Dexraflow repairs the HubSpot record and sends the missing Slack message. It does not resume or change the n8n workflow."
+SCOPE_ONLY_SLACK = "Dexraflow sends the missing Slack message. It does not resume or change the n8n workflow."
 DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "report", "purge")
 
 
@@ -78,6 +80,19 @@ def _need(a: argparse.Namespace, *names: str) -> None:
         raise DexraflowError("DX602", f"`dexraflow recovery {a.action}` needs {' and '.join(missing)}")
 
 
+def _written(body: dict) -> list[str]:
+    """The services a plan writes to."""
+    return list(dict.fromkeys(place(a["kind"]) for a in body["actions"]))
+
+
+def _scope(services: list[str]) -> str:
+    return SCOPE if "Slack" not in services else SCOPE_SLACK if "HubSpot" in services else SCOPE_ONLY_SLACK
+
+
+def _where(body: dict) -> str:
+    return " and ".join({"HubSpot": "the contact in HubSpot", "Slack": "the channel in Slack"}[x] for x in _written(body))
+
+
 # ---------------------------------------------------------------- running
 def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = input, engine: Any = None) -> int:
     if a.action == "demo":
@@ -96,10 +111,12 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
         from .engine import RecoveryEngine
         from .hubspot import HubSpotDestination
         from .n8n import N8nEvidence
+        from .slack import SlackChannels
         nothing: Any = None
         remote = a.action not in DATABASE_ONLY
         engine = RecoveryEngine(N8nEvidence.from_env() if remote else nothing,
-                                HubSpotDestination.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else nothing, L.Ledger(db_path()))
+                                HubSpotDestination.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else nothing, L.Ledger(db_path()),
+                                channel=SlackChannels.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None)
     by = (a.by or "").strip() or getpass.getuser()
     if a.action == "inspect":
         _need(a, "execution_id")
@@ -121,8 +138,8 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
         if a.action == "apply":
             return cmd_apply(engine, n, a.dry_run, a.json, out)
         p = engine.reject(n, by, text(a.reason or ""), cancel=a.action == "cancel")
-        out(json.dumps({"plan": f"RP-{n}", "status": p["status"]}) if a.json else f"RP-{n} is closed. Whether it was written is not known: check the contact in HubSpot." if p["status"] == L.UNRESOLVED else
-            f"RP-{n} is {p['status']}. Nothing was written to HubSpot.")
+        out(json.dumps({"plan": f"RP-{n}", "status": p["status"]}) if a.json else f"RP-{n} is closed. Whether it was written is not known: check {_where(p['body'])}." if p["status"] == L.UNRESOLVED else
+            f"RP-{n} is {p['status']}. Nothing was written to {' or '.join(_written(p['body']))}.")
         return 0
     if a.action == "purge":
         if not 1 <= a.days <= 3650:
@@ -190,7 +207,7 @@ def _found(result: Any) -> list[str]:
     rows = []
     for f in result.findings:
         word, tone = MARK[f.verification]
-        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}." + (f" HubSpot said: {text(f.detail, 300)}" if f.detail else ""))
+        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
         if f.wait_until:
@@ -218,9 +235,10 @@ def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out:
         return _code([r])
     out(ui.heading(f"What n8n says about execution {text(r.execution.id)} ({r.execution.status})"))
     out("\n".join(_steps(r.execution)) if r.execution.readable else f"  Its detail cannot be read: {r.execution.why_unreadable}.")
-    out("\n" + ui.heading(f"What HubSpot shows{f' (contact {r.object_id})' if r.object_id else ''}"))
+    slack = any(f.kind == MESSAGE for f in r.findings)
+    out("\n" + ui.heading(f"What HubSpot{' and Slack show' if slack else ' shows'}{f' (contact {r.object_id})' if r.object_id else ''}"))
     out("\n".join(_found(r)))
-    out("\nRead-only: nothing was written to HubSpot or n8n.")
+    out(f"\nRead-only: nothing was written to HubSpot{', Slack' if slack else ''} or n8n.")
     if any(f.recoverable for f in r.findings):
         out(ui.next_line(f"dexraflow recovery plan --execution-id {text(r.execution.id)} --policy {text(policy.path)}", "propose a correction"))
     return _code([r])
@@ -232,7 +250,7 @@ def _alert(engine: Any, policy: Any, found: list, complete: bool, notifier: Any,
     from ..notify import ConsoleNotifier
     problems: list = []
     try:
-        problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds()}, after, engine.clock() - timedelta(hours=hours))
+        problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds() if k != MESSAGE}, after, engine.clock() - timedelta(hours=hours))
         due = alerts.due(problems, engine.ledger, after, alerts.channel_name(notifier))
         if not due:
             sure = complete and all(r.execution.fetched and not any(f.execution_state == REPORTED_SUCCESS and f.verification == UNKNOWN for f in r.findings)
@@ -334,26 +352,36 @@ def proposal(p: dict) -> list[str]:
             out.append(f"  create the task {shown(a['expected']['subject'])}" + (f" for owner {text(a['task_owner'])}" if a.get("task_owner") else ", without an owner"))
             if a["expected"]["body"]:
                 out.append(f"  with the note {shown(a['expected']['body'])}")
-        for x in a["changes"] if a["kind"] != "create_follow_up_task" else []:
+        if a["kind"] == MESSAGE:
+            out.append(f"  post to the Slack channel {text(a['expected']['channel'])}:")
+            out += [f"    {shown(line)}" for line in a["expected"]["message"].split("\n")]
+            out.append("  and a last line that says Dexraflow sent it, with the id by which it is found again")
+        for x in a["changes"] if a["kind"] not in ("create_follow_up_task", MESSAGE) else []:
             out.append(f"  {x['field']}: {shown(str(x['before'])) if x['before'] else 'empty'} -> {shown(x['after'])}")
         out += [f"  {'Why it is needed':<18} {text(a['explanation'], 260)}.", f"  {'What went wrong':<18} {cls.title}. {text('; '.join(a['evidence']), 260)}",
                 f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
-    out += ["", ui.heading("Why this is considered safe"),
-            "  HubSpot was read directly, and shows these values missing and unchanged since the execution started.",
-            "  No later execution is about this contact. All of it is checked again right before writing,",
-            "  and any difference stops the plan. HubSpot has no conditional write, so a change in the",
-            "  moment between that last check and the write would not be seen."]
+    slack, crm = bool(b.get("channel")), any(a["kind"] != MESSAGE for a in b["actions"])
+    out += ["", ui.heading("Why this is considered safe")]
+    if crm:
+        out.append("  HubSpot was read directly, and shows these values missing and unchanged since the execution started.")
+    if slack:
+        out += ["  The Slack channel was read from the start of the execution, and has no such message. n8n's record shows",
+                "  that it was never sent. If the answer to our own request is lost, it is looked for, not sent again."]
+    out += ["  No later execution is about this contact. All of it is checked again right before writing,"]
+    out += (["  and any difference stops the plan. HubSpot has no conditional write, so a change in the",
+             "  moment between that last check and the write would not be seen."] if crm else
+            ["  and any difference stops the plan."])
     if b["preconditions"]:
         out.append(f"  It also requires: {', '.join(f'{k} = {text(v)}' for k, v in b['preconditions'])}.")
     if b["remaining"] or b["not_covered"]:
         out += ["", ui.heading("Not fixed by this plan")] + [f"  {r['label']}: {text(r['why'], 260)}." for r in b["remaining"]]
         out += [f"  n8n step {text(n)}: did not finish, and the policy does not cover it." for n in b["not_covered"]]
-    out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.CLASSES[a["failure_class"]].defect for a in b["actions"])]
+    out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for a in b["actions"])]
     if p["approval"]:
         out += ["", f"Approved by {text(p['approval']['by'])} at {p['approval']['at'][:16]} UTC, valid until {p['approval']['expires_at'][:16]} UTC."]
     if p["result"]:
         out += ["", f"Outcome: {text(p['result'], 300)}."]
-    return out + ["", f"Code of exactly this plan: {p['digest'][:12]}", SCOPE]
+    return out + ["", f"Code of exactly this plan: {p['digest'][:12]}", _scope(_written(b))]
 
 
 def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False) -> int:
@@ -363,7 +391,7 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
         return 0 if plan or not _code([result]) else EXIT_UNSURE
     if plan is None:
         done = _code([result]) == 0
-        out(ui.verdict("Nothing to recover: HubSpot shows every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
+        out(ui.verdict(f"Nothing to recover: HubSpot{' and Slack show' if policy.message else ' shows'} every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
         out("\n".join(_found(result)))
         return 0 if done else EXIT_UNSURE
     out("\n".join(proposal(plan)))
@@ -376,8 +404,10 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
         out(ui.next_line(f"dexraflow recovery approve RP-{plan['id']}", "review and decide"))
     if notify and new:
         from ..notify import get_notifier
-        sent = get_notifier().send(f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({ui.plural(len(plan['body']['actions']), 'change')} to one "
-                                   f"HubSpot contact, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`")
+        slack = sum(x["kind"] == MESSAGE for x in plan["body"]["actions"])
+        crm = len(plan["body"]["actions"]) - slack
+        what = f"{ui.plural(crm, 'change')} to one HubSpot contact{' and 1 Slack message' if slack else ''}" if crm else "1 Slack message about one HubSpot contact"
+        sent = get_notifier().send(f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({what}, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`")
         out("The channel was told." if sent else "The message could not be sent. The plan is stored all the same.")
     return 0
 
@@ -423,18 +453,19 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
     if as_json:
         out(json.dumps({"plan": f"RP-{n}", **r}, indent=2))
     else:
+        body = engine.ledger.plan(n)["body"]
         good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
-        out(ui.verdict(f"RP-{n}: " + {L.DONE: "recovered, and verified in HubSpot.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
-                                     L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. Please check the contact by hand.",
+        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {' and '.join(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
+                                     L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") else "Please check the contact") + " by hand.",
                                      L.APPLYING: "sent, but not verified yet."}[r["status"]], ui.GOOD if good else ui.WARN if unsure else ui.BAD))
         if r.get("note"):
             out(f"  {r['note']}")
         for x in r["results"]:
-            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}" + (f". HubSpot said: {text(x['detail'], 300)}" if x.get("detail") else ""))
+            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}" + (f". {x['place']} said: {text(x['detail'], 300)}" if x.get("detail") else ""))
         if r["status"] == L.APPLYING:
             out(ui.next_line(f"dexraflow recovery apply RP-{n}", "only reads: it checks what the first one did"))
-            out(f"  If it can never be checked, look at the contact and close the plan: dexraflow recovery cancel RP-{n}")
-        out(SCOPE)
+            out(f"  If it can never be checked, look at {_where(body)} and close the plan: dexraflow recovery cancel RP-{n}")
+        out(_scope(_written(body)))
     return 0 if r["status"] in (L.DONE, L.NOT_NEEDED) else 1 if r["status"] == L.FAILED else EXIT_UNSURE
 
 
@@ -481,7 +512,8 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     for o in ops:
         k = c.CLASSES.get(o.get("failure_class") or "")
         if k and k.defect:
-            defects[(o.get("workflow_id"), o["step"], k.title, k.defect)] = defects.get((o.get("workflow_id"), o["step"], k.title, k.defect), 0) + 1
+            seen = (o.get("workflow_id"), o["step"], k.title, c.defect(k.name, o["kind"]))
+            defects[seen] = defects.get(seen, 0) + 1
     rows = [{"workflow": w, "step": s, "cause": t, "fix": d, "seen": n} for (w, s, t, d), n in defects.items()]
     if as_json:
         out(json.dumps({"records_repaired": repaired, "still_open": still, "workflow_defects": rows}, indent=2))
@@ -493,5 +525,5 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
         out(ui.heading(title))
         out("\n".join(f"  {line(r)}" for r in items) or "  none")
         out("")
-    out(SCOPE)
+    out(_scope([place(o["kind"]) for o in ops]))
     return 0

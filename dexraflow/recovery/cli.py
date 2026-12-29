@@ -288,7 +288,7 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
         problems, told = _alert(engine, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
-            out(json.dumps({"complete": complete, "executions": [_as_json(r) for r in found], **more}, indent=2))
+            out(json.dumps({"complete": complete, "unfinished": engine.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
         else:
             open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
             out(ui.verdict(f"{ui.plural(len(found), 'execution')} looked at in the last {a.lookback_hours} hours, {len(open_ones)} not confirmed complete.",
@@ -298,6 +298,10 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
                 out("\n".join(_found(r)))
             if not complete:
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
+            if engine.unfinished:
+                out(f"\n{ui.plural(engine.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
+            if not found:
+                out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not a.include_success:
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
             if channel:
@@ -308,6 +312,9 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
 
 
 # ---------------------------------------------------------------- the proposal
+ENDED = {"canceled": "stopped by hand before it ended", "crashed": "cut off by a crash of n8n"}
+
+
 def proposal(p: dict) -> list[str]:
     b = p["body"]
     rp = f"RP-{p['id']}"
@@ -315,7 +322,8 @@ def proposal(p: dict) -> list[str]:
         return [f"{rp}: {p['status']}. Its values were removed by `recovery purge`."]
     w = b["workflow"]
     out = [ui.heading(f"{rp}: proposed recovery ({p['status'].replace('_', ' ')})"),
-           f"  {'Workflow':<18} {text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}",
+           f"  {'Workflow':<18} {text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}"
+           + (f", which was {ENDED[w['status']]}" if w.get("status") in ENDED else ""),
            f"  {'Record':<18} HubSpot contact {b['record']['id']} in account {b['record']['account']}",
            f"  {'Policy':<18} {b['policy']['name']}, version {b['policy']['version']}", "",
            ui.heading("What already worked (not repeated)")] + [f"  {text(s)}" for s in b["succeeded"] or ["nothing"]]

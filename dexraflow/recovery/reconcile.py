@@ -18,6 +18,7 @@ from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 OWNER_FIELD = "hubspot_owner_id"
 MAX_SHOWN = 1000                        # an approver has to be able to read every value whole
 SKEW = timedelta(minutes=2)             # the two services' clocks may differ by this much
+READ_CLASS = {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}
 LABEL = {UPDATE: "Update contact properties", OWNER: "Assign the owner", TASK: "Create the follow-up task"}
 
 
@@ -176,7 +177,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
-        return all_unknown(f"HubSpot could not be read: {e}", {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}.get(e.kind, c.TRANSIENT))
+        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT))
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -202,7 +203,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             state, why, cls2, changes = _judge(kind, policy, execution, step, expected, snapshot, destination,
                                                operation_key(destination.account_id, execution, policy.name, kind), ambiguous)
         except DestinationError as e:
-            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e}", c.TRANSIENT, []
+            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), []
         cls = cls2 or ("" if state == COMPLETE else cls)
         f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [])
         f.human_required |= kind == TASK and state == UNKNOWN and ambiguous
@@ -221,7 +222,28 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.recoverable, f.human_required = False, True
                 f.reason = f"HubSpot shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
         out.findings.append(f)
+    _task_owner(out, destination)
     return out
+
+
+def _task_owner(out: Reconciliation, destination: Destination) -> None:
+    """A follow-up task that nobody will see is not a recovery."""
+    task = next((f for f in out.findings if f.kind == TASK and f.recoverable), None)
+    if not task:
+        return
+    rule = next((f for f in out.findings if f.kind == OWNER), None)
+    known = rule and (rule.recoverable or rule.verification == COMPLETE)
+    who, why, cls = rule.expected.get(OWNER_FIELD) if rule and known else out.owner_id, "", c.INVALID_INPUT
+    if rule and not known and not who:
+        why = "it is not known who should own the task: " + rule.reason
+    elif who and not (rule and rule.recoverable):           # one that is about to be assigned was checked already
+        try:
+            if who not in destination.active_owners():
+                why = f"the contact's owner {who} is not an active HubSpot owner, so nobody would see the task"
+        except DestinationError as e:
+            why, cls = f"HubSpot could not say whether the contact's owner is active: {e}", READ_CLASS.get(e.kind, c.TRANSIENT)
+    if why:
+        task.verification, task.reason, task.failure_class, task.recoverable, task.human_required, task.changes = UNKNOWN, why, cls, False, c.CLASSES[cls].human, []
 
 
 def _judge(kind: str, policy: Policy, execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot,

@@ -23,6 +23,7 @@ import requests
 
 from ..crm.base import CRMError, MissingScope, WriteRefused
 from ..crm.hubspot import API, TASK_TO_CONTACT, HubSpotCRM, HubSpotError, scopes_from_error
+from ..errors import mask
 from ..util import utcnow
 from .destinations import (AUTH, INVALID, NOT_FOUND, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE, Destination,
                            DestinationError, Match)
@@ -53,7 +54,8 @@ def _translate(e: Exception, action: str) -> DestinationError:
             return DestinationError(PERMISSION, f"the HubSpot token lacks {', '.join(scopes_from_error(e.body, action)) or 'a scope'}", code="DX301")
         kind = {401: AUTH, 404: NOT_FOUND, 429: RATE_LIMITED}.get(e.status or 0)
         kind = kind or (UNAVAILABLE if e.status is None or e.status >= 500 or e.status in (408, 423) else INVALID)
-        return DestinationError(kind, str(e), e.ambiguous or e.status == 408, e.code, e.wait)   # 408: it may have arrived
+        said = e.body.get("message") if kind == INVALID and isinstance(e.body, dict) else None      # names the property and the rule it broke
+        return DestinationError(kind, f"{e}: {mask(str(said), emails=True)[:300]}" if said else str(e), e.ambiguous or e.status == 408, e.code, e.wait)   # 408: it may have arrived
     return DestinationError(UNAVAILABLE, str(e))
 
 

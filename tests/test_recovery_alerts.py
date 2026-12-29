@@ -224,7 +224,7 @@ def test_without_notify_nothing_is_sent_or_added(w, channel):
     a = main_cli._parser().parse_args(["recovery", "detect", "--policy", str(w.path), "--json"])
     said = []
     cli.run(a, out=said.append, engine=w.engine(writes=False))
-    assert set(json.loads(said[0])) == {"complete", "executions"} and channel.sent == []
+    assert set(json.loads(said[0])) == {"complete", "unfinished", "executions"} and channel.sent == []
 
 
 def test_the_history_shows_the_alert_and_the_report_the_count(w, channel):

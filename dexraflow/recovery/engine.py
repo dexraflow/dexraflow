@@ -25,6 +25,8 @@ from .sources import EvidenceSource, EvidenceUnavailable, Listing
 NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
 VERIFY_WAITS = (1.0, 3.0)      # seconds between the reads that check a write
 MAX_WAIT = 30.0
+FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this
+LOOKS = 3
 RETRY_CHAIN = 10
 NOT_OURS = "it is in HubSpot now, but nothing shows that Dexraflow wrote it"
 MAY_ARRIVE = "someone else made this task, and Dexraflow's may still be on its way. Run this again after the settle time"
@@ -51,6 +53,8 @@ class RecoveryEngine:
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep):
         self.source, self.destination, self.ledger, self.clock, self.sleep = source, destination, ledger, clock, sleep
         self._account_ok = False
+        self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
+        self._looked = clock()
         self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`
         self._begun: dict[str, tuple[datetime | None, str | None]] = {}                  # when an execution started, and what it retries
 
@@ -124,7 +128,7 @@ class RecoveryEngine:
         newer: tuple[str, str, str] | None = None
         for f in result.findings:
             if f.verification == INCOMPLETE and f.recoverable:
-                stop = self._already_tried(f, policy)
+                stop = self._already_tried(f, policy, execution, result.object_id or "")
                 if stop is None:
                     newer = newer or self._newer(policy, execution)
                     stop = newer if newer[0] else None
@@ -135,7 +139,7 @@ class RecoveryEngine:
                 continue
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
                                policy_digest=policy.digest, connector=execution.connector, destination=self.destination.name,
-                               account=self.destination.account_id, object="contact", object_id=result.object_id, side_effect=SIDE_EFFECTS[f.kind])
+                               account=self.destination.account_id, object="contact", object_id=result.object_id, root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
         return result
 
     def _check_account(self) -> None:
@@ -146,12 +150,12 @@ class RecoveryEngine:
                 raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._account_ok = True
 
-    def _already_tried(self, f: Finding, policy: Policy) -> tuple[str, str, str] | None:
+    def _already_tried(self, f: Finding, policy: Policy, execution: Execution, object_id: str) -> tuple[str, str, str] | None:
         """A finished operation is never repeated, and a create that may have worked never sent again."""
         tried = self.ledger.attempts(f.key)
         if (self.ledger.operation(f.key) or {}).get("recovery") == RECOVERED:
             return CONFLICTED, "Dexraflow already recovered this once, and HubSpot was changed since. It is not repeated", c.CONCURRENT
-        if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in tried):
+        if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(object_id, execution.workflow_id, execution.root_id or execution.id))):
             return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
@@ -170,6 +174,10 @@ class RecoveryEngine:
             return UNKNOWN, f"later executions could not be checked: {e}", c.TRANSIENT
         if not found.complete:
             return UNKNOWN, f"there are more than {NEWER_LIMIT} later executions, too many to rule out a newer value", c.UNSUPPORTED
+        unsaved = next((e.unsaved for e in (*found.executions, execution) if e.unsaved), "")
+        if unsaved:
+            return UNKNOWN, (f"n8n is told not to save the {unsaved} executions of this workflow, so a later one about this contact "
+                             "cannot be ruled out. Save them in the workflow's settings"), c.UNSUPPORTED
         subject = subject_of(policy, execution)
         family, doubt = {execution.id, *(e.id for e in execution.earlier)}, None
         known = set(family)
@@ -212,6 +220,8 @@ class RecoveryEngine:
 
     @staticmethod
     def _why_unclear(policy: Policy, execution: Execution, other: Execution) -> str:
+        if not other.finished:
+            return f"it has not finished (n8n says {other.status})"
         if not other.readable:
             return other.why_unreadable
         if not policy.correlation:
@@ -251,6 +261,7 @@ class RecoveryEngine:
         start = self.clock() - timedelta(hours=lookback_hours)
         found = self.source.executions(policy.workflow_id, start, limit)
         out = []
+        self.unfinished = sum(e.status in ("new", "running", "waiting") for e in found.executions)
         todo = [e for e in found.executions if e.status not in ("new", "running", "waiting") and (include_success or e.status != "success")]
         if len(todo) > 1:
             self._read_ahead(policy.workflow_id, start)
@@ -310,7 +321,7 @@ class RecoveryEngine:
         body = {
             "policy": {"name": policy.name, "version": policy.version, "digest": policy.digest, "path": str(Path(policy.path).resolve()), "mode": policy.mode},
             "workflow": {"connector": ex.connector, "id": ex.workflow_id, "name": ex.workflow_name, "version": ex.workflow_version, "fingerprint": ex.fingerprint,
-                         "execution_id": ex.id, "started_at": ex.started_at.isoformat()},
+                         "execution_id": ex.id, "status": ex.status, "started_at": ex.started_at.isoformat()},
             "record": {"destination": self.destination.name, "account": self.destination.account_id, "object": "contact", "id": result.object_id},
             "succeeded": [s.name for s in ex.steps.values() if s.state == REPORTED_SUCCESS] + [f"{f.label} (verified in HubSpot)" for f in result.findings if f.verification == COMPLETE],
             "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
@@ -451,6 +462,7 @@ class RecoveryEngine:
                     self.destination.check_writable(a["kind"])
                 except DestinationError as e:
                     raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+            looked = self.clock()
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"])
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
@@ -461,7 +473,7 @@ class RecoveryEngine:
                     raise Refused(f"RP-{plan_id} no longer fits: {why}")
             if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,)):
                 raise Refused(f"RP-{plan_id} was changed by someone else in the meantime")
-            return self._execute(plan, policy, fresh.execution, token)
+            return self._execute(plan, policy, fresh.execution, token, looked)
 
     def _still_approved(self, plan: dict) -> None:
         a = plan["approval"] or {}
@@ -494,10 +506,10 @@ class RecoveryEngine:
         """Read HubSpot again, just before or just after a write."""
         return self._compare(action, plan, reconcile(policy, execution, self.destination, self.clock()), strict)
 
-    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str) -> dict:
+    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> dict:
         results: list[dict] = []
         for a in plan["body"]["actions"]:
-            outcome, why, wrote = self._perform(a, plan, policy, execution, token)
+            outcome, why, wrote, looked = self._perform(a, plan, policy, execution, token, looked)
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             self.ledger.set_recovery(a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
@@ -521,11 +533,32 @@ class RecoveryEngine:
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
 
-    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str) -> tuple[str, str, bool]:
-        """One correction: (outcome, why, whether a request was sent)."""
+    def _last_look(self, a: dict, plan: dict, policy: Policy, execution: Execution, looked: datetime) -> tuple[str, str, datetime]:
+        """What HubSpot shows right before a write, and when n8n was last asked for later executions.
+        Waiting out a rate limit can take minutes, and a person or a newer execution can change the
+        contact in that time. So a look that took long is not used."""
+        for _ in range(LOOKS):
+            if self.clock() - looked > FRESH:
+                looked = self.clock()
+                later = self._newer(policy, execution)
+                if later[0]:
+                    return "changed" if later[0] == CONFLICTED else "unknown", later[1], looked
+            before = self.clock()
+            state, why = self._look(a, plan, policy, execution, strict=True)
+            if state != "ready" or self.clock() - before <= FRESH:
+                return state, why, looked
+        return "unknown", "HubSpot answered too slowly to be sure that nothing changed in the meantime", looked
+
+    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> tuple[str, str, bool, datetime]:
+        """One correction: (outcome, why, whether a request was sent, when n8n was last asked)."""
+        outcome = self._attempt(a, plan, policy, execution, token, looked)
+        return (*outcome, self._looked)
+
+    def _attempt(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> tuple[str, str, bool]:
         wrote = False
         while True:
-            state, why = self._look(a, plan, policy, execution, strict=True)      # the last read before the write
+            state, why, looked = self._last_look(a, plan, policy, execution, looked)
+            self._looked = looked
             if state == "done":
                 return "not_needed", why, wrote         # only refused tries came before, so someone else did it
             if state != "ready":
@@ -581,6 +614,8 @@ class RecoveryEngine:
             return "unverified", f"the write was sent, but HubSpot could not be read back: {why}"
         if sure and state == "changed":
             return "failed", f"HubSpot accepted the write, but shows something else now: {why}"
+        if sure and a["kind"] == TASK:          # creating it again is the one thing that must not happen
+            return "unverified", "HubSpot accepted the task, but does not list it on the contact yet. Run this again after the settle time: it only looks"
         if sure:
             return "failed", "HubSpot accepted the write, but it does not show"
         return "unresolved", "no answer came back, and HubSpot does not show the change. This plan does not send it again"

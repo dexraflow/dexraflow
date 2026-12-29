@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, Finding, digest
+from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -39,6 +39,11 @@ INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "u
 class Ledger:
     def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
         self.path, self._clock, self._lock = str(path), clock, threading.RLock()
+        try:
+            if self.path != ":memory:" and not Path(self.path).exists():      # it will hold contact values: for this user only
+                os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+        except OSError:
+            pass                                # sqlite says what is wrong with the path
         try:
             self._c = sqlite3.connect(self.path, check_same_thread=False, timeout=10, isolation_level=None)
             self._c.executescript("""
@@ -209,6 +214,15 @@ class Ledger:
     def attempts(self, op_key: str) -> list[dict]:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
+
+    def task_attempts(self, object_id: str, workflow_id: str, root_id: str) -> list[dict]:
+        """Every attempt to create a task on this record for this execution, under any operation key: a renamed
+        policy or another spelling of n8n's address gives a new key, and the task may exist all the same."""
+        keys = [r[0] for r in self._c.execute(
+            "select key from recovery_operations where json_extract(data, '$.kind')=? and json_extract(data, '$.object_id')=? "
+            "and json_extract(data, '$.workflow_id')=? and coalesce(json_extract(data, '$.root_id'), json_extract(data, '$.execution_id'))=?",
+            (TASK, object_id, workflow_id, root_id))]
+        return [a for k in keys for a in self.attempts(k)]
 
     def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
         """Note the write before it is sent. None when this worker no longer holds the record: it

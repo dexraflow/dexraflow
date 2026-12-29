@@ -322,6 +322,7 @@ BEGUN = {"Webhook": {"email": "ada@example.com"}, "Enrich": {"email": "ada@examp
 def test_a_branch_that_was_not_taken_is_not_missing_however_the_execution_ended(full, status):
     e = by_hand(full, "7001", {**BEGUN, "Qualified?": LEAD}, status, [*NODES[:4], "Qualified?", *NODES[4:], "Send rejection"])
     next(n for n in e["workflowData"]["nodes"] if n["name"] == "Qualified?")["type"] = "n8n-nodes-base.if"
+    e["data"]["resultData"]["runData"]["Qualified?"][0]["data"]["main"] = [[], [{"json": LEAD}]]       # it left on the other output
     full.now += timedelta(hours=2)
     assert all((f.verification, f.recoverable) == (UNKNOWN, False) for f in full.look())
 

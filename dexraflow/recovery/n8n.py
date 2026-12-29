@@ -36,15 +36,17 @@ ERROR_CHARS = 300
 STATUSES = ("canceled", "crashed", "error", "new", "running", "success", "unknown", "waiting")
 _STATUS_IN_TEXT = re.compile(r"\b(?:status code|HTTP|code)\s*:?\s*([45]\d\d)\b", re.I)
 # Nodes that may stop on purpose: what comes after them is not known to have been wanted.
-_BRANCHES = ("if", "switch", "filter", "splitInBatches", "compareDatasets", "removeDuplicates", "limit", "itemLists", "stopAndError",
-             "textClassifier", "sentimentAnalysis")
+_BRANCHES = ("if", "switch", "filter", "splitInBatches", "compareDatasets", "removeDuplicates", "limit", "itemLists", "stopAndError")
 # Nodes that hand on an item whenever they get one, so what comes after them was wanted. Every other
 # node may hand on nothing: a Code node, a search, a community node.
-_PASS_ON = ("set", "noOp", "wait", "dateTime", "crypto", "renameKeys", "aggregate", "respondToWebhook", "emailSend")
+_PASS_ON = ("set", "noOp", "dateTime", "crypto", "renameKeys", "aggregate", "respondToWebhook", "emailSend")
 # These do when they write. n8n leaves an operation out when it is the node's default: "" where that is a write.
 _WRITERS = {"hubspot": True, "salesforce": True, "pipedrive": True, "zohoCrm": True, "slack": True, "gmail": True, "telegram": True, "twilio": True,
             "microsoftOutlook": True, "microsoftTeams": True, "discord": False, "googleSheets": False, "airtable": False, "notion": False, "sendGrid": False}
 _WRITES = re.compile(r"^(create|update|upsert|append|add|insert|post|send|reply)", re.I)
+_ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a person decides whether it goes on
+_UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
+_SHORT_WAIT = 3600
 # Nodes that can do several things before they fail.
 _OPAQUE = ("executeWorkflow", "code", "function", "functionItem", "executeCommand", "ssh")
 _PLACEHOLDER = "isArtificialRecoveredEventItem"
@@ -110,8 +112,13 @@ def _fetches(node: dict) -> bool:
 
 
 def _passes_on(node: dict) -> bool:
-    """Does this node always hand on an item, so that what follows it was meant to run?"""
+    """Does this node always hand on an item, and soon, so that what follows it was meant to run?"""
     kind, p = _kind(node), _parameters(node)
+    if kind in _BRANCHES or node.get("onError") == "continueErrorOutput" or _ASKS.search(str(p.get("operation") or "")):
+        return False
+    if kind == "wait":                      # for an approval, a form or a far date is not "goes on"
+        amount = p.get("amount", 1)
+        return p.get("resume", "timeInterval") == "timeInterval" and isinstance(amount, (int, float)) and amount * _UNITS.get(p.get("unit", "hours"), 86400) <= _SHORT_WAIT
     if node.get("alwaysOutputData") or kind in _PASS_ON:
         return True
     if kind == "httpRequest":
@@ -139,6 +146,13 @@ def _put_out(runs: dict, name: str, output: int, run: int | None = None) -> int 
         if isinstance(main, list):
             counts.append(len(main[output] or []) if output < len(main) else 0)
     return max(counts, default=None)
+
+
+def _gave(runs: dict, name: str, output: int) -> int | None:
+    """What a node that ended well handed on over one output. A Wait node that is still waiting, or
+    was cancelled while it did, shows its input there: that is not handed on."""
+    ended = [r for r in runs.get(name) or [] if r.get("executionStatus", "success") == "success"]
+    return _put_out({name: ended}, name, output)
 
 
 def _handed(runs: dict, run: dict, feeds: list[tuple[str, int]]) -> int | None:
@@ -183,7 +197,9 @@ def _several(workflow: dict, runs: dict) -> set[str]:
     kinds = {str(n.get("name")): _kind(n) for n in workflow.get("nodes") or [] if isinstance(n, dict)}
     queue = [n for n in out if kinds.get(n) != "aggregate"]
     while queue:                    # what did not run because of one of them would have been handed as many
-        for b in after.get(queue.pop(), ()):
+        a = queue.pop()
+        counted = set() if a in inside else {b for i, nexts in enumerate(links.get(a, [])) if _gave(runs, a, i) is not None for b in nexts}
+        for b in after.get(a, set()) - counted:         # where n8n shows what it put out, that was counted above
             if b not in runs and b not in out:
                 out.add(b)
                 if kinds.get(b) != "aggregate":
@@ -211,36 +227,37 @@ def _step(name: str, runs: list[dict]) -> Step:
     return step
 
 
-def _due(workflow: dict, steps: dict[str, Step], status: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
-    """The nodes that did not run although a failed one, or the point where the execution was cut
-    off, leads to them. Three groups: those certainly wanted; those behind a request that failed and
-    could also have returned nothing (with its name); and those behind a node that can choose not to
-    go on (with its name). An execution that ended well skipped its nodes on purpose."""
+def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """The nodes that did not run although the workflow was on its way to them when it stopped.
+    Three groups: those certainly wanted; those behind a request that could also have returned
+    nothing (with its name); and those behind a node that can choose not to go on, or did (with its
+    name). An execution that ended well skipped its nodes on purpose.
+
+    A node that ended well shows what it handed on, output by output: what follows an output with an
+    item was next in line, what follows an empty one was not wanted. Of a node that failed or never
+    ran only its type tells."""
     if status == "success":
         return set(), {}, {}
     links = _links(workflow)
     nodes = {str(n.get("name")): n for n in workflow.get("nodes") or [] if isinstance(n, dict)}
-    cut_off = status in ("crashed", "canceled")
     found: dict[str, tuple[int, str]] = {}
-    queues: tuple[list, list, list] = ([(name, "") for name, s in steps.items() if s.state == FAILED or cut_off and (s.items or s.state != REPORTED_SUCCESS)], [], [])
+    queues: tuple[list, list, list] = ([(name, "") for name in steps], [], [])
     for rank, queue in enumerate(queues):               # the certain ones first: a node reached twice counts as those
         while queue:
             name, culprit = queue.pop()
-            node, done, outputs, now = nodes.get(name, {}), steps.get(name), links.get(name) or [], rank
+            node, outputs = nodes.get(name, {}), links.get(name) or []
             if node.get("disabled"):                    # n8n hands everything straight through, on the first output
                 outputs = outputs[:1]
+                likely = 0
             else:
-                handed_on = done and done.state == REPORTED_SUCCESS and done.items
-                if _kind(node) in _BRANCHES or any(outputs[1:]) or not (handed_on or _passes_on(node) or _fetches(node)):
-                    now = 2
-                elif not handed_on and not _passes_on(node):
-                    now = max(rank, 1)
-            if now > rank:
-                culprit = name
-            for after in (x for out in outputs for x in out):
-                if after not in found and after not in steps:
-                    found[after] = now, culprit
-                    queues[now].append((after, culprit))
+                likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
+            for i, nexts in enumerate(outputs):
+                gave = _gave(runs, name, i)
+                now = max(rank, likely if gave is None else 0 if gave else 2)
+                for after in nexts:
+                    if after not in found and after not in steps:
+                        found[after] = now, name if now > rank else culprit
+                        queues[now].append((after, found[after][1]))
     found = {n: x for n, x in found.items() if not nodes.get(n, {}).get("disabled")}
     return {n for n, (r, _) in found.items() if r == 0}, {n: who for n, (r, who) in found.items() if r == 1}, {n: who for n, (r, who) in found.items() if r == 2}
 
@@ -283,7 +300,7 @@ def _normalize(raw: dict, instance: str) -> Execution:
     runs = result.get("runData") if isinstance(result, dict) else None
     if isinstance(runs, dict):
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
-        ex.due, ex.likely, ex.blocked = _due(workflow, ex.steps, status)
+        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status)
         ex.several = _several(workflow, runs)
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
@@ -380,10 +397,11 @@ class N8nEvidence(EvidenceSource):
         """The executions since then, newest first. n8n's list leaves out what is running. An
         execution can move on between two requests, so they are made in the order it moves: waiting,
         queued, running, and the list last. It is then in at least one of the answers."""
-        lists = [self._page_through({"workflowId": workflow_id, "status": status}, limit, detail) for status in _UNFINISHED]
+        after = {"startedAfter": since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+        lists = [self._page_through({"workflowId": workflow_id, "status": status, **({} if status == "new" else after)}, limit, detail)
+                 for status in _UNFINISHED]                 # one that is queued has no start yet
         going = [e for x in lists for e in x.executions if e.started_at is None or e.started_at >= since]
-        out = self._page_through({"workflowId": workflow_id, "startedAfter": since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")},
-                                 limit, detail)
+        out = self._page_through({"workflowId": workflow_id, **after}, limit, detail)
         out.complete = out.complete and all(x.complete for x in lists)
         there = {e.id for e in out.executions}
         out.executions = [e for e in {e.id: e for e in going}.values() if e.id not in there] + out.executions

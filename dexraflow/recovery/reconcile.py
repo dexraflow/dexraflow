@@ -145,8 +145,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                               .get(step.state, f"n8n: no reliable record of {step.name!r}"))
         return f
 
-    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN) -> Reconciliation:
-        out.findings = [finding(k, state, why, cls) for k in kinds]
+    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN, detail: str = "") -> Reconciliation:
+        out.findings = [finding(k, state, why, cls, detail=detail) for k in kinds]
         return out
 
     # 1. Is this evidence something to build on?
@@ -177,7 +177,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
-        return all_unknown(f"HubSpot could not be read: {e.full}", READ_CLASS.get(e.kind, c.TRANSIENT))
+        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail)
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -199,20 +199,22 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         cls, ambiguous = c.classify_step(step)
         ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name))[1] for e in execution.earlier)     # a retry inherits every doubt
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
+        detail = ""
         try:
             state, why, cls2, changes = _judge(kind, policy, execution, step, expected, snapshot, destination,
                                                operation_key(destination.account_id, execution, policy.name, kind), ambiguous)
         except DestinationError as e:
-            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e.full}", READ_CLASS.get(e.kind, c.TRANSIENT), []
+            state, why, cls2, changes, detail = UNKNOWN, f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
-        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [])
+        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail)
         f.human_required |= kind == TASK and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
             maybe = execution.likely.get(step.name, "") if kind != TASK and step.name not in execution.steps else ""
             if maybe:
-                f.evidence.append(f"please check: {maybe!r} failed, and had it returned nothing, the workflow would have ended there without this step")
+                f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
+                                  ", and had it returned nothing, the workflow would have ended there without this step")
             if step.name not in execution.steps and step.name not in execution.due and not maybe:
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED

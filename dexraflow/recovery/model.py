@@ -124,8 +124,11 @@ class Execution:
 
     @property
     def reuses_old_steps(self) -> bool:
-        """Some output comes from another execution, which this one does not name."""
-        return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) for s in self.steps.values())
+        """Some output comes from another execution, which this one does not name. A retry copies the
+        steps that worked, with their old times: those are known from the execution it retries."""
+        known = {(n, s.started_at) for e in self.earlier for n, s in e.steps.items()}
+        return bool(self.started_at) and any(s.started_at and s.started_at < self.started_at - timedelta(seconds=1) and (n, s.started_at) not in known
+                                             for n, s in self.steps.items())
 
     @property
     def finished(self) -> bool:
@@ -200,6 +203,7 @@ class Finding:
     evidence: list[str] = field(default_factory=list)
     recovery: str = NONE
     wait_until: datetime | None = None
+    detail: str = ""                     # the destination's own words about a failed read: shown, never stored
 
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:

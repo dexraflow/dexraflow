@@ -144,13 +144,23 @@ class Ledger:
         return [self._op(r) for r in self._c.execute(
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations order by updated_at desc")]
 
-    def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "") -> None:
+    @staticmethod
+    def _held(c: sqlite3.Connection, held: tuple[int, str] | None) -> bool:
+        """Does this worker still hold the record, and is its plan still being applied? One that was
+        suspended for hours can have been replaced, and must not touch what came after it."""
+        return held is None or bool(c.execute("select 1 from recovery_plans p, recovery_claims k where p.id=? and p.status=? and k.token=?",
+                                              (held[0], APPLYING, held[1])).fetchone())
+
+    def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
         with self._tx() as c:
+            if not self._held(c, held):
+                return False
             row = c.execute("select data from recovery_operations where key=?", (key,)).fetchone()
             if reason and row:                  # the reason from before the write is no longer true
                 c.execute("update recovery_operations set data=? where key=?", (json.dumps({**json.loads(row[0]), "reason": reason}), key))
             c.execute("update recovery_operations set recovery_state=?, verification_state=coalesce(?, verification_state), updated_at=? where key=?",
                       (state, verification, self._now(), key))
+        return True
 
     # -- plans --------------------------------------------------------------------
     def add_plan(self, body: dict) -> tuple[dict, bool]:
@@ -202,15 +212,18 @@ class Ledger:
     def plans(self) -> list[dict]:
         return [self.plan(r[0]) for r in self._c.execute("select id from recovery_plans order by id desc").fetchall()]
 
-    def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None, **detail: Any) -> bool:
+    def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,
+             event: str = "", held: tuple[int, str] | None = None, **detail: Any) -> bool:
         """Change a plan's status, but only from one of the given ones. False when another
         process was first."""
         with self._tx() as c:
+            if not self._held(c, held):
+                return False
             n = c.execute(f"update recovery_plans set status=?, updated_at=?, result=coalesce(?, result), approval=coalesce(?, approval) "
                           f"where id=? and status in ({','.join('?' * len(only_from))})",
                           (to, self._now(), result, json.dumps(approval) if approval else None, plan_id, *only_from)).rowcount
             if n:
-                self._event(c, f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
+                self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
 
     # -- attempts -----------------------------------------------------------------
@@ -218,25 +231,30 @@ class Ledger:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
-    def task_attempts(self, workflow_id: str, family: set[str], step: str, subject: str) -> list[dict]:
+    def attempted(self, attempt: dict, op_key: str) -> dict:
+        """The action of the plan an attempt was made for. {} when it was purged."""
+        r = self._c.execute("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
+        return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
+
+    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str) -> list[dict]:
         """Every attempt to create this task for this execution or a retry of it, under any key: a renamed policy
         or another spelling of n8n's address gives a new key, and the task may exist all the same."""
         out = []
         for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (TASK,)).fetchall():
             o = self.operation(key) or {}
-            if o.get("workflow_id") != workflow_id or (o.get("root_id") or o.get("execution_id")) not in family:
+            if o.get("workflow_id") != workflow_id or (o.get("root_id") or o.get("execution_id")) not in family or o.get("account", account) != account:
                 continue
-            other = (o.get("expected") or {}).get("subject")
-            if o.get("step") != step and other and other != subject:        # another step's task. After a purge that is not known
-                continue
-            out += self.attempts(key)
+            for x in self.attempts(key):
+                a = self.attempted(x, key)          # what was sent. The policy may ask for another task by now
+                if not a or a["step"] == step or a["expected"].get("subject") == subject:
+                    out.append(x)
         return out
 
     def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
         """Note the write before it is sent. None when this worker no longer holds the record: it
         was suspended for hours, and another command took over or closed the plan."""
         with self._tx() as c:
-            if not c.execute("select 1 from recovery_plans p, recovery_claims k where p.id=? and p.status=? and k.token=?", (plan_id, APPLYING, token)).fetchone():
+            if not self._held(c, (plan_id, token)):
                 return None
             n = c.execute("insert into recovery_attempts (op_key, plan_id, action, started_at, result) values (?,?,?,?,?)",
                           (op_key, plan_id, action, self._now(), INTENT)).lastrowid

@@ -1,0 +1,275 @@
+{
+ "id": "149",
+ "finished": false,
+ "mode": "webhook",
+ "retryOf": null,
+ "retrySuccessId": null,
+ "status": "canceled",
+ "createdAt": "2026-12-29T14:59:23.807Z",
+ "startedAt": "2026-12-29T14:59:23.810Z",
+ "stoppedAt": "2026-12-29T14:59:26.590Z",
+ "deletedAt": null,
+ "workflowId": "2l1EeFBQphiUoK9u",
+ "waitTill": null,
+ "workflowVersionId": "41cb65fe-bae6-4e24-8e98-350fadc39ce4",
+ "data": {
+  "version": 1,
+  "startData": {},
+  "resultData": {
+   "runData": {
+    "Webhook": [
+     {
+      "startTime": 1798556363815,
+      "executionIndex": 0,
+      "source": [],
+      "hints": [],
+      "executionTime": 1,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "params": {},
+           "query": {},
+           "body": {
+            "email": "ada@example.com",
+            "qualification_score": 87
+           },
+           "executionMode": "production"
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Create contact": [
+     {
+      "startTime": 1798556363819,
+      "executionIndex": 1,
+      "source": [
+       {
+        "previousNode": "Webhook",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 7,
+      "executionStatus": "success",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ],
+    "Approval": [
+     {
+      "startTime": 1798556363834,
+      "executionIndex": 2,
+      "source": [
+       {
+        "previousNode": "Create contact",
+        "previousNodeOutput": 0,
+        "previousNodeRun": 0
+       }
+      ],
+      "hints": [],
+      "executionTime": 8,
+      "metadata": {
+       "resumeUrl": "http://localhost:5678/webhook-waiting/149?signature=94c0110420b6a3648cfe394bcb1551fba24d0d6183371802e7ac08e675e5ab8d"
+      },
+      "executionStatus": "waiting",
+      "data": {
+       "main": [
+        [
+         {
+          "json": {
+           "id": "50",
+           "properties": {
+            "email": ""
+           }
+          },
+          "pairedItem": {
+           "item": 0
+          }
+         }
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "lastNodeExecuted": "Approval",
+   "error": {
+    "name": "ManualExecutionCancelledError",
+    "level": "warning",
+    "shouldReport": false,
+    "tags": {},
+    "extra": {
+     "executionId": "149"
+    },
+    "timestamp": 1798556366574,
+    "context": {},
+    "functionality": "regular",
+    "reason": "manual",
+    "message": "The execution was cancelled manually"
+   }
+  },
+  "binaryDataAccess": []
+ },
+ "customData": {},
+ "workflowData": {
+  "id": "2l1EeFBQphiUoK9u",
+  "name": "Dexraflow lab record gate 1798556362",
+  "nodes": [
+   {
+    "id": "Webhook",
+    "name": "Webhook",
+    "webhookId": "dxrec-gate-1798556362",
+    "type": "n8n-nodes-base.webhook",
+    "typeVersion": 2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "multipleMethods": false,
+     "httpMethod": "POST",
+     "path": "dxrec-gate-1798556362",
+     "authentication": "none",
+     "responseMode": "onReceived",
+     "contentTypeNotice": "",
+     "options": {}
+    }
+   },
+   {
+    "id": "Create contact",
+    "name": "Create contact",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/contact",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   },
+   {
+    "id": "Approval",
+    "name": "Approval",
+    "type": "n8n-nodes-base.wait",
+    "typeVersion": 1.1,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "resume": "webhook",
+     "incomingAuthentication": "none",
+     "webhookNotice": "",
+     "httpMethod": "GET",
+     "responseCode": 200,
+     "responseMode": "onReceived",
+     "limitWaitTime": false,
+     "options": {}
+    },
+    "webhookId": "9cdc126c-2d6e-4574-853c-ce82c587491d"
+   },
+   {
+    "id": "Update qualification",
+    "name": "Update qualification",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "curlImport": "",
+     "method": "POST",
+     "url": "https://api.example.com/ok",
+     "authentication": "none",
+     "provideSslCertificates": false,
+     "sendQuery": false,
+     "sendHeaders": false,
+     "sendBody": true,
+     "contentType": "json",
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify($json) }}",
+     "options": {},
+     "infoMessage": ""
+    }
+   }
+  ],
+  "connections": {
+   "Webhook": {
+    "main": [
+     [
+      {
+       "node": "Create contact",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Create contact": {
+    "main": [
+     [
+      {
+       "node": "Approval",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Approval": {
+    "main": [
+     [
+      {
+       "node": "Update qualification",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  },
+  "nodeGroups": []
+ }
+}

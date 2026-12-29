@@ -190,7 +190,7 @@ def _found(result: Any) -> list[str]:
     rows = []
     for f in result.findings:
         word, tone = MARK[f.verification]
-        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}.")
+        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}." + (f" HubSpot said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
         if f.wait_until:

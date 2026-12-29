@@ -21,6 +21,7 @@ from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, FAILED, INCOMPLETE, UNKNOWN, Execution, Step, StepError, digest
 from dexraflow.recovery.n8n import normalize
 from dexraflow.recovery.sources import EvidenceUnavailable
+from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import AFTER, BEFORE, Fault
 
 DATA = Path(__file__).parent / "data" / "n8n"
@@ -107,6 +108,30 @@ def test_what_comes_after_a_code_node_is_not_known_to_have_been_wanted():
     assert "Create follow-up task" not in e.due and "Only outside EMEA" in e.due
 
 
+def test_after_a_fan_out_what_stood_next_in_line_was_wanted():
+    e = recorded("fan_out_failed")
+    assert e.step("Update qualification").state == FAILED and not e.due
+    raw = json.loads((DATA / "fan_out_failed.json").read_text(encoding="utf-8"))
+    for name in ("Assign owner", "Create follow-up task"):                      # n8n goes from top to bottom: had the failure come first
+        del raw["data"]["resultData"]["runData"][name]
+    assert normalize(raw, "n8n.example.com").due == {"Assign owner", "Create follow-up task"}
+
+
+def test_a_retry_that_copied_the_steps_that_worked_knows_where_they_come_from():
+    first, second = recorded("retry_first"), recorded("retry_second")
+    assert second.retry_of == first.id and second.step("Create contact").started_at == first.step("Create contact").started_at
+    assert second.reuses_old_steps
+    second.earlier.append(first)
+    assert not second.reuses_old_steps
+
+
+def test_an_approval_that_was_never_given_is_not_jumped():
+    e = recorded("approval_canceled")
+    raw = json.loads((DATA / "approval_canceled.json").read_text(encoding="utf-8"))
+    assert raw["data"]["resultData"]["runData"]["Approval"][0]["data"]["main"][0]                         # n8n shows an item there all the same
+    assert not e.due and e.blocked == {"Update qualification": "Approval"}
+
+
 def test_the_workflow_says_when_successes_are_not_saved():
     assert recorded("success_not_saved").unsaved == "successful" and recorded("code_node").unsaved == ""
 
@@ -178,6 +203,76 @@ def test_a_disabled_node_hands_everything_through(full):
     assert full.look()[2].verification == UNKNOWN
     off["disabled"] = True
     assert full.look()[2].verification == INCOMPLETE
+
+
+@pytest.mark.parametrize("type_, parameters, wanted", [
+    ("wait", {"resume": "webhook"}, False), ("wait", {"resume": "form"}, False), ("wait", {"resume": "specificTime"}, False),
+    ("wait", {"amount": 30, "unit": "days"}, False), ("wait", {"amount": "={{ $json.x }}", "unit": "minutes"}, False), ("wait", {"amount": 5, "unit": "minutes"}, True),
+    ("slack", {"operation": "sendAndWait"}, False), ("emailSend", {"operation": "sendAndWait"}, False), ("emailSend", {}, True)])
+def test_a_gate_before_the_task_is_not_jumped(full, type_, parameters, wanted):
+    gate = node(full.ran(nodes=[*NODES[:-1], "Gate", NODES[-1]]), "Gate")
+    gate["type"], gate["parameters"] = f"n8n-nodes-base.{type_}", parameters
+    task = full.look()[2]
+    assert task.recoverable is wanted and (wanted or "'Gate' comes before it" in task.reason)
+
+
+@pytest.mark.parametrize("status", ["error", "canceled", "crashed"])
+@pytest.mark.parametrize("type_", ["n8n-nodes-base.if", "@n8n/n8n-nodes-langchain.textClassifier", "n8n-nodes-base.httpRequest"])
+@pytest.mark.parametrize("taken", [0, 1])
+def test_the_output_an_item_left_on_tells_what_was_wanted(full, status, type_, taken):
+    """The other output leads nowhere, so the drawing of the workflow alone would not show it."""
+    e = full.ran(nodes=[*NODES[:4], "Router", *NODES[4:]], failing=None, status=status)
+    router = node(e, "Router")
+    router.update(type=type_, onError="continueErrorOutput")
+    e["data"]["resultData"]["runData"]["Router"] = [{"startTime": int((T0 + timedelta(seconds=9)).timestamp() * 1000), "executionTime": 1, "executionStatus": "success",
+                                                    "source": [{"previousNode": "Create contact"}], "data": {"main": [[{"json": {"id": "555"}}] if i == taken else [] for i in (0, 1)]}}]
+    update, owner, task = full.look()
+    assert update.recoverable is owner.recoverable is (taken == 0)
+    assert task.recoverable is (taken == 0 and status == "error")                  # a cut-off execution may have made it
+
+
+def test_a_fan_out_is_recovered_whole(full):
+    e = full.ran()
+    links = e["workflowData"]["connections"]
+    links["Create contact"]["main"] = [[{"node": n, "type": "main", "index": 0} for n in NODES[4:]]]
+    del links["Update qualification"], links["Assign owner"]
+    assert all(f.recoverable for f in full.look())
+    assert full.engine().apply(full.approved()["id"])["status"] == L.DONE and len(tasks(full)) == 1
+
+
+def test_the_task_is_recovered_after_a_retry_that_failed_too(full):
+    first = full.ran()
+    second = full.ran("7002", started=T0 + 5 * MIN, retryOf="7001", mode="retry")
+    rows, old = (x["data"]["resultData"]["runData"] for x in (second, first))
+    for name in NODES[:4]:
+        rows[name][0]["startTime"] = old[name][0]["startTime"]                     # as a real n8n does: retry_second.json
+    assert all(f.recoverable for f in full.look("7002"))
+    first["data"]["resultData"]["runData"]["Create follow-up task"] = [{"startTime": 1, "executionTime": 1, "executionStatus": "error", "error": {"code": "ECONNRESET"}}]
+    assert not full.look("7002")[2].recoverable                                     # a doubt of the first one still counts
+
+
+def test_a_step_behind_a_finished_reducer_has_one_item(full):
+    nodes = [*NODES[:4], "Notes", "Summarise", *NODES[4:]]
+    e = full.ran(nodes=nodes, failing=None, status="canceled")
+    rows = e["data"]["resultData"]["runData"]
+    rows["Notes"] = [{**rows["Create contact"][0], "data": {"main": [[{"json": {"n": i}} for i in range(4)]]}, "source": [{"previousNode": "Create contact"}]}]
+    rows["Summarise"] = [{**rows["Create contact"][0], "source": [{"previousNode": "Notes"}]}]
+    assert full.look()[0].recoverable
+    rows["Summarise"][0].update(executionStatus="error", data=None, error={"message": "x"})
+    assert "handled several items" in full.look()[0].reason
+
+
+def test_many_old_waiting_executions_do_not_get_in_the_way(w, monkeypatch):
+    monkeypatch.setattr("dexraflow.recovery.engine.NEWER_LIMIT", 5)
+    for i in range(8):
+        w.ran(str(6000 + i), started=T0 - timedelta(days=3), status="waiting")
+    w.ran()
+    assert w.look()[0].recoverable
+
+
+def test_a_lookup_that_never_ran_is_not_said_to_have_failed(full):
+    node(full.ran(nodes=[*NODES[:5], "Fetch rep", *NODES[5:]]), "Fetch rep")["parameters"] = {}
+    assert "'Fetch rep' comes before it and did not run" in full.look()[1].evidence[-1]
 
 
 def test_a_failed_lookup_allows_an_update_with_a_note_but_never_a_task(full):
@@ -442,6 +537,103 @@ def test_an_approval_from_before_the_upgrade_still_counts(w):
     w.ledger._c.execute("update recovery_plans set data=?, digest=? where id=?", (json.dumps(body), digest(body), plan["id"]))
     again, _, new = w.engine(writes=False).plan(w.policy, "7001")
     assert again["id"] == plan["id"] and not new
+
+
+def test_a_task_seen_at_the_start_is_not_made_when_a_later_read_misses_it(full):
+    full.ran()
+    plan, answer = full.approved(), full.hubspot.answer
+    full.hubspot.add_task("555", "Follow up with the new lead")
+    writes = []
+
+    def lagging(method, path, kw):
+        if method == "PATCH":
+            writes.append(path)
+        if len(writes) == 2 and "associations/tasks" in path:
+            return type(answer("GET", "/account-info/v3/details", {}))(200, {"results": []})
+        return answer(method, path, kw)
+    full.hubspot.answer = lagging
+    result = full.engine().apply(plan["id"])
+    assert len(tasks(full)) == 1 and result["status"] == L.FAILED and "not listed now" in result["results"][2]["why"]
+
+
+def test_an_edited_policy_does_not_hide_what_was_attempted(full):
+    full.ran()
+    full.engine().apply(full.approved()["id"])
+    full.hubspot.tasks.clear()                                                   # a rep deleted it
+    before = full.path.read_text(encoding="utf-8")
+    full.edit("step: Create follow-up task", "step: Assign owner")
+    full.edit("subject: Follow up with the new lead", "subject: Something else")
+    full.look()                                                                 # the operation now describes another task
+    full.path.write_text(before.replace("policy: recover_lead_handoff", "policy: another_name"), encoding="utf-8")
+    assert not full.look()[2].recoverable
+    full.now += timedelta(days=100)
+    full.ledger.purge(30)
+    assert not full.look()[2].recoverable                                        # nor does a purge
+
+
+def test_a_task_in_another_account_does_not_count(full):
+    full.ran()
+    full.engine().apply(full.approved()["id"])
+    mine = {"workflow_id": full.policy.workflow_id, "family": {"7001"}, "step": "Create follow-up task", "subject": "Follow up with the new lead"}
+    assert full.ledger.task_attempts("4242", **mine) and not full.ledger.task_attempts("9999", **mine)
+
+
+def test_the_words_of_a_failed_read_are_shown_and_not_stored(w):
+    w.ran()
+    w.hubspot.answer = lambda *_: FakeResponse(400, {"message": "Ada Example is not a valid id"})
+    e = w.engine(writes=False)
+    e._account_ok = True
+    (f,) = e.inspect(w.policy, "7001").findings
+    assert "Ada Example" in f.detail and "Ada Example" not in "\n".join(sqlite3.connect(w.db).iterdump())
+
+
+def test_a_worker_that_was_replaced_changes_nothing_any_more(w):
+    w.ran()
+    plan, tried, other = w.approved(), [], []
+    w.hubspot.faults.append(Fault("PATCH", "/contacts/555", 429))
+    sleepy = w.engine()
+
+    def asleep(_):
+        if not tried:                                                           # the laptop sleeps for three hours; someone else goes on
+            tried.append(1)
+            w.now += timedelta(hours=3)
+            assert w.engine().apply(plan["id"])["status"] == L.FAILED
+            other.append(w.approved()["id"])
+            assert w.engine().apply(other[0])["status"] == L.DONE
+    sleepy.sleep = asleep
+    with pytest.raises(Refused, match="taken over"):
+        sleepy.apply(plan["id"])
+    assert len(w.hubspot.writes) == 2 and [o["recovery"] for o in w.ledger.operations()] == ["RECOVERED"]
+
+
+def test_an_outage_after_a_refused_write_keeps_the_approval_and_says_so_in_the_history(w):
+    w.ran()
+    plan, request = w.approved(), w.n8n.request
+    w.hubspot.faults.append(Fault("PATCH", "/contacts/555", 429, headers={"Retry-After": "25"}))
+
+    def down(method, url, **kw):
+        if w.slept:
+            raise requests.ConnectionError("down")
+        return request(method, url, **kw)
+    w.n8n.request = down
+    with pytest.raises(Refused) as e:
+        w.engine().apply(plan["id"])
+    assert "still stands" in e.value.fix
+    names = [x["event"] for x in w.ledger.events(plan["id"])]
+    assert names.count("plan_approved") == 1 and next(x["why"] for x in w.ledger.events(plan["id"]) if x["event"] == "apply_stopped")
+    w.n8n.request = request
+    assert w.engine().apply(plan["id"])["status"] == L.DONE
+
+
+def test_a_field_added_to_the_policy_later_gets_the_true_reason(w):
+    text = w.path.read_text(encoding="utf-8")
+    start = text.index("    qualification_status")
+    w.path.write_text((text[:start] + text[text.index("\n", start) + 1:]).replace("[lead_score, qualification_status]", "[lead_score]"), encoding="utf-8")
+    w.ran()
+    w.engine().apply(w.approved()["id"])
+    w.path.write_text(text, encoding="utf-8")
+    (f,) = w.look()
+    assert not f.recoverable and "before the policy asked for qualification_status" in f.reason
 
 
 def test_no_task_for_an_owner_who_left(full):

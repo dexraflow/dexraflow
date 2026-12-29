@@ -30,6 +30,8 @@ LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is no
 LOOKS = 3
 RETRY_CHAIN = 10
 NOT_OURS = "it is in HubSpot now, but nothing shows that Dexraflow wrote it"
+WAS_THERE = "stopped before writing: the task was in HubSpot when this began, and is not listed now. Someone may have deleted it"
+REPLACED = "was closed or taken over while this command was suspended, so it stopped"
 MAY_ARRIVE = "someone else made this task, and Dexraflow's may still be on its way. Run this again after the settle time"
 NOT_ALONE = "Dexraflow's task is in HubSpot, but please look at the contact"
 
@@ -42,6 +44,7 @@ EFFECTS = {
 }
 
 
+SEE_HISTORY = "See what happened with `dexraflow recovery history`."
 STANDS = "Nothing was written, and the approval still stands until it expires. Try again shortly, or fix what is named above."
 
 
@@ -168,9 +171,14 @@ class RecoveryEngine:
         """A finished operation is never repeated, and a create that may have worked never sent again."""
         tried = self.ledger.attempts(f.key)
         if (self.ledger.operation(f.key) or {}).get("recovery") == RECOVERED:
+            done = {x["field"] for t in tried if t["result"] != L.NOT_APPLIED for x in self.ledger.attempted(t, f.key).get("changes", [])}
+            new = [x.field for x in f.changes if x.field not in done]
+            if done and new and len(new) == len(f.changes):
+                return UNKNOWN, (f"Dexraflow already recovered this once, before the policy asked for {', '.join(new)}. A finished recovery is not reopened. "
+                                 "Set it by hand, or describe it in a policy with another name"), c.UNSUPPORTED
             return CONFLICTED, "Dexraflow already recovered this once, and HubSpot was changed since. It is not repeated", c.CONCURRENT
         if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(
-                execution.workflow_id, {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}, f.step, str(f.expected.get("subject") or "")))):
+                self.destination.account_id, execution.workflow_id, {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}, f.step, str(f.expected.get("subject") or "")))):
             return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
@@ -468,7 +476,7 @@ class RecoveryEngine:
         with self.ledger.claim(self._record(plan), plan_id) as token:
             plan = self._intact(self.ledger.plan(plan_id))          # read again: now nobody else can move it on
             if plan["status"] == L.APPLYING:
-                return self._after_crash(plan)
+                return self._after_crash(plan, token)
             if plan["status"] in (L.DONE, L.NOT_NEEDED):
                 return {"status": plan["status"], **finished}
             if plan["status"] != L.APPROVED:
@@ -482,8 +490,11 @@ class RecoveryEngine:
                     raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._looked = self.clock()
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"])
+            there = set()
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
+                if state == "done":
+                    there.add(a["key"])
                 if state == "unknown":
                     raise Refused(f"The current state could not be confirmed: {why}", STANDS)
                 if state == "changed":
@@ -491,7 +502,7 @@ class RecoveryEngine:
                     raise Refused(f"RP-{plan_id} no longer fits: {why}")
             if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,)):
                 raise Refused(f"RP-{plan_id} was changed by someone else in the meantime")
-            return self._execute(plan, policy, fresh.execution, token)
+            return self._execute(plan, policy, fresh.execution, token, there)
 
     def _still_approved(self, plan: dict) -> None:
         a = plan["approval"] or {}
@@ -524,38 +535,44 @@ class RecoveryEngine:
         """Read HubSpot again, just before or just after a write."""
         return self._compare(action, plan, reconcile(policy, execution, self.destination, self.clock()), strict)
 
-    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str) -> dict:
+    def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
+        if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):
+            raise Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY)
+
+    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str, there: set[str]) -> dict:
+        """`there` holds what HubSpot already had when this began."""
         results: list[dict] = []
         for a in plan["body"]["actions"]:
             self._said = ""
             try:
-                outcome, why, wrote = self._perform(a, plan, policy, execution, token)
+                outcome, why, wrote = self._perform(a, plan, policy, execution, token, a["key"] in there)
             except _NotNow as e:
-                if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,)):
+                if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
+                                                                                      held=(plan["id"], token), why=str(e)):
                     for x in plan["body"]["actions"]:
                         self.ledger.set_recovery(x["key"], APPROVED)
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}", False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
-            self.ledger.set_recovery(a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
+            self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      UNKNOWN if outcome in ("unverified", "unresolved") else None, why)
             if outcome not in ("recovered", "not_needed"):
                 break                      # the rest was approved as part of this plan, in this order
-        return self._settle(plan, results)
+        return self._settle(plan, results, token)
 
-    def _settle(self, plan: dict, results: list[dict]) -> dict:
+    def _settle(self, plan: dict, results: list[dict], token: str) -> dict:
         outcomes = [r["outcome"] for r in results]
         for a in plan["body"]["actions"][len(results):]:
             results.append({"label": a["label"], "outcome": "not_attempted", "why": "an earlier correction in this plan did not finish", "wrote": False})
-            self.ledger.set_recovery(a["key"], NONE)
+            self._mark(plan, token, a["key"], NONE)
         if "unverified" in outcomes:
             status = L.APPLYING             # not over: the next `apply` only reads
         else:
             status = (L.UNRESOLVED if "unresolved" in outcomes else L.FAILED if "failed" in outcomes else
                       L.FAILED if "not_attempted" in outcomes else L.DONE if "recovered" in outcomes else L.NOT_NEEDED)
             why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None)
-            if not self.ledger.move(plan["id"], status, (L.APPLYING,), why):
+            if not self.ledger.move(plan["id"], status, (L.APPLYING,), why, held=(plan["id"], token)):
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
 
@@ -574,17 +591,20 @@ class RecoveryEngine:
                 return state, why
         return "unknown", "n8n or HubSpot answered too slowly to be sure that nothing changed in the meantime"
 
-    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str) -> tuple[str, str, bool]:
-        """One correction: (outcome, why, whether a request was sent)."""
+    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
+        """One correction: (outcome, why, whether a request was sent). It comes back to the top only
+        after a request HubSpot refused, so stopping there leaves nothing half-done."""
         wrote = False
         while True:
             state, why = self._last_look(a, plan, policy, execution)
-            if state == "unknown" and not wrote:
+            if state == "unknown":
                 raise _NotNow(why)
             if state == "done":
                 return "not_needed", why, wrote         # only refused tries came before, so someone else did it
             if state != "ready":
                 return "failed", f"stopped before writing: {why}", wrote
+            if was_there and a["kind"] == TASK:         # a list that lags, or a person who deleted it
+                return "failed", WAS_THERE, wrote
             if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
                 return "failed", "the approval expired before it was written", wrote
             tried = len(self.ledger.attempts(a["key"]))
@@ -592,8 +612,8 @@ class RecoveryEngine:
                 return "failed", f"the policy allows {policy.max_attempts} attempt(s), and they are used up", wrote
             attempt = self.ledger.start_attempt(a["key"], plan["id"], a["kind"], token)
             if attempt is None:
-                raise Refused(f"RP-{plan['id']} was closed or taken over while this command was suspended, so it stopped", "See what happened with `dexraflow recovery history`.")
-            self.ledger.set_recovery(a["key"], RECOVERING)
+                raise Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY)
+            self._mark(plan, token, a["key"], RECOVERING)
             wrote, reference = True, ""
             try:
                 if a["kind"] == TASK:
@@ -656,7 +676,7 @@ class RecoveryEngine:
             return None
         return all(f.changed_by == "INTEGRATION" and f.changed_at and f.changed_at >= sent - SKEW for f in now.fields.values())
 
-    def _after_crash(self, plan: dict) -> dict:
+    def _after_crash(self, plan: dict, token: str) -> dict:
         """The last `apply` stopped half-way. Find out what is true. Never write again here."""
         by_hand = f"Look at the contact in HubSpot, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
         try:
@@ -701,7 +721,7 @@ class RecoveryEngine:
             if outcome == "recovered" and mine[-1]["result"] == L.INTENT:
                 self.ledger.finish_attempt(mine[-1]["id"], L.ACCEPTED, why="confirmed after an interruption")
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": False})
-            self.ledger.set_recovery(a["key"], {"recovered": RECOVERED, "not_needed": NONE, "not_attempted": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED),
+            self._mark(plan, token, a["key"], {"recovered": RECOVERED, "not_needed": NONE, "not_attempted": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED),
                                      CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      None if outcome == "not_attempted" else UNKNOWN, "" if outcome == "not_attempted" else why)
-        return self._settle(plan, results)
+        return self._settle(plan, results, token)

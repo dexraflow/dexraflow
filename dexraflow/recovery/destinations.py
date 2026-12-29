@@ -18,10 +18,6 @@ class DestinationError(Exception):
         self.kind, self.ambiguous, self.code, self.wait = kind, ambiguous, code, wait
         self.detail = detail                 # the destination's own words. They can hold a contact's values
 
-    @property
-    def full(self) -> str:
-        return f"{self}: {self.detail}" if self.detail else str(self)
-
 
 @dataclass
 class Match:

@@ -160,6 +160,9 @@ All notable changes to this project are recorded here. The format follows
   an automatic or approved action could try to create a second contact. The same search now asks
   for the primary and the additional addresses, so there is no extra request and no new scope. A
   contact with the address as its primary one is preferred.
+- A contact that asked under two of its email addresses gets one reminder task instead of one per
+  address. The other request is still listed as stuck, with the id of that reminder. After a logged
+  reply, a new unanswered request gets its own reminder.
 - The inbound webhook (`python -m dexraflow.webhook`) listened on every network address while the
   docs said `localhost`. It now listens on `127.0.0.1`. **If something on another machine sends to
   it, such as a proxy or a hosting platform, set the new `WEBHOOK_HOST`** (for example `0.0.0.0`).

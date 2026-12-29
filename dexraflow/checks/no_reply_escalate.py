@@ -6,7 +6,7 @@ from typing import Any
 
 from ..capabilities import ASSIGN_OWNER, READ_REPLIES
 from ..util import fmt_minutes, utcnow
-from .base import Check, NotUndoable, start_of
+from .base import Check, NotUndoable, require_own_owner, start_of
 from .no_reply_remind import NO_REPLY
 
 
@@ -47,6 +47,7 @@ class NoReplyEscalate(Check):
     def undo(self, ctx: Any, row: dict) -> dict:
         if not (row.get("after_value") or {}).get("owner_id"):
             raise NotUndoable("this escalation only told the manager; no owner was changed")
+        require_own_owner(ctx, row)
         previous = row["before_value"].get("owner_id")
         ctx.crm.set_owner(row["contact_id"], previous)
         return {"lead_update": {"owner_id": previous, "owner_name": ctx.owner_name(previous) if previous else None}}

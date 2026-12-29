@@ -42,6 +42,8 @@ ends with what it could not see.
 - **A created contact cannot be undone.** Owner changes and reminder tasks can be undone.
 - **Reminder-task undo works only on HubSpot, and only while nobody has started the task.**
   A task a rep has started or completed is left in place.
+- **Owner undo works only while the owner is still the one Dexraflow set.** If somebody changed
+  or cleared the owner since, undo refuses and leaves the contact as it is.
 - **An interrupted reminder is not retried by itself.** Dexraflow does not look for an
   existing task before creating one, so after an interrupted run it needs
   `dexraflow apply <id> --force` once you have checked the record.

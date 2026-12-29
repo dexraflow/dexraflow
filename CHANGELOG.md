@@ -122,6 +122,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dexraflow undo` no longer overwrites an owner somebody chose after Dexraflow acted. For an
+  assignment and for an escalation it now reads the current owner first, and refuses, naming that
+  owner, when it is no longer the one Dexraflow set or when the contact is gone.
 - With Salesforce, the contact-to-owner promise no longer reads "broken: not one owner assigned"
   on every run. Salesforce gives no time for when an owner was assigned, so an owned record now
   counts as owned from when it was created, and the owner-to-reply promise is checked for it

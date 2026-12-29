@@ -6,7 +6,7 @@ from typing import Any
 
 from ..capabilities import ASSIGN_OWNER
 from ..util import fmt_minutes, utcnow
-from .base import Check, start_of
+from .base import Check, require_own_owner, start_of
 
 
 class NoOwner(Check):
@@ -38,6 +38,7 @@ class NoOwner(Check):
                                 "owner_assigned_at": utcnow().isoformat()}}
 
     def undo(self, ctx: Any, row: dict) -> dict:
+        require_own_owner(ctx, row)
         previous = (row.get("before_value") or {}).get("owner_id")
         ctx.crm.set_owner(row["contact_id"], previous)
         return {"lead_update": {"owner_id": previous, "owner_name": ctx.owner_name(previous) if previous else None,

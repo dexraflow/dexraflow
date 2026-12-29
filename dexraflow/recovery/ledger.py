@@ -122,6 +122,7 @@ class Ledger:
             f.recovery = state
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
                 return {"recovery": state}
+            identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
             data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
@@ -155,7 +156,9 @@ class Ledger:
     def add_plan(self, body: dict) -> tuple[dict, bool]:
         """(the plan, whether it is new). The same proposal is stored once. An older open plan
         for one of the same operations is withdrawn: only one can be approved."""
-        same, keys = digest(body), {a["key"] for a in body["actions"]}
+        # The execution's status was not part of a plan before: an approval from then still counts.
+        proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
+        same, keys = digest(proposal), {a["key"] for a in body["actions"]}
         with self._tx() as c:
             if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
                 raise DexraflowError("DX503", "Another command recovered this while the proposal was being made",
@@ -215,14 +218,19 @@ class Ledger:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
-    def task_attempts(self, object_id: str, workflow_id: str, root_id: str) -> list[dict]:
-        """Every attempt to create a task on this record for this execution, under any operation key: a renamed
-        policy or another spelling of n8n's address gives a new key, and the task may exist all the same."""
-        keys = [r[0] for r in self._c.execute(
-            "select key from recovery_operations where json_extract(data, '$.kind')=? and json_extract(data, '$.object_id')=? "
-            "and json_extract(data, '$.workflow_id')=? and coalesce(json_extract(data, '$.root_id'), json_extract(data, '$.execution_id'))=?",
-            (TASK, object_id, workflow_id, root_id))]
-        return [a for k in keys for a in self.attempts(k)]
+    def task_attempts(self, workflow_id: str, family: set[str], step: str, subject: str) -> list[dict]:
+        """Every attempt to create this task for this execution or a retry of it, under any key: a renamed policy
+        or another spelling of n8n's address gives a new key, and the task may exist all the same."""
+        out = []
+        for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (TASK,)).fetchall():
+            o = self.operation(key) or {}
+            if o.get("workflow_id") != workflow_id or (o.get("root_id") or o.get("execution_id")) not in family:
+                continue
+            other = (o.get("expected") or {}).get("subject")
+            if o.get("step") != step and other and other != subject:        # another step's task. After a purge that is not known
+                continue
+            out += self.attempts(key)
+        return out
 
     def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
         """Note the write before it is sent. None when this worker no longer holds the record: it

@@ -95,6 +95,7 @@ class Execution:
     workflow_version: str = ""
     fingerprint: str = ""
     status: str = ""                     # success, error, crashed, canceled, running, waiting, unknown
+    created_at: datetime | None = None
     started_at: datetime | None = None
     stopped_at: datetime | None = None
     retry_of: str | None = None
@@ -103,12 +104,15 @@ class Execution:
     root_known: bool = True             # False: the first execution of its retries could not be found
     earlier: list["Execution"] = field(default_factory=list)  # the executions this one retries, and their other retries before it
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
+    likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
+    blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
     steps: dict[str, Step] = field(default_factory=dict)
     known_steps: list[str] = field(default_factory=list)      # every enabled step of the workflow as it ran
     readable: bool = True                # False: the detail is redacted, too large, or not saved
     why_unreadable: str = ""
+    pinned: bool = False                 # a test run: some output was typed in by hand
     fetched: bool = True                 # False: the tool did not hand out the detail this time, which says nothing about the workflow
 
     @property

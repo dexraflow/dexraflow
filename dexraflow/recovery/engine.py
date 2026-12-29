@@ -25,7 +25,8 @@ from .sources import EvidenceSource, EvidenceUnavailable, Listing
 NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
 VERIFY_WAITS = (1.0, 3.0)      # seconds between the reads that check a write
 MAX_WAIT = 30.0
-FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this
+FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this,
+LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is not older than this
 LOOKS = 3
 RETRY_CHAIN = 10
 NOT_OURS = "it is in HubSpot now, but nothing shows that Dexraflow wrote it"
@@ -41,6 +42,13 @@ EFFECTS = {
 }
 
 
+STANDS = "Nothing was written, and the approval still stands until it expires. Try again shortly, or fix what is named above."
+
+
+class _NotNow(Exception):
+    """The last look before a write did not give a clear answer, and nothing was sent."""
+
+
 class Refused(DexraflowError):
     """Not applied, because something the approval relied on is no longer so."""
 
@@ -54,7 +62,7 @@ class RecoveryEngine:
         self.source, self.destination, self.ledger, self.clock, self.sleep = source, destination, ledger, clock, sleep
         self._account_ok = False
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
-        self._looked = clock()
+        self._looked, self._said = clock(), ""      # when n8n was last asked for later executions; HubSpot's words about a refusal
         self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`
         self._begun: dict[str, tuple[datetime | None, str | None]] = {}                  # when an execution started, and what it retries
 
@@ -75,6 +83,8 @@ class RecoveryEngine:
             except EvidenceUnavailable:
                 return unreadable("it is a retry, and the execution it retries cannot be read")
             ex.earlier.append(at)
+            if at.pinned:
+                return unreadable("it is a retry of a test run with pinned data")
             if at.started_at is None or at.workflow_id != ex.workflow_id:
                 return unreadable("it is a retry, and the execution it retries cannot be understood")
             ex.root_known = not at.retry_of
@@ -128,13 +138,17 @@ class RecoveryEngine:
         newer: tuple[str, str, str] | None = None
         for f in result.findings:
             if f.verification == INCOMPLETE and f.recoverable:
-                stop = self._already_tried(f, policy, execution, result.object_id or "")
+                stop = self._already_tried(f, policy, execution)
                 if stop is None:
                     newer = newer or self._newer(policy, execution)
                     stop = newer if newer[0] else None
                 if stop:
                     f.verification, f.reason, f.failure_class = stop
                     f.recoverable, f.human_required, f.changes = False, c.CLASSES[f.failure_class].human, []
+                    if f.kind == OWNER and not result.owner_id:
+                        for t in (x for x in result.findings if x.kind == TASK and x.recoverable):      # it would belong to nobody
+                            t.verification, t.reason, t.failure_class, t.wait_until = UNKNOWN, "it is not known who should own the task: " + f.reason, f.failure_class, f.wait_until
+                            t.recoverable, t.human_required, t.changes = False, f.human_required, []
             if not execution.root_known:        # under the wrong key it would stay open for good
                 continue
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
@@ -150,12 +164,13 @@ class RecoveryEngine:
                 raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._account_ok = True
 
-    def _already_tried(self, f: Finding, policy: Policy, execution: Execution, object_id: str) -> tuple[str, str, str] | None:
+    def _already_tried(self, f: Finding, policy: Policy, execution: Execution) -> tuple[str, str, str] | None:
         """A finished operation is never repeated, and a create that may have worked never sent again."""
         tried = self.ledger.attempts(f.key)
         if (self.ledger.operation(f.key) or {}).get("recovery") == RECOVERED:
             return CONFLICTED, "Dexraflow already recovered this once, and HubSpot was changed since. It is not repeated", c.CONCURRENT
-        if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(object_id, execution.workflow_id, execution.root_id or execution.id))):
+        if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(
+                execution.workflow_id, {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}, f.step, str(f.expected.get("subject") or "")))):
             return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
@@ -196,6 +211,9 @@ class RecoveryEngine:
                     continue
             if same:
                 return CONFLICTED, f"execution {e.id} is later and about the same contact. Look at that one instead", c.CONCURRENT
+            if same is None and e.status == "new" and e.created_at and e.created_at < execution.baseline:
+                doubt = doubt or (UNKNOWN, f"execution {e.id} has been queued in n8n since {e.created_at:%Y-%m-%d %H:%M} UTC and may still run with older data. "
+                                  "Delete it in n8n if it is stuck", c.TRANSIENT)
             if same is None and doubt is None:
                 doubt = UNKNOWN, f"execution {e.id} is later, and it is not clear which contact it is about: {self._why_unclear(policy, execution, e)}", c.UNSUPPORTED
         return doubt or ("", "", "")
@@ -462,18 +480,18 @@ class RecoveryEngine:
                     self.destination.check_writable(a["kind"])
                 except DestinationError as e:
                     raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
-            looked = self.clock()
+            self._looked = self.clock()
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"])
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
                 if state == "unknown":
-                    raise Refused(f"The current state could not be confirmed: {why}", "Nothing was written, and the approval still stands until it expires. Try again shortly, or fix what is named above.")
+                    raise Refused(f"The current state could not be confirmed: {why}", STANDS)
                 if state == "changed":
                     self._close(plan, L.INVALIDATED, why, NONE)
                     raise Refused(f"RP-{plan_id} no longer fits: {why}")
             if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,)):
                 raise Refused(f"RP-{plan_id} was changed by someone else in the meantime")
-            return self._execute(plan, policy, fresh.execution, token, looked)
+            return self._execute(plan, policy, fresh.execution, token)
 
     def _still_approved(self, plan: dict) -> None:
         a = plan["approval"] or {}
@@ -506,11 +524,19 @@ class RecoveryEngine:
         """Read HubSpot again, just before or just after a write."""
         return self._compare(action, plan, reconcile(policy, execution, self.destination, self.clock()), strict)
 
-    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> dict:
+    def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str) -> dict:
         results: list[dict] = []
         for a in plan["body"]["actions"]:
-            outcome, why, wrote, looked = self._perform(a, plan, policy, execution, token, looked)
-            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote})
+            self._said = ""
+            try:
+                outcome, why, wrote = self._perform(a, plan, policy, execution, token)
+            except _NotNow as e:
+                if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,)):
+                    for x in plan["body"]["actions"]:
+                        self.ledger.set_recovery(x["key"], APPROVED)
+                    raise Refused(f"The current state could not be confirmed: {e}", STANDS) from e
+                outcome, why, wrote = "failed", f"stopped before writing: {e}", False
+            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             self.ledger.set_recovery(a["key"], state, CONFLICTED if why.startswith(NOT_ALONE) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      UNKNOWN if outcome in ("unverified", "unresolved") else None, why)
@@ -533,32 +559,28 @@ class RecoveryEngine:
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
 
-    def _last_look(self, a: dict, plan: dict, policy: Policy, execution: Execution, looked: datetime) -> tuple[str, str, datetime]:
-        """What HubSpot shows right before a write, and when n8n was last asked for later executions.
-        Waiting out a rate limit can take minutes, and a person or a newer execution can change the
-        contact in that time. So a look that took long is not used."""
+    def _last_look(self, a: dict, plan: dict, policy: Policy, execution: Execution) -> tuple[str, str]:
+        """What HubSpot shows right before a write. Waiting out a rate limit can take minutes, and a
+        person or a newer execution can change the contact in that time, so an old answer is not used."""
         for _ in range(LOOKS):
-            if self.clock() - looked > FRESH:
-                looked = self.clock()
-                later = self._newer(policy, execution)
-                if later[0]:
-                    return "changed" if later[0] == CONFLICTED else "unknown", later[1], looked
+            if self.clock() - self._looked > FRESH:
+                self._looked = self.clock()
+                state, why, _ = self._newer(policy, execution)
+                if state:
+                    return "changed" if state == CONFLICTED else "unknown", why
             before = self.clock()
             state, why = self._look(a, plan, policy, execution, strict=True)
-            if state != "ready" or self.clock() - before <= FRESH:
-                return state, why, looked
-        return "unknown", "HubSpot answered too slowly to be sure that nothing changed in the meantime", looked
+            if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED:
+                return state, why
+        return "unknown", "n8n or HubSpot answered too slowly to be sure that nothing changed in the meantime"
 
-    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> tuple[str, str, bool, datetime]:
-        """One correction: (outcome, why, whether a request was sent, when n8n was last asked)."""
-        outcome = self._attempt(a, plan, policy, execution, token, looked)
-        return (*outcome, self._looked)
-
-    def _attempt(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, looked: datetime) -> tuple[str, str, bool]:
+    def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str) -> tuple[str, str, bool]:
+        """One correction: (outcome, why, whether a request was sent)."""
         wrote = False
         while True:
-            state, why, looked = self._last_look(a, plan, policy, execution, looked)
-            self._looked = looked
+            state, why = self._last_look(a, plan, policy, execution)
+            if state == "unknown" and not wrote:
+                raise _NotNow(why)
             if state == "done":
                 return "not_needed", why, wrote         # only refused tries came before, so someone else did it
             if state != "ready":
@@ -580,7 +602,7 @@ class RecoveryEngine:
                 else:
                     self.destination.set_fields(plan["body"]["record"]["id"], {x["field"]: x["after"] for x in a["changes"]})
             except DestinationError as e:
-                said = mask(str(e), emails=True)[:200]
+                said, self._said = mask(str(e), emails=True)[:200], e.detail       # the detail is shown, never stored
                 if e.ambiguous:
                     self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)
                     return (*self._verify(a, plan, policy, execution, sure=False), True)
@@ -612,10 +634,10 @@ class RecoveryEngine:
             return ("not_needed", NOT_OURS) if ours is False else ("unverified", "it is in HubSpot, but who wrote it could not be read")
         if state == "unknown":
             return "unverified", f"the write was sent, but HubSpot could not be read back: {why}"
-        if sure and state == "changed":
-            return "failed", f"HubSpot accepted the write, but shows something else now: {why}"
         if sure and a["kind"] == TASK:          # creating it again is the one thing that must not happen
             return "unverified", "HubSpot accepted the task, but does not list it on the contact yet. Run this again after the settle time: it only looks"
+        if sure and state == "changed":
+            return "failed", f"HubSpot accepted the write, but shows something else now: {why}"
         if sure:
             return "failed", "HubSpot accepted the write, but it does not show"
         return "unresolved", "no answer came back, and HubSpot does not show the change. This plan does not send it again"

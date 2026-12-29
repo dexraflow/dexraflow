@@ -430,7 +430,7 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
         if r.get("note"):
             out(f"  {r['note']}")
         for x in r["results"]:
-            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}")
+            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}" + (f". HubSpot said: {text(x['detail'], 300)}" if x.get("detail") else ""))
         if r["status"] == L.APPLYING:
             out(ui.next_line(f"dexraflow recovery apply RP-{n}", "only reads: it checks what the first one did"))
             out(f"  If it can never be checked, look at the contact and close the plan: dexraflow recovery cancel RP-{n}")

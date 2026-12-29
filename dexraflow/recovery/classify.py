@@ -56,7 +56,8 @@ CLASSES = {c.name: c for c in (
 )}
 
 NEVER_SENT = ("ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH")
-LOST = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "EPIPE")
+CRASHED = "CRASHED"             # the tool stopped in the middle of the step
+LOST = (CRASHED, "ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "EPIPE")
 _LOST_TEXT = re.compile(r"timed? ?out|socket hang up|connection (?:was )?(?:aborted|reset|closed)|aborted", re.I)
 _NO_PROPERTY = re.compile(r"PROPERTY_DOESNT_EXIST|property .{0,80}does ?n.t exist|property .{0,80}does not exist", re.I)
 

@@ -177,7 +177,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
-        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT))
+        return all_unknown(f"HubSpot could not be read: {e.full}", READ_CLASS.get(e.kind, c.TRANSIENT))
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -203,16 +203,21 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             state, why, cls2, changes = _judge(kind, policy, execution, step, expected, snapshot, destination,
                                                operation_key(destination.account_id, execution, policy.name, kind), ambiguous)
         except DestinationError as e:
-            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), []
+            state, why, cls2, changes = UNKNOWN, f"HubSpot could not be read: {e.full}", READ_CLASS.get(e.kind, c.TRANSIENT), []
         cls = cls2 or ("" if state == COMPLETE else cls)
         f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [])
         f.human_required |= kind == TASK and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
-            if step.name not in execution.steps and step.name not in execution.due:
+            maybe = execution.likely.get(step.name, "") if kind != TASK and step.name not in execution.steps else ""
+            if maybe:
+                f.evidence.append(f"please check: {maybe!r} failed, and had it returned nothing, the workflow would have ended there without this step")
+            if step.name not in execution.steps and step.name not in execution.due and not maybe:
+                who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: nothing that failed leads straight to it"
+                f.reason = "HubSpot shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                    f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"

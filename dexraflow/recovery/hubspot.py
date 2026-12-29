@@ -55,7 +55,8 @@ def _translate(e: Exception, action: str) -> DestinationError:
         kind = {401: AUTH, 404: NOT_FOUND, 429: RATE_LIMITED}.get(e.status or 0)
         kind = kind or (UNAVAILABLE if e.status is None or e.status >= 500 or e.status in (408, 423) else INVALID)
         said = e.body.get("message") if kind == INVALID and isinstance(e.body, dict) else None      # names the property and the rule it broke
-        return DestinationError(kind, f"{e}: {mask(str(said), emails=True)[:300]}" if said else str(e), e.ambiguous or e.status == 408, e.code, e.wait)   # 408: it may have arrived
+        return DestinationError(kind, str(e), e.ambiguous or e.status == 408, e.code, e.wait,                # 408: it may have arrived
+                                mask(str(said), emails=True)[:300] if said else "")
     return DestinationError(UNAVAILABLE, str(e))
 
 

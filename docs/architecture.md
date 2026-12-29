@@ -22,6 +22,7 @@ flowchart LR
         HF["HubSpot forms<br/>sources/hubspot_forms.py"]
         WH["Inbound webhook<br/>webhook.py + sources/webhook.py"]
         GW["Generic webhook (experimental)<br/>sources/generic_webhook.py"]
+        CA["Calendly (experimental)<br/>sources/calendly.py"]
     end
 
     subgraph Core["Dexraflow (your machine)"]
@@ -46,6 +47,7 @@ flowchart LR
     CLI --> ENG
     RULES --> ENG
     HF --> ENG
+    CA --> ENG
     WH --> ST
     GW --> ST
     ENG --> CHK
@@ -64,7 +66,7 @@ flowchart LR
 | Engine | [`dexraflow/engine.py`](../dexraflow/engine.py) | Follows each request, asks each check, applies the mode, logs, notifies, undoes. Knows no specific check, CRM or source. |
 | Checks | [`dexraflow/checks/`](../dexraflow/checks/) | One file per failure: `form_no_contact`, `no_owner`, `no_reply_remind`, `no_reply_escalate`. Each is a `Check` subclass ([`base.py`](../dexraflow/checks/base.py)) found automatically. |
 | CRM connectors | [`dexraflow/crm/`](../dexraflow/crm/) | `CRM` interface ([`base.py`](../dexraflow/crm/base.py)); HubSpot ([`hubspot.py`](../dexraflow/crm/hubspot.py)); an in-memory CRM for tests and the demo ([`memory.py`](../dexraflow/crm/memory.py)). |
-| Lead sources | [`dexraflow/sources/`](../dexraflow/sources/) | `LeadSource` interface ([`base.py`](../dexraflow/sources/base.py)), read only. HubSpot forms, the inbound webhook, the experimental generic webhook, and an in-memory source. |
+| Lead sources | [`dexraflow/sources/`](../dexraflow/sources/) | `LeadSource` interface ([`base.py`](../dexraflow/sources/base.py)), read only. HubSpot forms, the inbound webhook, the experimental generic webhook and Calendly sources, and an in-memory source. |
 | Notifiers | [`dexraflow/notify/`](../dexraflow/notify/) | `Notifier` interface; Slack and the terminal. |
 | Storage | [`dexraflow/storage/`](../dexraflow/storage/) | `Storage` interface; SQLite in one local file. Holds followed requests, the action log and queued messages. |
 | Rules | [`rulesfile.py`](../dexraflow/rulesfile.py), [`rules_schema.py`](../dexraflow/rules_schema.py), [`default_rules.yaml`](../dexraflow/default_rules.yaml) | Waiting times, modes, owners. Every action is `off` by default. |

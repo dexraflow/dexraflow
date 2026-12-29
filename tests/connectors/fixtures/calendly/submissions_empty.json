@@ -1,0 +1,40 @@
+{
+  "description": "No meeting starts after the beginning of the period.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "api.calendly.com/users/me"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "resource": {
+            "uri": "https://api.calendly.com/users/USER1",
+            "current_organization": "https://api.calendly.com/organizations/ORG1"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "api.calendly.com/scheduled_events"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "collection": [],
+          "pagination": {
+            "count": 0,
+            "next_page_token": null
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z"
+  }
+}

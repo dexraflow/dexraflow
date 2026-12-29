@@ -48,7 +48,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Expected outcome** | Every real form submission becomes a CRM contact within minutes. |
 | **Failure condition** | A submission is older than `form_to_contact_minutes` (default 15) and no contact with that email exists. |
 | **Business impact** | Nobody sees the request, so nobody follows it up. The team cannot know how many were lost without comparing the two systems. |
-| **Integrations** | HubSpot forms (`hubspot_forms`), the inbound webhook (`webhook`) or the experimental `generic_webhook` source; HubSpot CRM. |
+| **Integrations** | HubSpot forms (`hubspot_forms`), the inbound webhook (`webhook`) or the experimental `generic_webhook` and `calendly` sources; HubSpot CRM. |
 | **Detection signals** | Form submissions with their time and email; CRM contacts by email. |
 | **Detection method** | For each submission past the window, look the email up in the CRM. No contact: stuck. |
 | **Reproduce** | `dexraflow demo` (alex.example@example.com), or `python examples/synthetic-failures/run.py`. |
@@ -116,7 +116,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Expected outcome** | Records keep arriving in the target system at the usual rate. |
 | **Failure condition** | Items keep going in at the source, but nothing comes out at the target after the window; or the daily volume falls far below the usual for that weekday. |
 | **Business impact** | Every record during the outage is missing downstream until someone notices. |
-| **Integrations** | Form-to-CRM sync (HubSpot forms, inbound webhook, generic webhook). Other tool pairs need a connector that can list both sides. |
+| **Integrations** | Form-to-CRM sync (HubSpot forms, inbound webhook, generic webhook, Calendly). Other tool pairs need a connector that can list both sides. |
 | **Detection signals** | Ids and times of items on both sides, and daily counts. |
 | **Detection method** | `dexraflow run` checks the promise `form_to_contact` with `nothing_came_out` and `volume_dropped` ([`dexraflow/promise_run.py`](dexraflow/promise_run.py), [#36](https://github.com/dexraflow/dexraflow/issues/36)), so a form-to-CRM sync that stops, or form fills that stop arriving, are reported. Other pairs of tools need a connector that can list both sides, so they are not detected yet. GTM-001 covers the form-to-CRM case for a single request. |
 | **Reproduce** | Not yet. |

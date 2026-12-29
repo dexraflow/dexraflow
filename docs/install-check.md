@@ -18,7 +18,7 @@ by accident.
 5. **Rules.** `dexraflow rules init` writes `rules.yaml` with every action off; run it again
    and it refuses to overwrite the file.
 6. **Connectors.** `dexraflow connector list` shows `hubspot`, `hubspot_forms`, `webhook`,
-   `slack` and `console` as official, and `generic_webhook` as experimental.
+   `slack` and `console` as official, and `generic_webhook` and `calendly` as experimental.
 7. **Tests** (in a clone): `pytest` passes, with no network.
 8. **Before any check:** `dexraflow status` says "Nothing has run here yet" and exits with 1,
    and creates no file.

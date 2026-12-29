@@ -1,0 +1,111 @@
+{
+  "description": "An event with nothing but its address, and invitees with no email, no time, an unreadable time, and no other fields.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "api.calendly.com/users/me"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "resource": {
+            "uri": "https://api.calendly.com/users/USER1",
+            "current_organization": "https://api.calendly.com/organizations/ORG1"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "api.calendly.com/scheduled_events"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "collection": [
+            {
+              "uri": "https://api.calendly.com/scheduled_events/EV1"
+            },
+            {
+              "name": "An event with no address"
+            }
+          ],
+          "pagination": {
+            "count": 2,
+            "next_page_token": null
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/scheduled_events/EV1/invitees"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "collection": [
+            {
+              "uri": "https://api.calendly.com/scheduled_events/EV1/invitees/IN1",
+              "email": null,
+              "name": "",
+              "first_name": null,
+              "last_name": null,
+              "status": "active",
+              "created_at": "2026-11-24T10:00:00.000000Z",
+              "rescheduled": false,
+              "old_invitee": null,
+              "new_invitee": null,
+              "questions_and_answers": []
+            },
+            {
+              "uri": "https://api.calendly.com/scheduled_events/EV1/invitees/IN2",
+              "email": "no.time@example.com",
+              "name": "",
+              "first_name": null,
+              "last_name": null,
+              "status": "active",
+              "created_at": null,
+              "rescheduled": false,
+              "old_invitee": null,
+              "new_invitee": null,
+              "questions_and_answers": []
+            },
+            {
+              "uri": "https://api.calendly.com/scheduled_events/EV1/invitees/IN3",
+              "email": "bad.time@example.com",
+              "name": "",
+              "first_name": null,
+              "last_name": null,
+              "status": "active",
+              "created_at": "yesterday",
+              "rescheduled": false,
+              "old_invitee": null,
+              "new_invitee": null,
+              "questions_and_answers": []
+            },
+            {
+              "email": "blake.sample@example.com",
+              "created_at": "2026-11-24T10:00:00.000000Z"
+            },
+            "not a row"
+          ],
+          "pagination": {
+            "count": 5,
+            "next_page_token": null
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "blake.sample@example.com"
+    ]
+  }
+}

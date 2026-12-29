@@ -470,6 +470,7 @@ confirmed against the real service.
 | `hubspot_forms` | Lead source | official | The forms listed in `hubspot_form_ids`. |
 | `webhook` | Lead source | official | The inbound webhook, `python -m dexraflow.webhook`. |
 | `generic_webhook` | Lead source | experimental | Reads submissions from any JSON endpoint. |
+| `calendly` | Lead source | experimental | Reads bookings, counted from when they were made. See [its page](docs/connectors/calendly.md). |
 | `slack` | Notifier | official | An incoming webhook. |
 | `console` | Notifier | official | Prints messages in the terminal. |
 | `memory` | CRM and lead source | official | Built in, for the demo and the tests; not for real data. |
@@ -838,6 +839,8 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `GENERIC_WEBHOOK_URL`, `GENERIC_WEBHOOK_API_TOKEN` | The `generic_webhook` source (experimental). | Yes |
 | `SALESFORCE_ACCESS_TOKEN`, `SALESFORCE_INSTANCE_URL`, `SALESFORCE_ORG_ID` | Your Salesforce token, address and org id, for the `salesforce` connector (experimental). | Needed for Salesforce |
 | `SALESFORCE_OBJECT` | `Lead` (default) or `Contact`. | Yes |
+| `CALENDLY_API_TOKEN` | A Calendly personal access token, for the `calendly` source (experimental). | Needed for Calendly |
+| `CALENDLY_SCOPE` | `user` (default) or `organization`. | Yes |
 
 Also read when set: `DEXRAFLOW_CRM` and `DEXRAFLOW_NOTIFIER` (pick a connector by name),
 `DEXRAFLOW_DEBUG` (the same as `--debug`), `DEXRAFLOW_THEME=light` (the terminal colours for a light

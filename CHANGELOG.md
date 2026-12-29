@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `calendly`, an experimental lead source that follows Calendly bookings like form fills. The
+  clock starts when the booking was made, not when the meeting takes place. A cancelled booking
+  still counts, and a rescheduled one counts once, from the first booking. It reads the bookings
+  of the token's user, or of the organization with `CALENDLY_SCOPE=organization`, and declares
+  the `form_to_contact` promise. New settings: `CALENDLY_API_TOKEN` and the optional
+  `CALENDLY_SCOPE` (#76).
 - `dexraflow run --dry-run --since YYYY-MM-DD`: one dry run looks at the requests from that date,
   read in the rules.yaml time zone, instead of `lookback_days`, without changing rules.yaml. The
   report names the period. A date in the future, more than 365 days ago or not a real date is

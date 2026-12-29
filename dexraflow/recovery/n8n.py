@@ -333,6 +333,11 @@ def _normalize(raw: dict, instance: str) -> Execution:
         for n in nodes:
             if str(n.get("name")) in ex.steps and (_kind(n) in _OPAQUE or "langchain" in str(n.get("type"))):
                 ex.steps[str(n.get("name"))].opaque = True
+            # A disabled step, and a "send and wait" one whose time ran out, hand on what they were given. An error in it
+            # may be that of an earlier step, so it does not say that this one did nothing.
+            if (n.get("disabled") or _ASKS.search(str(_parameters(n).get("operation") or ""))) and str(n.get("name")) in ex.steps \
+                    and not any(r.get("error") or r.get("redactedError") for r in runs[str(n.get("name"))]):
+                ex.steps[str(n.get("name"))].opaque = True
             if n.get("retryOnFail") and str(n.get("name")) in ex.steps:
                 ex.steps[str(n.get("name"))].retried = True
     if raw.get("dataTooLargeToDisplay"):

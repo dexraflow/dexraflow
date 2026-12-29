@@ -1,7 +1,7 @@
-"""Simulated n8n and HubSpot servers for the recovery demo, tests and benchmark.
+"""Simulated n8n, HubSpot and Slack servers for the recovery demo, tests and benchmark.
 
 They stand in for the network session of the real adapters, so the code that talks to n8n and
-HubSpot is what runs. They answer in the documented shapes and hold made-up records only.
+HubSpot and Slack is what runs. They answer in the documented shapes and hold made-up records only.
 Faults are injected per request: refuse it, lose the answer before or after the write took
 effect, or stop the process right after it.
 """
@@ -29,10 +29,11 @@ class Crash(BaseException):
 class Fault:
     method: str
     path: str                       # a piece of the address
-    kind: str | int                 # BEFORE, AFTER, CRASH, or an HTTP status
+    kind: str | int | dict          # BEFORE, AFTER, CRASH, an HTTP status, or the JSON of an answer with HTTP 200
     times: int = 1
     headers: dict = field(default_factory=dict)
     then: Callable[[], None] | None = None      # something else that happens at that moment
+    late: bool = False              # with a JSON answer: only after the request took effect
 
 
 class _Server:
@@ -51,6 +52,8 @@ class _Server:
                 if fault.then:
                     fault.then()
                 return FakeResponse(fault.kind, {"status": "error", "message": f"simulated {fault.kind}"}, fault.headers)
+            if isinstance(fault.kind, dict) and not fault.late:
+                return FakeResponse(200, fault.kind)
         answer = self.answer(method, path, kw)
         if fault:
             if fault.then:
@@ -59,6 +62,8 @@ class _Server:
                 raise requests.ReadTimeout("simulated: the answer was lost")
             if fault.kind == CRASH:
                 raise Crash()
+            if isinstance(fault.kind, dict):
+                return FakeResponse(200, fault.kind)
         return answer
 
     def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
@@ -141,6 +146,51 @@ class SimHubSpot(_Server):
                 return FakeResponse(200, self._row(cid, ",".join(body["properties"])))
             return FakeResponse(200, self._row(cid, params.get("properties", ""), params.get("propertiesWithHistory", "")))
         return FakeResponse(404, {"message": f"the simulation has no {method} {path}"})
+
+
+class SimSlack(_Server):
+    """One workspace with private channels, as Slack's documentation describes it: HTTP 200 also for a
+    refusal, metadata only when asked for, and addresses in a text turned into links."""
+
+    def __init__(self, clock: Callable[[], datetime], team: str = "T0SIMULATED", channels: tuple[str, ...] = ("C0123456789",)):
+        super().__init__(clock)
+        self.team, self.channels, self.page = team, {c: [] for c in channels}, 1000
+        self.shows: Callable[[dict], bool] = lambda m: True
+        self._ids = itertools.count(1)
+
+    @property
+    def writes(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p in self.calls if p.endswith("chat.postMessage")]
+
+    def add(self, channel: str, text: str, at: datetime | None = None, **more: Any) -> dict:
+        text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", lambda m: f"<mailto:{m[0]}|{m[0]}>", text)
+        text = re.sub(r"(?<![<|])https?://[^\s<>]+", lambda m: f"<{m[0]}>", text)
+        m = {"type": "message", "ts": f"{int((at or self.clock()).timestamp())}.{next(self._ids):06d}", "text": text, "bot_id": "B0SIMULATED", **more}
+        self.channels[channel].append(m)
+        return m
+
+    def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
+        no = lambda why: FakeResponse(200, {"ok": False, "error": why})      # noqa: E731
+        params, body = kw.get("params") or {}, kw.get("json") or {}
+        if not str((kw.get("headers") or {}).get("Authorization")).startswith("Bearer xoxb-"):
+            return no("invalid_auth")
+        if path == "/api/auth.test":
+            return FakeResponse(200, {"ok": True, "team_id": self.team, "user_id": "U0SIMULATED", "bot_id": "B0SIMULATED"}, {"x-oauth-scopes": "chat:write,groups:history"})
+        channel = str(params.get("channel") or body.get("channel"))
+        if channel not in self.channels:
+            return no("channel_not_found")
+        if path == "/api/conversations.history":
+            rows = [m for m in reversed(self.channels[channel]) if float(m["ts"]) > float(params.get("oldest") or 0) and self.shows(m)]
+            at, n = int(params.get("cursor") or 0), min(int(params.get("limit") or 100), self.page)
+            shown = [m if params.get("include_all_metadata") == "true" else {k: v for k, v in m.items() if k != "metadata"} for m in rows[at:at + n]]
+            more = at + n < len(rows)
+            return FakeResponse(200, {"ok": True, "messages": shown, "has_more": more, "response_metadata": {"next_cursor": str(at + n) if more else ""}})
+        if path == "/api/chat.postMessage" and method == "POST":
+            if not body.get("text"):
+                return no("no_text")
+            m = self.add(channel, body["text"], **({"metadata": body["metadata"]} if body.get("metadata") else {}))
+            return FakeResponse(200, {"ok": True, "channel": channel, "ts": m["ts"], "message": m})
+        return no("unknown_method")
 
 
 class SimN8n(_Server):

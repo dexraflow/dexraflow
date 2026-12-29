@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 
-from .model import Snapshot, Task
+from .model import Message, Snapshot, Task
 
 RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED = (
     "rate limited", "unavailable", "authentication", "permission", "invalid", "not found", "refused")
@@ -59,3 +60,26 @@ class Destination(ABC):
 
     @abstractmethod
     def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str) -> str: ...
+
+
+class MessageDestination(ABC):
+    """Where people are told. It holds no record, so it cannot say which contact a message is
+    about: the engine compares the text."""
+    name = ""
+    account_id = ""                  # empty until `check_account` was answered
+
+    @abstractmethod
+    def check_account(self) -> None:
+        """Find out which account the key belongs to. Raises when there is no working key."""
+
+    @abstractmethod
+    def messages(self, channel: str, since: datetime) -> list[Message]:
+        """Every message in the channel since then. Raises when the list cannot be read completely."""
+
+    @abstractmethod
+    def check_writable(self, action: str, channel: str) -> None:
+        """Raise DestinationError(REFUSED) when a write would be refused. Changes nothing."""
+
+    @abstractmethod
+    def post(self, channel: str, text: str, key: str) -> str:
+        """Send one request, once, for a message that `messages` finds again by `key`. Returns its id."""

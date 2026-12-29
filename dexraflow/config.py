@@ -120,3 +120,8 @@ def load_rules(path: Path | None = None) -> dict[str, Any]:
 def allowed_write_accounts() -> set[str]:
     """CRM account ids writes are allowed against (ALLOWED_WRITE_PORTALS, comma separated)."""
     return {p.strip() for p in os.environ.get("ALLOWED_WRITE_PORTALS", "").split(",") if p.strip()}
+
+
+def allowed_write_channels() -> set[str]:
+    """Slack channel ids a recovery may post to (ALLOWED_WRITE_CHANNELS, comma separated)."""
+    return {p.strip() for p in os.environ.get("ALLOWED_WRITE_CHANNELS", "").split(",") if p.strip()}

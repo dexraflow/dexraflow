@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .model import FAILED, NOT_EXECUTED, REPORTED_SUCCESS, Step
+from .model import FAILED, MESSAGE, NOT_EXECUTED, REPORTED_SUCCESS, Step
 
 TRANSIENT, RATE_LIMIT, AMBIGUOUS, AUTHENTICATION, PERMISSION, INVALID_INPUT = (
     "temporary_api_failure", "rate_limiting", "ambiguous_timeout", "authentication_failure", "permission_failure", "invalid_input")
@@ -61,12 +61,51 @@ LOST = (CRASHED, "ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "
 _LOST_TEXT = re.compile(r"timed? ?out|socket hang up|connection (?:was )?(?:aborted|reset|closed)|aborted", re.I)
 _NO_PROPERTY = re.compile(r"PROPERTY_DOESNT_EXIST|property .{0,80}does ?n.t exist|property .{0,80}does not exist", re.I)
 
+# Slack answers HTTP 200 also when it refuses, and names the reason. With these it did not post.
+# https://docs.slack.dev/reference/methods/chat.postMessage, checked 2026-12-29. Any other reason, such as
+# internal_error ("some aspect of the operation" may have succeeded), leaves it open.
+SLACK_REFUSED = {
+    **dict.fromkeys(("invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"), AUTHENTICATION),
+    **dict.fromkeys(("missing_scope", "not_in_channel", "channel_not_found", "restricted_action", "no_permission", "access_denied", "ekm_access_denied",
+                     "not_allowed_token_type", "team_access_not_granted"), PERMISSION),
+    **dict.fromkeys(("ratelimited", "rate_limited"), RATE_LIMIT),
+    **dict.fromkeys(("is_archived", "no_text", "msg_too_long", "invalid_blocks", "invalid_blocks_format", "invalid_arguments"), INVALID_INPUT),
+}
+# What n8n 2.50.21's Slack node says: the bare word, or in its version 1 the whole answer. It drops the HTTP
+# status, so a 429, 401 or 403 is only told by the sentence n8n uses for it.
+_SLACK = re.compile(r'Slack error response: (?:"?|\{.*?"error":")([a-z_]+)"')
+_SLACK_STATUS = {"The service is receiving too many requests from you": RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
+                 "Forbidden - perhaps check your credentials?": PERMISSION}
+_SLACK_SCOPE = re.compile(r"Slack credential is missing required|Slack operation requires a user token", re.I)
 
-def classify_step(step: Step) -> tuple[str, bool]:
+
+def defect(cls: str, kind: str) -> str:
+    """What to fix in the workflow, for the service this kind of step talks to."""
+    if kind == MESSAGE and cls == INVALID_INPUT:
+        return "Check the text the step sends, and that the channel is not archived"
+    if kind == MESSAGE and cls == PERMISSION:
+        return "Check that the Slack app n8n uses has the scope chat:write and is in the channel"
+    return CLASSES[cls].defect.replace("the HubSpot credential", "the Slack credential") if kind == MESSAGE else CLASSES[cls].defect
+
+
+def _slack_reason(step: Step, kind: str) -> str | None:
+    """Why Slack did not post, when that is certain. Only the policy says that a step talks to Slack."""
+    if kind != MESSAGE or step.state != FAILED or not step.error or step.error.http_status is not None:
+        return None
+    said = step.error.message.strip()
+    if _SLACK_SCOPE.search(said):
+        return PERMISSION
+    status = next((cls for words, cls in _SLACK_STATUS.items() if said.startswith(words)), None)
+    found = _SLACK.search(said)
+    return status or SLACK_REFUSED.get(found[1] if found else said)         # an HTTP Request node hands on the bare word
+
+
+def classify_step(step: Step, kind: str = "") -> tuple[str, bool]:
     """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
     With Retry On Fail n8n keeps only the last try, so an earlier one may have worked. A sub-workflow
     or a script can have done its work before the part that failed."""
-    cls, ambiguous = _classify(step)
+    refused = _slack_reason(step, kind)
+    cls, ambiguous = (refused, False) if refused else _classify(step)
     return cls, ambiguous or (step.state == FAILED and (step.retried or step.opaque))
 
 

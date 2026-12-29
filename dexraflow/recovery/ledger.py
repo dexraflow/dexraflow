@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
+from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -226,15 +226,25 @@ class Ledger:
                 self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
 
-    # -- tasks that were there ----------------------------------------------------
-    def saw_task(self, op_key: str, subject: str) -> None:
-        """HubSpot showed this task, and nothing says Dexraflow made it. An event, because events outlive a purge."""
-        if not self.task_seen(op_key, subject) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
-            self.event("task_seen", op_key=op_key, subject=digest([subject]))
+    # -- tasks and messages that were there ---------------------------------------
+    def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
+        """This task or message was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
+        if not self.seen(op_key, words) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
+            self.event("task_seen" if kind == TASK else "message_seen", op_key=op_key, subject=digest([words]))
 
-    def task_seen(self, op_key: str, subject: str) -> bool:
-        rows = self._c.execute("select detail from recovery_events where op_key=? and event='task_seen'", (op_key,))
-        return any(json.loads(d).get("subject") == digest([subject]) for (d,) in rows)
+    def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str]] | None = None) -> bool:
+        """With `chain` (kind, step, account, workflow, executions) also under the key of a renamed policy."""
+        rows = self._c.execute("select op_key, detail from recovery_events where event in ('task_seen', 'message_seen')").fetchall()
+        for key, detail in rows:
+            if json.loads(detail).get("subject") == digest([words]):
+                o = {} if key == op_key or not chain else self.operation(key) or {}
+                if key == op_key or chain and (o.get("kind"), o.get("step")) == chain[:2] and self._same_chain(o, *chain[2:]):
+                    return True
+        return False
+
+    @staticmethod
+    def _same_chain(o: dict, account: str, workflow_id: str, family: set[str]) -> bool:
+        return o.get("workflow_id") == workflow_id and (o.get("root_id") or o.get("execution_id")) in family and o.get("account", account) == account
 
     # -- attempts -----------------------------------------------------------------
     def attempts(self, op_key: str) -> list[dict]:
@@ -246,17 +256,17 @@ class Ledger:
         r = self._c.execute("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
-    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str) -> list[dict]:
-        """Every attempt to create this task for this execution or a retry of it, under any key: a renamed policy
-        or another spelling of n8n's address gives a new key, and the task may exist all the same."""
+    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
+                      where: tuple[str | None, str | None] = (None, None)) -> list[dict]:
+        """Every attempt to create this task, or send this message, for this execution or a retry of it, under any key:
+        a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
         out = []
-        for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (TASK,)).fetchall():
-            o = self.operation(key) or {}
-            if o.get("workflow_id") != workflow_id or (o.get("root_id") or o.get("execution_id")) not in family or o.get("account", account) != account:
+        for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (kind,)).fetchall():
+            if not self._same_chain(self.operation(key) or {}, account, workflow_id, family):
                 continue
             for x in self.attempts(key):
-                a = self.attempted(x, key)          # what was sent. The policy may ask for another task by now
-                if not a or a["step"] == step or a["expected"].get("subject") == subject:
+                a = self.attempted(x, key)          # what was sent. The policy may ask for something else by now
+                if not a or a["step"] == step or (words_of(a["expected"]), a["expected"].get("channel"), a["expected"].get("about")) == (subject, *where):
                     out.append(x)
         return out
 

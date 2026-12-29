@@ -125,6 +125,10 @@ All notable changes to this project are recorded here. The format follows
 - `dexraflow undo` no longer overwrites an owner somebody chose after Dexraflow acted. For an
   assignment and for an escalation it now reads the current owner first, and refuses, naming that
   owner, when it is no longer the one Dexraflow set or when the contact is gone.
+- With HubSpot, Dexraflow missed a reply that was not among the first 100 emails, calls or
+  meetings listed on a contact, and could remind or escalate although somebody had replied. It now
+  reads every page, up to 2,000 of each. If there are more and no reply was found, the lead is
+  skipped with the reason instead of being reported as "no reply".
 - With Salesforce, the contact-to-owner promise no longer reads "broken: not one owner assigned"
   on every run. Salesforce gives no time for when an owner was assigned, so an owned record now
   counts as owned from when it was created, and the owner-to-reply promise is checked for it

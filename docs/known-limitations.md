@@ -18,6 +18,9 @@ ends with what it could not see.
   of promise.
 - **Replies outside HubSpot** that are never logged there look like no reply. Without the
   optional `sales-email-read` scope, logged emails cannot be read either.
+- **Contacts with a very long history.** For one lead, `dexraflow run` and `check` read at
+  most 2,000 emails, 2,000 calls and 2,000 meetings from HubSpot. If there are more and none of those read is
+  a reply, the lead is listed as skipped with the reason: no reminder and no escalation.
 - **Form fills HubSpot filed as spam** are not returned by its API, so they are not seen.
 - **Forms and tools that are not connected** are not seen. Any tool that can send a web
   request can use the inbound webhook.

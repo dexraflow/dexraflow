@@ -164,7 +164,7 @@ class SimSlack(_Server):
 
     def add(self, channel: str, text: str, at: datetime | None = None, **more: Any) -> dict:
         text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", lambda m: f"<mailto:{m[0]}|{m[0]}>", text)
-        text = re.sub(r"(?<![<|])https?://[^\s<>]+", lambda m: f"<{m[0]}>", text)
+        text = re.sub(r"(?<![<|])https?://[^\s<>|&]+", lambda m: f"<{m[0]}>", text)
         m = {"type": "message", "ts": f"{int((at or self.clock()).timestamp())}.{next(self._ids):06d}", "text": text, "bot_id": "B0SIMULATED", **more}
         self.channels[channel].append(m)
         return m
@@ -188,8 +188,21 @@ class SimSlack(_Server):
         if path == "/api/chat.postMessage" and method == "POST":
             if not body.get("text"):
                 return no("no_text")
+            if body.get("thread_ts"):           # a reply is not in the channel's own list, but its parent counts it
+                parent = next(m for m in self.channels[channel] if m["ts"] == body["thread_ts"])
+                parent.update(thread_ts=parent["ts"], reply_count=parent.get("reply_count", 0) + 1)
+                return FakeResponse(200, {"ok": True, "channel": channel, "ts": f"{int(self.clock().timestamp())}.{next(self._ids):06d}"})
             m = self.add(channel, body["text"], **({"metadata": body["metadata"]} if body.get("metadata") else {}))
             return FakeResponse(200, {"ok": True, "channel": channel, "ts": m["ts"], "message": m})
+        if path == "/api/chat.delete" and method == "POST":
+            m = next((m for m in self.channels[channel] if m["ts"] == body.get("ts")), None)
+            if m is None:
+                return no("message_not_found")
+            self.channels[channel].remove(m)
+            if m.get("reply_count"):
+                self.channels[channel].append({"type": "message", "subtype": "tombstone", "text": "This message was deleted.", "hidden": True,
+                                               **{k: m[k] for k in ("ts", "thread_ts", "reply_count")}})
+            return FakeResponse(200, {"ok": True, "channel": channel, "ts": m["ts"]})
         return no("unknown_method")
 
 

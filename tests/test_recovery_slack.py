@@ -216,6 +216,24 @@ def test_the_lead_can_stand_anywhere_in_an_attachment(w, field):
     assert look(w).verification == COMPLETE
 
 
+def test_messages_as_a_real_slack_returned_them(w):
+    """Recorded in a test channel on 2026-12-29, with other ids: the text is there twice, and addresses are links."""
+    def real(lines, address, **more):
+        return {"user": "U0000000001", "type": "message", "ts": f"{int(T0.timestamp()) + 7}.330569", "bot_id": "B0000000001", "app_id": "A0000000001", "team": "T0SIMULATED",
+                "text": f"{lines}<mailto:{address}|{address}>", "bot_profile": {"id": "B0000000001", "name": "Dexraflow Recovery Test", "app_id": "A0000000001"},
+                "blocks": [{"type": "rich_text", "block_id": "6/LR", "elements": [{"type": "rich_text_section", "elements": [
+                    {"type": "text", "text": lines}, {"type": "link", "url": f"mailto:{address}", "text": address}]}]}], **more}
+    ran(w)
+    in_channel(w).append(real("New qualified lead: ", "bob@example.com"))
+    assert look(w).recoverable
+    in_channel(w)[:] = [real("New qualified lead: ", "ada@example.com")]
+    assert look(w).verification == COMPLETE
+    in_channel(w)[:] = [{"subtype": "tombstone", "text": "This message was deleted.", "user": "USLACKBOT", "hidden": True, "type": "message", "ts": "1.330569", "thread_ts": "1.330569",
+                         "parent_user_id": "USLACKBOT", "reply_count": 1, "reply_users_count": 1, "latest_reply": "2.816789", "reply_users": ["U0000000001"], "is_locked": False, "subscribed": False}]
+    in_channel(w)[0]["ts"] = f"{int(T0.timestamp()) + 7}.330569"
+    assert w.engine(writes=False).channel.messages(CHANNEL, T0) == []
+
+
 def test_a_deleted_message_with_replies_does_not_count_as_there(w):
     ts = f"{int(T0.timestamp()) + 7}.000009"
     in_channel(w).append({"type": "message", "subtype": "tombstone", "text": "This message was deleted.", "hidden": True, "ts": ts, "thread_ts": ts, "reply_count": 1})

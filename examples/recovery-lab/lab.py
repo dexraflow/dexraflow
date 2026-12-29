@@ -39,7 +39,8 @@ from dexraflow.testing.recovery_sim import Crash, SimHubSpot
 
 PORT = 5691
 TITLE, COMPANY, SUBJECT = "Head of Testing", "Dexraflow test data", "Dexraflow test follow-up"
-BLOCKED = {3: ("missing downstream notification", "Slack is not a recovery destination yet, and no bot token is set up"),
+STEPS = (("Create contact", "contact"), ("Update qualification", "qualify"), ("Assign owner", "owner"), ("Create follow-up task", "task"))
+BLOCKED = {3: ("missing downstream notification", "in a lab of its own: slack_lab.py"),
            4: ("missing outreach enrollment", "no outreach connector exists, and no test account is available"),
            5: ("duplicate enrollment", "no outreach connector exists, and no test account is available"),
            17: ("cross-tenant isolation", "Dexraflow has no tenants. One installation serves one HubSpot account")}
@@ -231,7 +232,7 @@ class Lab:
         return server
 
     # -- n8n ----------------------------------------------------------------------
-    def workflow(self, name: str, batch: bool = False) -> None:
+    def workflow(self, name: str, batch: bool = False, steps: tuple = STEPS, last: dict | None = None) -> None:
         def node(title: str, kind: str, version: float, **parameters: Any) -> dict:
             return {"id": title, "name": title, "type": f"n8n-nodes-base.{kind}", "typeVersion": version, "position": [200 * len(nodes), 0], "parameters": parameters}
 
@@ -246,8 +247,10 @@ class Lab:
             nodes.append(node("Score lead", "splitOut", 1, fieldToSplitOut="body.leads", options={}))
         else:
             nodes.append(node("Score lead", "set", 3.4, mode="raw", jsonOutput="={{ JSON.stringify($json.body) }}", options={}))
-        for title, step in (("Create contact", "contact"), ("Update qualification", "qualify"), ("Assign owner", "owner"), ("Create follow-up task", "task")):
+        for title, step in steps:
             nodes.append(call(title, step))
+        if last:
+            nodes.append({**last, "position": [200 * len(nodes), 0]})
         made = requests.post(f"{self.n8n}/workflows", headers=self.admin, timeout=30, json={
             "name": f"Dexraflow lab {name} {self.run}", "nodes": nodes, "settings": {"executionOrder": "v1"},
             "connections": {x["name"]: {"main": [[{"node": y["name"], "type": "main", "index": 0}]]} for x, y in zip(nodes, nodes[1:])}})
@@ -294,7 +297,7 @@ class Case:
 
     def __init__(self, lab: Lab, tag: str, name: str):
         self.lab, self.email, self.tap = lab, lab.lead(tag)["email"], Tap(lab.base)
-        self.execution = str(lab.ran[name].get(self.email if name == "handoff" else "batch", [{"id": "0"}])[0]["id"])
+        self.execution = str(lab.ran[name].get(self.email if name != "batch" else "batch", [{"id": "0"}])[0]["id"])
         self.contact = lab.contacts.get(self.email, "")
         folder = lab.tmp / tag
         folder.mkdir(exist_ok=True)

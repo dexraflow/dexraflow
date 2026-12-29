@@ -24,7 +24,7 @@
 
 ## Record 1: recovery scenarios on a real n8n
 
-- Date: 2026-12-29. Code: `v0.4.0-52-gc9d22a8`. Run by [the lab](../../examples/recovery-lab/).
+- Date: 2026-12-29. Code: `v0.4.0-55-ga0298b2`. Run by [the lab](../../examples/recovery-lab/).
 - n8n 2.50.21 (real, self-hosted, one process). HubSpot: **simulated**.
 - How it was checked: job title, company, owner and tasks were read from HubSpot after each scenario,
   and the write requests counted. In scenario 11 only the requests were, as no single contact belongs

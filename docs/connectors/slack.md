@@ -26,3 +26,7 @@
 | `SLACK_WEBHOOK_URL` | The address of a Slack incoming webhook. It is a secret: Dexraflow never prints or logs it. |
 
 Without it, messages are printed in the terminal.
+
+[`dexraflow recovery`](../recovery/README.md#send-a-missing-slack-message) (experimental) can also send a
+message that an n8n workflow did not send. That is not this notifier: it needs a bot token,
+`SLACK_BOT_TOKEN`, and the allowed channel ids in `ALLOWED_WRITE_CHANNELS`.

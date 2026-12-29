@@ -30,12 +30,13 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 - **Check:** the lab asks HubSpot for the kind of account and stops if it is not a test account.
 - **Scenarios:** 1, 2, 6 to 16, 18.
 
-## 3. Slack, for a later step
+## 3. Slack
 
-- **Setup:** <https://api.slack.com/apps>, an internal app in a free workspace.
+- **Setup:** <https://api.slack.com/apps>, an internal app in a free workspace. Its bot token goes into
+  `SLACK_BOT_TOKEN`, the channel's id into `ALLOWED_WRITE_CHANNELS`.
 - **Scopes:** `chat:write`, and `groups:history` to find the message again in a private channel.
 - **Records:** one private channel for tests, with the app invited to it.
-- **Check:** a message with an id in its metadata is sent, found by that id, and deleted.
+- **Check:** `dexraflow doctor` reads the channel and posts nothing.
 - **Scenarios:** 3, 6 and 7 for messages.
 
 ## 4. An outreach tool, for a later step
@@ -56,7 +57,7 @@ includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-tri
 |---|---|---|---|---|
 | 1 | Missing CRM qualification | 429 on the update | The values are there, written once | passed |
 | 2 | Missing owner | 429 on the owner | Only owner and task are written | passed |
-| 3 | Missing downstream notification | The message step fails | One message with the id | needs Slack |
+| 3 | Missing downstream notification | The message step fails | One message with the id | simulated only, needs a Slack workspace |
 | 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | needs an outreach tool |
 | 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | needs an outreach tool |
 | 6 | Lost successful response | The relay writes, then hangs up | No second write | passed |

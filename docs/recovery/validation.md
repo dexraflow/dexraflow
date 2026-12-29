@@ -21,6 +21,7 @@
 | A whole recovery | **3** | Real n8n and the same account, made-up contacts |
 | Dates, numbers, multi-select and custom properties | 2 | Simulated HubSpot |
 | n8n Cloud, n8n in queue mode, other n8n versions | 1 | Not tried |
+| Sending a missing Slack message, and finding it again | 2 | Simulated Slack, after Slack's documentation. No real workspace yet |
 | Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot
@@ -43,7 +44,7 @@ HubSpot developer test account**. The table holds for both.
 |---|---|---|---|
 | 1 | Missing CRM qualification | pass | Three writes, read back. A second `apply` wrote nothing |
 | 2 | Missing owner | pass | Only the owner and the task were written |
-| 3 | Missing downstream notification | **blocked** | Slack is not a recovery destination |
+| 3 | Missing downstream notification | **blocked** | Slack was not a recovery destination then. It is now, on a simulated Slack only |
 | 4 | Missing outreach enrollment | **blocked** | No outreach connector |
 | 5 | Duplicate enrollment | **blocked** | No outreach connector |
 | 6 | Lost successful response | pass | HubSpot had the values, so they were not written again |

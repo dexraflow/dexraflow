@@ -14,7 +14,7 @@ State of 2026-12-29. For the evidence behind each line see [validation.md](valid
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
-| Recover a Slack message | Missing | Slack is used for alerts only |
+| Send a missing Slack message | Works on a simulated Slack | Not tried on a real workspace. One message per policy, no threads |
 | Recover an outreach enrollment | Missing | No connector |
 | Recover part of a batch | Missing | One item per step |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
@@ -28,14 +28,13 @@ State of 2026-12-29. For the evidence behind each line see [validation.md](valid
 |---|---|---|---|---|---|
 | n8n | executions | never | not needed | not needed | 3 |
 | HubSpot | contacts, history, owners, tasks | 3 kinds, contacts only | yes | no key: Dexraflow reads first, and never sends a task twice | 3 |
-| Slack | no | alerts only | no: an incoming webhook answers "ok" and nothing else | no | 1 |
+| Slack, bot token | messages of one channel | one message per plan | yes, by an id in the message | no key: Dexraflow reads first, and never sends a message twice | 2 |
+| Slack, incoming webhook | no | alerts only | no: it answers "ok" and nothing else | no | 1 |
 | lemlist, Smartlead, Instantly, Apollo | no | no | no | not built | none |
 
 What the official documentation says about services that are not built yet (read on 2026-12-29, not
 tried):
 
-- **Slack** can be checked with a bot token: `chat.postMessage` can carry metadata with an id, and
-  `conversations.history` finds it again. It has no key against duplicates.
 - **lemlist** refuses the same lead in the same campaign (409), and shows a lead's campaigns by email.
 - **Instantly** has an idempotency key, but its trial has no API. **Smartlead** has one for 24 hours.
   **Apollo** needs a connected mailbox, and creating a contact twice makes two.
@@ -47,9 +46,10 @@ tried):
 | Set contact properties | HubSpot shows them missing and unchanged since the execution started | Conflict or unknown |
 | Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
 | Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
+| Send a Slack message | n8n provably did not send it, the channel has no such message, and the contact is right or put right first | Left to a person |
 
 A failed sub-workflow or script counts as a lost answer, because it may have done part of its work:
-properties and the owner can be proposed after the settle time, a task never.
+properties and the owner can be proposed after the settle time, a task or a message never.
 
 Unsupported, and never attempted: creating, merging or deleting records, companies, deals,
 associations, emails, changing or resuming a workflow.
@@ -59,9 +59,9 @@ associations, emails, changing or resuming a workflow.
 - **One SQLite file.** Claims and past attempts are only known on that computer.
 - **The ledger is a concrete class.** Another database needs an interface and migrations first.
 - **A plan is about one HubSpot contact.** `Destination` in
-  [destinations.py](../../dexraflow/recovery/destinations.py) speaks of fields, tasks and owners. Slack or
-  an outreach tool needs operations such as "send this message" and "enroll this lead", each with its
-  own way to check and to recognise a duplicate.
+  [destinations.py](../../dexraflow/recovery/destinations.py) speaks of fields, tasks and owners, and
+  `MessageDestination` of messages. An outreach tool needs an operation such as "enroll this lead", with
+  its own way to check and to recognise a duplicate.
 - **HubSpot has no conditional write.** A change in the moment between the last read and the write is
   overwritten.
 - **The simulator accepts what the real HubSpot may convert**, such as dates and multi-select values.
@@ -83,7 +83,7 @@ attempt that is stored before the request, and the read-back do not depend on n8
 | Step | Has to exist first |
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
-| 2. Several tools | Operations per destination, a Slack bot, one outreach connector |
+| 2. Several tools | The Slack message on a real workspace, one outreach connector |
 | 3. Batches | One operation per item, with a key that identifies it, and partial results |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

@@ -48,7 +48,7 @@ _ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a pe
 _UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 _SHORT_WAIT = 3600
 # Nodes that can do several things before they fail.
-_OPAQUE = ("executeWorkflow", "code", "function", "functionItem", "executeCommand", "ssh")
+_OPAQUE = ("executeWorkflow", "code", "aiTransform", "function", "functionItem", "executeCommand", "ssh")
 _PLACEHOLDER = "isArtificialRecoveredEventItem"
 _SECONDS = 100_000_000_000      # below this a number is seconds: as milliseconds it would be before 1974
 _UNFINISHED = ("waiting", "new", "running")      # in the order an execution goes through them
@@ -242,7 +242,8 @@ def _ended_by(nodes: dict[str, dict], runs: dict, steps: dict[str, Step]) -> str
     n8n's branches, so a "Stop and Error" on one of them decides for the others too."""
     for name, step in steps.items():
         node = nodes.get(name, {})
-        if step.state == FAILED and step.error and step.error.code != CRASHED and not any(r.get("data") for r in runs.get(name) or []) and \
+        ended = any((r.get("error") or r.get("redactedError") or r.get("executionStatus") == "error") and not r.get("data") for r in runs.get(name) or [])
+        if ended and not (step.error and step.error.code == CRASHED) and \
                 (_kind(node) in ("stopAndError", *_OPAQUE) or not _kind(node)):            # of a node that is not n8n's own nothing is known
             return name
     return ""

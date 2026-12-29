@@ -258,7 +258,7 @@ def test_the_output_an_item_left_on_tells_what_was_wanted(full, status, type_, t
     assert task.recoverable is (taken == 0 and status == "error")                  # a cut-off execution may have made it
 
 
-@pytest.mark.parametrize("type_, blocks", [("n8n-nodes-base.stopAndError", True), ("n8n-nodes-base.code", True), ("n8n-nodes-base.executeWorkflow", True),
+@pytest.mark.parametrize("type_, blocks", [("n8n-nodes-base.stopAndError", True), ("n8n-nodes-base.code", True), ("n8n-nodes-base.aiTransform", True), ("n8n-nodes-base.executeWorkflow", True),
                                            ("n8n-nodes-community.checkLead", True), ("n8n-nodes-base.httpRequest", False)])
 def test_a_deliberate_stop_on_one_branch_counts_for_the_others(full, type_, blocks):
     e = full.ran(nodes=[*NODES[:4], "Stop: spam lead", *NODES[4:]], failing=None, status="error")
@@ -271,6 +271,19 @@ def test_a_deliberate_stop_on_one_branch_counts_for_the_others(full, type_, bloc
     assert [f.recoverable for f in found] == [not blocks] * 3
     if blocks:
         assert "'Stop: spam lead' ended the execution, and may have been meant to" in found[0].reason
+
+
+def test_a_deliberate_stop_counts_when_the_same_node_had_let_an_earlier_run_through(full):
+    e = full.ran(nodes=[*NODES[:4], "Check", *NODES[4:]], failing=None, status="error")
+    node(e, "Check")["type"] = "n8n-nodes-base.code"
+    links, start = e["workflowData"]["connections"], int((T0 + timedelta(seconds=9)).timestamp() * 1000)
+    links["Score lead"]["main"] = [[{"node": n, "type": "main", "index": 0} for n in ("Check", "Create contact")]]
+    links["Create contact"]["main"] = [[{"node": n, "type": "main", "index": 0} for n in ("Check", "Update qualification")]]
+    links.pop("Check")
+    e["data"]["resultData"]["runData"]["Check"] = [
+        {"startTime": start, "executionTime": 1, "executionStatus": "success", "source": [{"previousNode": "Score lead"}], "data": {"main": [[{"json": {}}]]}},
+        {"startTime": start + 5, "executionTime": 1, "executionStatus": "error", "source": [{"previousNode": "Create contact"}], "error": {"message": "spam lead"}}]
+    assert not any(f.recoverable for f in full.look())
 
 
 def test_a_code_node_that_crashed_did_not_stop_it_on_purpose(full):
@@ -637,6 +650,52 @@ def test_a_task_seen_at_any_earlier_look_is_not_made(full, look):
     full.now += timedelta(days=100)
     full.ledger.purge(30)
     assert not full.look()[2].recoverable                                        # nor does a purge make it forget
+
+
+def test_two_tasks_that_were_there_and_are_gone_are_not_made_again(full):
+    full.ran()
+    plan = full.approved()
+    for _ in range(2):
+        full.hubspot.add_task("555", "Follow up with the new lead")
+    assert full.look()[2].verification == CONFLICTED
+    full.hubspot.tasks.clear()
+    with pytest.raises(Refused, match="at an earlier look"):
+        full.engine().apply(plan["id"])
+    assert not tasks(full)
+
+
+def test_a_task_that_only_the_last_look_before_the_write_saw_is_not_made_later(full):
+    full.ran()
+    plan, answer, writes = full.approved(), full.hubspot.answer, []
+
+    def busy(method, path, kw):
+        out = answer(method, path, kw)
+        writes.extend([path] if method == "PATCH" else [])
+        if method == "PATCH" and len(writes) == 2:
+            full.hubspot.add_task("555", "Follow up with the new lead")          # a colleague was faster
+        return out
+    full.hubspot.answer = busy
+    assert full.engine().apply(plan["id"])["results"][2]["outcome"] == "not_needed"
+    full.hubspot.tasks.clear()
+    assert not full.look()[2].recoverable
+
+
+def test_a_ledger_of_an_older_version_remembers_a_task_too(full):
+    full.ran()
+    full.hubspot.add_task("555", "Follow up with the new lead")
+    full.look()
+    sqlite3.connect(full.db, isolation_level=None).execute("delete from recovery_events where event='task_seen'")
+    full.hubspot.tasks.clear()
+    assert not full.look()[2].recoverable and not full.look()[2].recoverable      # the second look must not forget it
+
+
+def test_another_task_is_not_blocked_by_the_one_that_was_seen(full):
+    full.ran()
+    full.hubspot.add_task("555", "Follow up with the new lead")
+    full.look()
+    full.hubspot.tasks.clear()
+    full.edit("subject: Follow up with the new lead", "subject: Call the new lead")
+    assert full.look()[2].recoverable
 
 
 def test_a_task_that_went_missing_is_reported_as_open(full):

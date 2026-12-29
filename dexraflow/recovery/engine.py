@@ -138,7 +138,7 @@ class RecoveryEngine:
 
     def examine(self, policy: Policy, execution: Execution) -> Reconciliation:
         self._check_account()
-        result = reconcile(policy, execution, self.destination, self.clock())
+        result = self._reconcile(policy, execution)
         newer: tuple[str, str, str] | None = None
         for f in result.findings:
             if f.verification == INCOMPLETE and f.recoverable:
@@ -158,6 +158,15 @@ class RecoveryEngine:
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
                                policy_digest=policy.digest, connector=execution.connector, destination=self.destination.name,
                                account=self.destination.account_id, object="contact", object_id=result.object_id, root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
+        return result
+
+    def _reconcile(self, policy: Policy, execution: Execution) -> Reconciliation:
+        """Compare with HubSpot now, and remember a task that is there: when a later look does not
+        list it, a person deleted it or the list lags, and neither is a reason to make it."""
+        result = reconcile(policy, execution, self.destination, self.clock())
+        for f in result.findings:
+            if f.kind == TASK and execution.root_known and (f.verification == COMPLETE or f.failure_class == c.DUPLICATE):
+                self.ledger.saw_task(f.key, str(f.expected.get("subject") or ""))
         return result
 
     def _check_account(self) -> None:
@@ -181,8 +190,12 @@ class RecoveryEngine:
         if f.kind == TASK and any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(
                 self.destination.account_id, execution.workflow_id, {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}, f.step, str(f.expected.get("subject") or "")))):
             return UNKNOWN, "an earlier attempt may have created the task. Creating it again could make a second one", c.UNSUPPORTED
-        if f.kind == TASK and known.get("seen") == digest([f.expected.get("subject")]):
-            return UNKNOWN, WAS_SEEN, c.UNSUPPORTED
+        if f.kind == TASK:
+            subject = str(f.expected.get("subject") or "")
+            if known.get("verification") == COMPLETE and (known.get("expected") or {}).get("subject", subject) == subject:
+                self.ledger.saw_task(f.key, subject)        # an older version noted only the state, which this look replaces
+            if self.ledger.task_seen(f.key, subject):
+                return UNKNOWN, WAS_SEEN, c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
             if self.clock() < until:
@@ -542,7 +555,7 @@ class RecoveryEngine:
 
     def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:
         """Read HubSpot again, just before or just after a write."""
-        return self._compare(action, plan, reconcile(policy, execution, self.destination, self.clock()), strict)
+        return self._compare(action, plan, self._reconcile(policy, execution), strict)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):

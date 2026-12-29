@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, COMPLETE, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
+from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -120,15 +120,12 @@ class Ledger:
             state = old[0] if old else NONE
             was = json.loads(old[2]) if old else {}
             f.recovery = state
-            seen = digest([f.expected.get("subject")]) if f.kind == TASK and f.verification == COMPLETE else was.get("seen")
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
-                if seen != was.get("seen"):
-                    c.execute("update recovery_operations set data=? where key=?", (json.dumps({**was, "seen": seen}), f.key))
                 return {"recovery": state}
             identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
             data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
-                    "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now(), "seen": seen}
+                    "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
             c.execute("insert or replace into recovery_operations values (?,?,?,?,?,?)",
                       (f.key, f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str)))
             if not old or old[1] != f.verification:
@@ -228,6 +225,16 @@ class Ledger:
             if n:
                 self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
+
+    # -- tasks that were there ----------------------------------------------------
+    def saw_task(self, op_key: str, subject: str) -> None:
+        """HubSpot showed this task, and nothing says Dexraflow made it. An event, because events outlive a purge."""
+        if not self.task_seen(op_key, subject) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
+            self.event("task_seen", op_key=op_key, subject=digest([subject]))
+
+    def task_seen(self, op_key: str, subject: str) -> bool:
+        rows = self._c.execute("select detail from recovery_events where op_key=? and event='task_seen'", (op_key,))
+        return any(json.loads(d).get("subject") == digest([subject]) for (d,) in rows)
 
     # -- attempts -----------------------------------------------------------------
     def attempts(self, op_key: str) -> list[dict]:

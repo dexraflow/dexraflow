@@ -1,0 +1,47 @@
+{
+  "description": "A person without an email address, a last name or an owner.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons",
+        "params_contains": {
+          "sort_by": "add_time",
+          "sort_direction": "desc",
+          "limit": "500"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 301,
+              "name": "Blake",
+              "first_name": "Blake",
+              "last_name": null,
+              "owner_id": null,
+              "add_time": "2026-11-24T11:00:00Z",
+              "emails": []
+            }
+          ],
+          "additional_data": {
+            "next_cursor": null
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "contacts": [
+      {
+        "id": "301",
+        "email": "",
+        "owner_id": null
+      }
+    ]
+  }
+}

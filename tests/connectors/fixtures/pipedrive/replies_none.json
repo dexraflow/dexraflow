@@ -1,0 +1,70 @@
+{
+  "description": "Only a message from the lead.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/activities",
+        "params_contains": {
+          "person_id": "201",
+          "done": "true",
+          "updated_since": "2026-11-24T10:00:01Z"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [],
+          "additional_data": {
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v1/persons/201/mailMessages"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "object": "mailMessage",
+              "timestamp": "2026-11-24T10:01:00.000Z",
+              "data": {
+                "id": 11,
+                "from": [
+                  {
+                    "id": 2,
+                    "email_address": "ada.example@example.com",
+                    "name": "Ada Example",
+                    "linked_person_id": 201
+                  }
+                ],
+                "to": [],
+                "sent_flag": 0,
+                "draft_flag": 0,
+                "message_time": "2026-11-24T10:01:00.000Z"
+              }
+            }
+          ],
+          "additional_data": {
+            "pagination": {
+              "start": 0,
+              "limit": 100,
+              "more_items_in_collection": false
+            }
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "contact_id": "201",
+    "after": "2026-11-24T10:00:01Z"
+  }
+}

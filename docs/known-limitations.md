@@ -26,7 +26,8 @@ ends with what it could not see.
 
 - **One confirmed CRM: HubSpot.** The Salesforce connector is experimental: it passes its
   contract tests but has not been confirmed on a real org
-  ([#37](https://github.com/dexraflow/dexraflow/issues/37)). Other CRMs need a connector.
+  ([#37](https://github.com/dexraflow/dexraflow/issues/37)). The Pipedrive connector is
+  experimental too, not confirmed on a real account, and only reads. Other CRMs need a connector.
 - **`generic_webhook`, `calendly`, `email` and `dexraflow ask` are experimental.** The Calendly
   source and the email notifier pass their contract tests but have not been confirmed on a real
   account. `ask` is tested with a stand-in model, not a live one, and needs your own Anthropic key.

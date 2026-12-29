@@ -16,6 +16,12 @@ All notable changes to this project are recorded here. The format follows
   `dexraflow doctor` says whether the notifier in `DEXRAFLOW_NOTIFIER` is set up, instead of
   asking for a Slack webhook. For connector tests, `FakeSMTP` plays a mail session from the same
   fixtures as `FakeHTTP` (#78).
+- `pipedrive`, an experimental CRM connector that only reads. It follows the person in Pipedrive:
+  whether they got an owner, and a logged reply, which is a call, meeting or email activity marked
+  as done or a synced email a rep sent. A person in Pipedrive always has an owner, so
+  `PIPEDRIVE_UNASSIGNED_USER_IDS` names the users who stand for nobody. It declares the
+  `contact_to_owner` and `owner_to_reply` promises. New settings: `PIPEDRIVE_API_TOKEN`,
+  `PIPEDRIVE_COMPANY_DOMAIN` and the optional `PIPEDRIVE_UNASSIGNED_USER_IDS` (#79).
 - `calendly`, an experimental lead source that follows Calendly bookings like form fills. The
   clock starts when the booking was made, not when the meeting takes place. A cancelled booking
   still counts, and a rescheduled one counts once, from the first booking. It reads the bookings

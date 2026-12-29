@@ -1,0 +1,27 @@
+{
+  "description": "The search finds nobody.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons/search",
+        "params_contains": {
+          "term": "nobody@example.com"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": {
+            "items": []
+          },
+          "additional_data": {
+            "next_cursor": null
+          }
+        }
+      }
+    }
+  ],
+  "expect": {}
+}

@@ -1,0 +1,40 @@
+{
+  "description": "One person by id.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons/201"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": {
+            "id": 201,
+            "name": "Ada Example",
+            "first_name": "Ada",
+            "last_name": "Example",
+            "owner_id": 101,
+            "org_id": null,
+            "add_time": "2026-11-24T10:00:01Z",
+            "update_time": "2026-11-24T10:00:01Z",
+            "emails": [
+              {
+                "value": "Ada.Example@example.com",
+                "primary": true,
+                "label": "work"
+              }
+            ],
+            "phones": [],
+            "is_deleted": false
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "id": "201",
+    "email": "ada.example@example.com"
+  }
+}

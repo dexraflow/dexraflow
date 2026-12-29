@@ -1,0 +1,135 @@
+{
+  "description": "Two pages, newest first. One person was created after the period; reading stops at the first one from before it, although there is a third page.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons",
+        "params_contains": {
+          "sort_by": "add_time",
+          "sort_direction": "desc",
+          "limit": "500"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 204,
+              "name": "Late Example",
+              "first_name": "Late",
+              "last_name": "Example",
+              "owner_id": 101,
+              "org_id": null,
+              "add_time": "2026-11-25T08:00:00Z",
+              "update_time": "2026-11-25T08:00:00Z",
+              "emails": [
+                {
+                  "value": "late@example.com",
+                  "primary": true,
+                  "label": "work"
+                }
+              ],
+              "phones": [],
+              "is_deleted": false
+            },
+            {
+              "id": 203,
+              "name": "Casey Example",
+              "first_name": "Casey",
+              "last_name": "Example",
+              "owner_id": 102,
+              "org_id": null,
+              "add_time": "2026-11-24T16:20:00Z",
+              "update_time": "2026-11-24T16:20:00Z",
+              "emails": [
+                {
+                  "value": "Casey.Example@example.com",
+                  "primary": true,
+                  "label": "work"
+                }
+              ],
+              "phones": [],
+              "is_deleted": false
+            }
+          ],
+          "additional_data": {
+            "next_cursor": "made-up-cursor-2"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons",
+        "params_contains": {
+          "sort_by": "add_time",
+          "sort_direction": "desc",
+          "limit": "500",
+          "cursor": "made-up-cursor-2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 201,
+              "name": "Ada Example",
+              "first_name": "Ada",
+              "last_name": "Example",
+              "owner_id": 101,
+              "org_id": null,
+              "add_time": "2026-11-24T10:00:01Z",
+              "update_time": "2026-11-24T10:00:01Z",
+              "emails": [
+                {
+                  "value": "ada.example@example.com",
+                  "primary": true,
+                  "label": "work"
+                }
+              ],
+              "phones": [],
+              "is_deleted": false
+            },
+            {
+              "id": 200,
+              "name": "Early Example",
+              "first_name": "Early",
+              "last_name": "Example",
+              "owner_id": 101,
+              "org_id": null,
+              "add_time": "2026-11-23T23:59:59Z",
+              "update_time": "2026-11-23T23:59:59Z",
+              "emails": [
+                {
+                  "value": "early@example.com",
+                  "primary": true,
+                  "label": "work"
+                }
+              ],
+              "phones": [],
+              "is_deleted": false
+            }
+          ],
+          "additional_data": {
+            "next_cursor": "made-up-cursor-3"
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "since": "2026-11-24T00:00:00Z",
+    "until": "2026-11-25T00:00:00Z",
+    "emails": [
+      "ada.example@example.com",
+      "casey.example@example.com"
+    ],
+    "first_created_at": "2026-11-24T10:00:01+00:00"
+  }
+}

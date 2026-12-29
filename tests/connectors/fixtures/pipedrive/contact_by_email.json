@@ -1,0 +1,79 @@
+{
+  "description": "A search by email, then a read of the person found: a search result does not say when the person was created.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons/search",
+        "params_contains": {
+          "term": "ada.example@example.com",
+          "fields": "email",
+          "exact_match": "true"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": {
+            "items": [
+              {
+                "result_score": 1.0,
+                "item": {
+                  "id": 201,
+                  "type": "person",
+                  "name": "Ada Example",
+                  "emails": [
+                    "Ada.Example@example.com"
+                  ],
+                  "phones": [],
+                  "owner": {
+                    "id": 101
+                  }
+                }
+              }
+            ]
+          },
+          "additional_data": {
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v2/persons/201"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": {
+            "id": 201,
+            "name": "Ada Example",
+            "first_name": "Ada",
+            "last_name": "Example",
+            "owner_id": 101,
+            "org_id": null,
+            "add_time": "2026-11-24T10:00:01Z",
+            "update_time": "2026-11-24T10:00:01Z",
+            "emails": [
+              {
+                "value": "Ada.Example@example.com",
+                "primary": true,
+                "label": "work"
+              }
+            ],
+            "phones": [],
+            "is_deleted": false
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "email": "Ada.Example@example.com",
+    "id": "201"
+  }
+}

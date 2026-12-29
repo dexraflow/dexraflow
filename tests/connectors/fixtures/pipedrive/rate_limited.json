@@ -1,0 +1,59 @@
+{
+  "description": "The first answer is an HTTP 429 with the seconds to wait; the second one succeeds.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v1/users"
+      },
+      "response": {
+        "status": 429,
+        "json": {
+          "success": false,
+          "error": "request over limit"
+        },
+        "headers": {
+          "x-ratelimit-reset": "2"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://example-company.pipedrive.com/api/v1/users"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "success": true,
+          "data": [
+            {
+              "id": 103,
+              "name": "Sam Former",
+              "email": "sam@example.com",
+              "active_flag": false
+            },
+            {
+              "id": 101,
+              "name": "Riley Example",
+              "email": "riley@example.com",
+              "active_flag": true
+            },
+            {
+              "id": 102,
+              "name": "Jordan Sample",
+              "email": "jordan@example.com",
+              "active_flag": true
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "owners": {
+      "101": "Riley Example",
+      "102": "Jordan Sample"
+    }
+  }
+}

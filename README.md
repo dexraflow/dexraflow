@@ -15,7 +15,7 @@ HubSpot inbound leads and n8n workflows.
 fix them. It follows each inbound demo request from the form to the first logged reply in HubSpot,
 tells you which got stuck, and can fix them by your rules. Every fix is off until you turn it on.<br>
 **Who it is for:** GTM and RevOps engineers whose demo requests arrive through HubSpot forms,
-or through any tool that can send a webhook. Salesforce can be read too (experimental).<br>
+or through any tool that can send a webhook. Salesforce and Pipedrive can be read too (experimental).<br>
 **New, and experimental:** it can also [repair](#recover-a-half-finished-workflow-experimental) a
 HubSpot contact that an n8n workflow left half-finished, after you approve the exact change, and
 tell Slack when the same step keeps failing. It repairs the record in HubSpot and does not restart
@@ -467,6 +467,7 @@ confirmed against the real service.
 |---|---|---|---|
 | `hubspot` | CRM | official | Reads contacts, owners, logged replies and deals; writes behind the write guard. |
 | `salesforce` | CRM | experimental | Reads Leads (or Contacts), owners and logged replies; writes behind the write guard. Set `DEXRAFLOW_CRM=salesforce`. See [its page](docs/connectors/salesforce.md). |
+| `pipedrive` | CRM | experimental | Reads persons, users and logged replies; never writes. Set `DEXRAFLOW_CRM=pipedrive`. See [its page](docs/connectors/pipedrive.md). |
 | `hubspot_forms` | Lead source | official | The forms listed in `hubspot_form_ids`. |
 | `webhook` | Lead source | official | The inbound webhook, `python -m dexraflow.webhook`. |
 | `generic_webhook` | Lead source | experimental | Reads submissions from any JSON endpoint. |
@@ -840,6 +841,8 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `GENERIC_WEBHOOK_URL`, `GENERIC_WEBHOOK_API_TOKEN` | The `generic_webhook` source (experimental). | Yes |
 | `SALESFORCE_ACCESS_TOKEN`, `SALESFORCE_INSTANCE_URL`, `SALESFORCE_ORG_ID` | Your Salesforce token, address and org id, for the `salesforce` connector (experimental). | Needed for Salesforce |
 | `SALESFORCE_OBJECT` | `Lead` (default) or `Contact`. | Yes |
+| `PIPEDRIVE_API_TOKEN`, `PIPEDRIVE_COMPANY_DOMAIN` | Your Pipedrive API token and the first part of your Pipedrive address, for the `pipedrive` connector (experimental). | Needed for Pipedrive |
+| `PIPEDRIVE_UNASSIGNED_USER_IDS` | Pipedrive users who stand for nobody, separated by commas. | Yes |
 | `CALENDLY_API_TOKEN` | A Calendly personal access token, for the `calendly` source (experimental). | Needed for Calendly |
 | `CALENDLY_SCOPE` | `user` (default) or `organization`. | Yes |
 | `EMAIL_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD`, `EMAIL_FROM`, `EMAIL_TO` | The mail server, its login, the sender and the recipients, for the `email` notifier (experimental). | Needed for email |

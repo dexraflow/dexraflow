@@ -36,6 +36,7 @@ flowchart LR
     subgraph CRM["CRM"]
         HS["HubSpot<br/>crm/hubspot.py"]
         SF["Salesforce<br/>crm/salesforce.py"]
+        PD["Pipedrive (experimental, reads only)<br/>crm/pipedrive.py"]
         GUARD{{"Write guard<br/>ALLOWED_WRITE_PORTALS"}}
     end
 

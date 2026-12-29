@@ -7,7 +7,8 @@ check whether it is due, then follows the mode in rules.yaml:
   auto     do it, log it, tell people
 
 Every action is one row in the action log, at most one per (lead, check), so nothing is
-ever done twice. Owner changes can be undone.
+ever done twice. A lead is one email address; a reminder also covers the contact's other
+addresses (`once_per_contact`). Owner changes can be undone.
 
 When something outside fails, the run does not stop halfway: the item is skipped, recorded
 and reported, and the rest continues. An action is marked "applying" before the CRM is
@@ -348,11 +349,30 @@ class Engine:
         self._send(f"Dexraflow skipped {len(items)} item(s) in this run because something outside failed ({what}). "
                    f"Nothing was half-changed. They are picked up on the next run.", None)
 
+    def _covered_by(self, lead: dict, check: Check) -> dict | None:
+        """This check's action for another request of the same contact (one made under another of
+        its email addresses), while that request has no logged reply. After a reply, a request
+        that is still open is a new one and gets its own action."""
+        for row in self.ctx.storage.list_actions(limit=5000):
+            if row["check_name"] == check.name and row["lead_key"] != lead["lead_key"] and lead.get("contact_id") \
+                    and (row.get("account_id"), str(row.get("contact_id"))) == (lead["account_id"], str(lead["contact_id"])) \
+                    and not (self.ctx.storage.get_lead(row["lead_key"]) or {}).get("replied_at"):
+                return row
+        return None
+
+    @staticmethod
+    def _waiting(lead: dict, check: Check, existing: dict, reason: str) -> dict:
+        return {"email": lead["email"], "lead_key": lead["lead_key"], "check": check.name, "action": check.action,
+                "id": existing["id"], "status": existing["status"], "reason": reason, "note": existing.get("note")}
+
     def _handle(self, lead: dict, check: Check, reason: str, dry_run: bool, report: dict) -> None:
-        existing = self.ctx.storage.find_action(lead["lead_key"], check.name)
+        own = self.ctx.storage.find_action(lead["lead_key"], check.name)
+        existing = own or (self._covered_by(lead, check) if check.once_per_contact else None)
         mode = (self.ctx.rules.get("actions") or {}).get(check.action, "off")
         if existing:
-            if existing["status"] == BLOCKED and existing["mode"] == "auto" and mode == "auto" and not dry_run:
+            if not own:                  # the contact's other request has the action, and any retry of it
+                report["waiting"].append(self._waiting(lead, check, existing, reason))
+            elif existing["status"] == BLOCKED and existing["mode"] == "auto" and mode == "auto" and not dry_run:
                 row = self.apply(existing["id"])           # the permission may have been added since
                 if row["status"] != BLOCKED:
                     report["acted"].append(row)
@@ -363,9 +383,7 @@ class Engine:
             elif existing["status"] in ("failed", APPLYING):
                 report["attention"].append(existing)
             else:                        # handled before (done, waiting for approval, undone...): never acted on twice
-                report["waiting"].append({"email": lead["email"], "lead_key": lead["lead_key"], "check": check.name,
-                                          "action": check.action, "id": existing["id"], "status": existing["status"],
-                                          "reason": reason, "note": existing.get("note")})
+                report["waiting"].append(self._waiting(lead, check, existing, reason))
             return
         if mode == "off" or dry_run:
             report["would"].append({"email": lead["email"], "lead_key": lead["lead_key"], "check": check.name,

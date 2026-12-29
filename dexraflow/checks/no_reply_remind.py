@@ -16,6 +16,7 @@ class NoReplyRemind(Check):
     name, action, order, undoable = "no_reply_remind", "remind_owner", 30, True
     meaning = "No logged reply after the reply window: remind the owner and create a task."
     requires = (READ_REPLIES, CREATE_TASK)
+    once_per_contact = True     # a contact that asked under two of its addresses: one task for the rep
     retry_safe = False      # a task that was created but never confirmed would be created a second time
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:

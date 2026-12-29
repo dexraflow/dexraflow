@@ -103,7 +103,7 @@ To see GTM-001 to GTM-004 detected on made-up data, run `dexraflow demo` or
 | **Detection signals** | The same as GTM-003, against the longer window. |
 | **Detection method** | No logged reply after the escalation window: stuck. |
 | **Reproduce** | `dexraflow demo` (devon.demo@example.com), or the synthetic-failures example. |
-| **Corrective action** | `escalate` tells the manager and reassigns the lead to the next rep. In `suggest` mode the manager is told at once and the reassignment waits for approval; with nobody to reassign to, the manager is told and nothing waits. The reassignment can be undone. |
+| **Corrective action** | `escalate` tells the manager and reassigns the lead to the next rep. In `suggest` mode the manager is told at once and the reassignment waits for approval; with nobody to reassign to, the manager is told and nothing waits. Requests one contact made under several of its addresses get one escalation until a reply is logged. The reassignment can be undone. |
 | **Limitations** | As GTM-003. |
 | **Source and tests** | [`dexraflow/checks/no_reply_escalate.py`](dexraflow/checks/no_reply_escalate.py); `tests/test_checks.py::test_escalation_reassigns_in_auto_and_waits_in_suggest`, `::test_escalation_suggest_and_nobody_to_reassign_to`; `tests/test_real_run_findings.py`. |
 

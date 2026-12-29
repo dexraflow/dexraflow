@@ -1,4 +1,4 @@
-"""One contact that asks under two of its addresses gets one reminder, not one per address."""
+"""One contact that asks under two of its addresses gets one reminder and one escalation, not one per address."""
 from datetime import timedelta
 
 import pytest
@@ -96,3 +96,88 @@ def test_a_contact_with_the_same_id_in_another_account_is_not_the_same_contact(t
     two.storage.update_action(reminders(two)[0]["id"], account_id="another-account")
     two.run()
     assert len(two.crm.tasks) == 2
+
+
+# -- escalations: the same rule ------------------------------------------------
+@pytest.fixture
+def late(world):
+    """Two unanswered requests, an hour apart, under two addresses of one contact that Riley owns.
+    Only the first is old enough to escalate now; both are at NOW + 1 hour."""
+    world.rules["actions"]["remind_owner"] = "off"
+    world.rules["rotation_owner_ids"] = ["11", "22", "33"]
+    first = float(world.rules["escalate_after_minutes"]) + 5
+    world.cid = world.lead("work@example.com", first, owner="11")
+    world.source.add("home@example.com", ago(first - 60))
+    by_primary = world.crm.contact_by_email
+    world.crm.contact_by_email = lambda email: by_primary(email if email != "home@example.com" else "work@example.com")
+    return world
+
+
+LATER = NOW + timedelta(hours=1)
+
+
+def escalations(world):
+    return [r for r in world.storage.list_actions() if r["action"] == "escalate"]
+
+
+def told_manager(world):
+    return len([s for s in world.said if "<@MGR>" in s])
+
+
+def test_two_addresses_of_one_contact_are_reassigned_once(late):
+    late.run()
+    report = late.run(LATER)
+    (row,) = escalations(late)
+    assert row["status"] == "applied" and told_manager(late) == 1
+    assert late.crm.contact_by_id(late.cid)["owner_id"] == row["after_value"]["owner_id"] == "22"      # not passed on to a third rep
+    assert ("home@example.com", row["id"]) in [(w["email"], w["id"]) for w in report["waiting"]]       # still shown as stuck
+
+
+def test_both_due_in_one_run_tell_the_manager_once(late):
+    report = late.run(LATER)
+    assert len(escalations(late)) == 1 and told_manager(late) == 1
+    assert [r["status"] for r in report["acted"]] == ["applied"]                # and no "skipped" message for the other address
+
+
+def test_one_approval_for_an_escalation_of_two_addresses(late):
+    late.rules["actions"]["escalate"] = "suggest"
+    late.run()
+    late.run(LATER)
+    (row,) = escalations(late)
+    assert row["status"] == "suggested" and told_manager(late) == 1
+    late.engine().apply(row["id"])
+    late.run(LATER)
+    assert len(escalations(late)) == 1 and late.crm.contact_by_id(late.cid)["owner_id"] == "22"
+
+
+def test_with_nobody_to_reassign_to_the_manager_is_told_once(late):
+    late.rules.update(rotation_owner_ids=["11"], fallback_owner_id=None)
+    late.run()
+    late.run(LATER)
+    assert len(escalations(late)) == 1 and told_manager(late) == 1
+
+
+def test_an_undone_escalation_is_not_repeated_for_the_other_address(late):
+    late.run()
+    late.engine().undo(escalations(late)[0]["id"])
+    late.run(LATER)
+    assert len(escalations(late)) == 1 and late.crm.contact_by_id(late.cid)["owner_id"] == "11"
+
+
+def test_a_new_request_after_a_reply_is_escalated_on_its_own(late):
+    late.run()
+    late.crm.add_reply(late.cid, "email", NOW + timedelta(minutes=5))           # answers both requests so far
+    lookup = late.crm.contact_by_email
+    late.crm.contact_by_email = lambda email: lookup(email if email != "other@example.com" else "work@example.com")
+    late.source.add("other@example.com", NOW + timedelta(hours=3))
+    late.run(NOW + timedelta(hours=3, minutes=float(late.rules["escalate_after_minutes"]) + 5))
+    assert [r["email"] for r in escalations(late)] == ["other@example.com", "work@example.com"]
+
+
+def test_two_contacts_are_still_escalated_each(world):
+    world.rules["actions"]["remind_owner"] = "off"
+    first = float(world.rules["escalate_after_minutes"]) + 5
+    world.lead("ada@example.com", first, owner="11")
+    world.lead("bo@example.com", first, owner="11")
+    world.run()
+    assert len(escalations(world)) == 2

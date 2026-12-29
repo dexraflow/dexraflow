@@ -13,6 +13,7 @@ from .no_reply_remind import NO_REPLY
 class NoReplyEscalate(Check):
     name, action, order, undoable = "no_reply_escalate", "escalate", 40, True
     meaning = "Still no logged reply: tell the manager and reassign to the next rep."
+    once_per_contact = True          # two requests under two of its addresses: told once, reassigned once
     requires = (READ_REPLIES,)       # reassigning also needs assign_owner; without it the manager is only told
 
     def due(self, lead: dict, rules: dict, now: datetime) -> str | None:

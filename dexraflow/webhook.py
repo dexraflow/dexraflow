@@ -144,18 +144,21 @@ def make_wsgi_app(store_factory: Callable[[], Any], account_id: int | str) -> Ca
 
 
 def main() -> None:
-    """python -m dexraflow.webhook: serve POST /hooks/lead on WEBHOOK_PORT (default 8010)."""
+    """python -m dexraflow.webhook: serve POST /hooks/lead on WEBHOOK_HOST (default 127.0.0.1, this
+    computer only) and WEBHOOK_PORT (default 8010)."""
     from wsgiref.simple_server import make_server
 
     from .storage import open_storage
     from .util import load_dotenv
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    host = os.environ.get("WEBHOOK_HOST") or "127.0.0.1"
     port = int(os.environ.get("WEBHOOK_PORT") or 8010)
     storage = open_storage()
     account = os.environ.get("HUBSPOT_PORTAL_ID") or os.environ.get("DEXRAFLOW_ACCOUNT_ID") or "default"
-    print(f"Lead webhook: POST http://localhost:{port}/hooks/lead")
-    make_server("0.0.0.0", port, make_wsgi_app(lambda: storage, account)).serve_forever()
+    print(f"Lead webhook: POST http://{host}:{port}/hooks/lead"
+          + (" (reachable only from this computer; WEBHOOK_HOST changes that)" if host == "127.0.0.1" else ""))
+    make_server(host, port, make_wsgi_app(lambda: storage, account)).serve_forever()
 
 
 if __name__ == "__main__":

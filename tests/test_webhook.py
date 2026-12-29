@@ -2,6 +2,8 @@
 import io
 import json
 from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,3 +87,29 @@ def test_wsgi_app(world):
     auth = {"HTTP_X_DEXRAFLOW_SECRET": SECRET}
     assert call(path="/other")[0] == 404 and call(method="GET")[0] == 405 and call(body=raw)[0] == 401
     assert call(body=b"x" * 20000, headers=auth)[0] == 413 and call(body=raw, headers=auth) == (202, {"status": "accepted"})
+
+
+@pytest.mark.parametrize("setting, expect", [(None, "127.0.0.1"), ("", "127.0.0.1"), ("0.0.0.0", "0.0.0.0"), ("192.0.2.7", "192.0.2.7")])
+def test_it_listens_on_this_computer_only_unless_told_otherwise(tmp_path, monkeypatch, capsys, setting, expect):
+    monkeypatch.chdir(tmp_path)                       # no .env of the developer's own is read
+    monkeypatch.setenv("DEXRAFLOW_DB", str(tmp_path / "w.db"))
+    monkeypatch.setenv("WEBHOOK_PORT", "8123")
+    monkeypatch.delenv("WEBHOOK_HOST", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("WEBHOOK_HOST", setting)
+    bound = []
+    monkeypatch.setattr("wsgiref.simple_server.make_server",
+                        lambda host, port, app: bound.append((host, port)) or SimpleNamespace(serve_forever=lambda: None))
+    webhook.main()
+    said = capsys.readouterr().out
+    assert bound == [(expect, 8123)] and f"http://{expect}:8123/hooks/lead" in said
+    assert ("only from this computer" in said) == (expect == "127.0.0.1")
+
+
+def test_the_docker_image_keeps_listening_outside_the_container():
+    """Inside a container 127.0.0.1 cannot be reached through a published port."""
+    root = Path(__file__).resolve().parent.parent
+    assert "WEBHOOK_HOST=0.0.0.0" in (root / "Dockerfile").read_text(encoding="utf-8")
+    # `--env-file .env` with an empty value would replace the image's setting, so the example leaves the line out.
+    lines = (root / ".env.example").read_text(encoding="utf-8").splitlines()
+    assert "# WEBHOOK_HOST=" in lines and not any(line.startswith("WEBHOOK_HOST") for line in lines)

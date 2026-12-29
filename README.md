@@ -831,6 +831,7 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `SLACK_WEBHOOK_URL` | A Slack incoming webhook. Without it, messages are printed in the terminal. | Yes |
 | `LEAD_WEBHOOK_SECRET` | The shared secret of the inbound webhook; the endpoint is off while it is empty. | Yes |
 | `WEBHOOK_PORT` | The inbound webhook's port (default 8010). | Yes |
+| `WEBHOOK_HOST` | The address the inbound webhook listens on (default `127.0.0.1`, this computer only; `0.0.0.0` in the Docker image). | Yes |
 | `ANTHROPIC_API_KEY` | Your AI provider key, for `dexraflow ask` only. | Yes |
 | `DEXRAFLOW_AI_MODEL` | The model `ask` uses (default `claude-opus-5-5`). | Yes |
 | `DEXRAFLOW_RULES` | Where rules.yaml is (default `./rules.yaml`). | Yes |

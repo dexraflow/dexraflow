@@ -28,6 +28,7 @@ import requests
 from dexraflow.crm.hubspot import API, HubSpotCRM, HubSpotError
 from dexraflow.errors import DexraflowError
 from dexraflow.recovery import policy as policies
+from dexraflow.recovery.destinations import DestinationError
 from dexraflow.recovery.engine import RecoveryEngine
 from dexraflow.recovery.hubspot import HubSpotDestination
 from dexraflow.recovery.ledger import Ledger
@@ -36,7 +37,7 @@ from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import Crash, SimHubSpot
 
 PORT = 5691
-TITLE, COMPANY = "Head of Testing", "Dexraflow test data"
+TITLE, COMPANY, SUBJECT = "Head of Testing", "Dexraflow test data", "Dexraflow test follow-up"
 BLOCKED = {3: ("missing downstream notification", "Slack is not a recovery destination yet, and no bot token is set up"),
            4: ("missing outreach enrollment", "no outreach connector exists, and no test account is available"),
            5: ("duplicate enrollment", "no outreach connector exists, and no test account is available"),
@@ -106,7 +107,7 @@ class Lab:
         self.faults: dict[tuple[str, str], Any] = {}
         self.contacts: dict[str, str] = {}
         self.tasks: list[str] = []
-        self.lock = threading.Lock()
+        self.lock, self.cleanup = threading.Lock(), a.out.with_name(f"{a.out.name}.{self.run}.cleanup.json")
         self.tmp, self.workflows = Path(tempfile.mkdtemp(prefix="dxlab-")), {}
         self.real = a.hubspot == "real"
         if self.real:
@@ -142,7 +143,9 @@ class Lab:
         elif name == "owner":
             self.relay_crm.write("PATCH", f"{API}/crm/v3/objects/contacts/{cid}", action="lab", json={"properties": {"hubspot_owner_id": self.owner}})
         elif name == "task":
-            self.tasks.append(self.relay_crm.create_task(cid, self.owner, "Dexraflow test follow-up", "Made-up lead. Made by the lab workflow."))
+            self.tasks.append(self.relay_crm.create_task(cid, self.owner, SUBJECT, "Made-up lead. Made by the lab workflow."))
+            if self.real:
+                self.note()
         return None if fault == "lost after" else (200, answer or {"ok": True})
 
     def contact(self, email: str) -> str:
@@ -160,19 +163,22 @@ class Lab:
     def note(self) -> None:
         """What to remove afterwards. Ids only, in a file of its own."""
         with self.lock:
-            self.a.out.with_suffix(".cleanup.json").write_text(json.dumps(
+            self.cleanup.write_text(json.dumps(
                 {"account": self.portal, "contacts": sorted(self.contacts.values()), "tasks": sorted(set(self.tasks))}, indent=1), encoding="utf-8")
 
     def count(self) -> None:
         """Find every task on the lab's contacts, whoever made it: the workflow, n8n's retry or Dexraflow."""
-        d = HubSpotDestination(self.crm(Tap(self.base)), read_only=True)
-        try:
-            for contact in list(self.contacts.values()):
+        d, unread = HubSpotDestination(self.crm(Tap(self.base)), read_only=True), []
+        for contact in list(self.contacts.values()):
+            try:
                 self.tasks += [t.id for t in d.tasks(contact)]
-        finally:
-            if self.real:
-                self.note()
-            print(f"Made in HubSpot ({'real' if self.real else 'simulated'}): {len(self.contacts)} contacts, {len(set(self.tasks))} tasks.", flush=True)
+            except DestinationError as e:
+                unread.append(f"{contact} ({e})")
+        if self.real:
+            self.note()
+            print(f"What to remove afterwards: {self.cleanup}")
+        print(f"Made in HubSpot ({'real' if self.real else 'simulated'}): {len(self.contacts)} contacts, {len(set(self.tasks))} tasks." +
+              (f" The tasks of these contacts could not be read, so look there too: {', '.join(unread)}" if unread else ""), flush=True)
 
     def serve(self) -> ThreadingHTTPServer:
         lab = self
@@ -286,14 +292,17 @@ class Case:
     def apply(self, plan: int) -> str:
         return self.engine().apply(plan)["status"]
 
-    def state(self) -> tuple[str | None, bool, int]:
-        """(job title, has an owner, number of tasks), read from HubSpot directly."""
-        d = HubSpotDestination(self.lab.crm(Tap(self.lab.base)))
-        s = d.read(self.contact, ["jobtitle", "hubspot_owner_id"])
-        return s.fields["jobtitle"].value, not s.fields["hubspot_owner_id"].empty, len(d.tasks(self.contact))
+    def state(self) -> tuple[str | None, str | None, str | None, list[str]]:
+        """(job title, company, owner, subjects of the tasks), read from HubSpot directly. The owner
+        is "ours", "other" or None."""
+        d = HubSpotDestination(self.lab.crm(Tap(self.lab.base)), read_only=True)
+        s = d.read(self.contact, ["jobtitle", "company", "hubspot_owner_id"])
+        title, company, owner = (s.fields[k].value or None for k in ("jobtitle", "company", "hubspot_owner_id"))
+        return title, company, "ours" if owner == self.lab.owner else owner and "other", [t.subject for t in d.tasks(self.contact)]
 
 
-DONE = (TITLE, True, 1)
+DONE = (TITLE, COMPANY, "ours", [SUBJECT])
+UNTOUCHED = (None, None, None, [])
 
 
 def refused(do: Callable[[], Any]) -> str:
@@ -345,7 +354,7 @@ def worker_crash(lab: Lab) -> tuple:
     except Crash:
         pass
     before, status = x.tap.writes, x.apply(plan)
-    assert before == 1 and x.tap.writes == 1 and x.state()[0] == TITLE, (before, x.tap.writes, x.state())
+    assert before == 1 and x.tap.writes == 1 and x.state() == (TITLE, COMPANY, None, []), (before, x.tap.writes, x.state())
     return x, "after a crash right behind the first write, the next apply only reads", f"first write found in HubSpot, nothing sent again, plan {status}: the rest needs a new plan"
 
 
@@ -354,7 +363,7 @@ def manual_update(lab: Lab) -> tuple:
     plan = x.approved()
     lab.relay_crm.write("PATCH", f"{API}/crm/v3/objects/contacts/{x.contact}", action="lab", json={"properties": {"jobtitle": "Changed meanwhile"}})
     said = refused(lambda: x.apply(plan))
-    assert x.tap.writes == 0 and x.state()[0] == "Changed meanwhile"
+    assert x.tap.writes == 0 and x.state() == ("Changed meanwhile", None, None, []), x.state()
     return x, "a change between approval and apply is kept", said
 
 
@@ -368,7 +377,7 @@ def newer_execution(lab: Lab) -> tuple:
     lab.ended(lab.fired + 1)
     lab.fired += 1
     ended = x.look()["properties"]
-    assert "later" in running and ended.startswith("CONFLICTED") and x.tap.writes == 0 and x.state()[0] is None, (running, ended)
+    assert "later" in running and ended.startswith("CONFLICTED") and x.tap.writes == 0 and x.state() == UNTOUCHED, (running, ended, x.state())
     return x, "a later execution about the same contact stops the plan, while it runs and after it", f"while it ran: {running}; after it: {ended}"
 
 
@@ -403,14 +412,14 @@ def no_history(lab: Lab) -> tuple:
     x = lab.case("s14")
     requests.delete(f"{lab.n8n}/executions/{x.execution}", headers=lab.admin, timeout=30).raise_for_status()
     said = refused(x.approved)
-    assert x.tap.writes == 0
+    assert x.tap.writes == 0 and x.state() == UNTOUCHED, x.state()
     return x, "without n8n's record nothing is proposed", said
 
 
 def policy_violation(lab: Lab) -> tuple:
     x = lab.case("s15")
     seen = x.look()["properties"]
-    assert "VERIFIED" not in seen and x.tap.writes == 0, seen
+    assert "VERIFIED" not in seen and x.tap.writes == 0 and x.state() == UNTOUCHED, (seen, x.state())
     return x, "a value outside the policy's limits is never proposed", seen
 
 
@@ -438,7 +447,7 @@ def down_while_verifying(lab: Lab) -> tuple:
     x.tap.trouble = None
     sent = x.tap.writes
     second = x.apply(plan)
-    assert first == "applying" and sent == 1 and x.tap.writes == 1 and x.state()[0] == TITLE, (first, second, sent)
+    assert first == "applying" and sent == 1 and x.tap.writes == 1 and x.state() == (TITLE, COMPANY, None, []), (first, second, sent, x.state())
     return x, "a write that cannot be read back is not called recovered", f"first {first}; after HubSpot was back, read without another write, plan {second}"
 
 
@@ -468,9 +477,9 @@ def compare(lab: Lab) -> list[dict]:
         requests.post(f"{lab.n8n}/executions/{x.execution}/retry", headers=lab.admin, json={}, timeout=60).raise_for_status()
         lab.fired += 1
         lab.ended(lab.fired)
-        t, _, n = x.state()
+        title_now, _, _, made = x.state()
         out.append({"case": title, "dexraflow": "; ".join(f"{k}: {v}" for k, v in seen.items()), "dexraflow_writes": x.tap.writes,
-                    "after_n8n_retry": f"job title {t!r}, {n} task(s)"})
+                    "after_n8n_retry": f"job title {title_now!r}, {len(made)} task(s)"})
     return out
 
 
@@ -494,6 +503,12 @@ def main() -> int:
         if str(r.get("portalId")) != a.account or r.get("accountType") not in ("DEVELOPER_TEST", "SANDBOX"):
             p.error("the key does not belong to that account, or it is not a HubSpot test account. Nothing was written")
     lab = Lab(a)
+    if lab.real:                                    # before the first write: without this list nothing starts
+        try:
+            a.out.parent.mkdir(parents=True, exist_ok=True)
+            lab.note()
+        except OSError as e:
+            p.error(f"the list of what to remove afterwards cannot be written: {e}. Nothing was written to HubSpot")
     server = lab.serve()
     started = time.monotonic()
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False).stdout.strip()
@@ -533,14 +548,17 @@ def main() -> int:
             rows += pool.map(one, sorted(lost))
     finally:
         for w in lab.workflows.values():            # the lab's own two workflows: off, so that nothing can start them
-            requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30)
+            try:
+                requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30).raise_for_status()
+            except requests.RequestException as e:
+                print(f"Workflow {w} could not be switched off, so do that in n8n: {type(e).__name__}", flush=True)
         server.shutdown()
         lab.count()
     rows += [{"scenario": n, "name": name, "result": "blocked", "observed": why} for n, (name, why) in BLOCKED.items()]
     rows.sort(key=lambda r: r["scenario"])
     report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "commit": commit, "n8n": {"real": True, "version": a.n8n_version},
               "hubspot": {"real": lab.real, "environment": "developer test account" if lab.real else "simulated in this process"},
-              "verification": "contact, property history and task list read from HubSpot after each scenario", "scenarios": rows, "comparison": comparison}
+              "verification": "job title, company, owner and tasks read from HubSpot after each scenario, except 11, where no single contact belongs to the plan", "scenarios": rows, "comparison": comparison}
     a.out.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     for r in rows:
         print(f"{r['scenario']:>3} {r['result']:<8} {r['name']} ({r.get('seconds', 0)} s): {r['observed'][:170]}")

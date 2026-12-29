@@ -165,7 +165,7 @@ class SimN8n(_Server):
         self.executions[eid] = {
             "id": eid, "workflowId": workflow, "status": status, "finished": status == "success", "mode": "webhook", "retryOf": None, "retrySuccessId": None,
             "startedAt": at.isoformat(), "stoppedAt": (at + timedelta(seconds=len(runs))).isoformat(), "workflowVersionId": "v1",
-            "workflowData": {"id": workflow, "name": "Lead qualification", "nodes": [{"name": n, "type": "n8n-nodes-base.httpRequest", "parameters": {}} for n in nodes],
+            "workflowData": {"id": workflow, "name": "Lead qualification", "nodes": [{"name": n, "type": "n8n-nodes-base.httpRequest", "parameters": {"method": "POST"}} for n in nodes],
                              "connections": {a: {"main": [[{"node": b, "type": "main", "index": 0}]]} for a, b in zip(nodes, nodes[1:])}},
             "data": {"resultData": {"runData": data, "lastNodeExecuted": list(runs)[-1] if runs else None}}, **more}
         return self.executions[eid]
@@ -179,9 +179,13 @@ class SimN8n(_Server):
             e = self.executions.get(m[1])
             return FakeResponse(200, strip(e)) if e else FakeResponse(404, {"message": "Not Found"})
         if path == "/api/v1/executions":
-            since = datetime.fromisoformat(params["startedAfter"].replace("Z", "+00:00"))
-            rows = [e for e in self.executions.values() if e["workflowId"] == params["workflowId"] and datetime.fromisoformat(e["startedAt"]) > since]
-            rows.sort(key=lambda e: e["startedAt"], reverse=True)
+            # Seen on a real n8n 2.50.21: running executions are left out unless their status is asked for,
+            # and one that is still queued has no start time, so `startedAfter` drops it.
+            want, after = params.get("status"), params.get("startedAfter")
+            since = datetime.fromisoformat(after.replace("Z", "+00:00")) if after else None
+            rows = [e for e in self.executions.values() if e["workflowId"] == params["workflowId"] and (e["status"] == want if want else e["status"] != "running")
+                    and (since is None or (e["startedAt"] and datetime.fromisoformat(e["startedAt"]) > since))]
+            rows.sort(key=lambda e: e["startedAt"] or "", reverse=True)
             at, n = int(params.get("cursor") or 0), int(params["limit"])
             return FakeResponse(200, {"data": [strip(e) for e in rows[at:at + n]], "nextCursor": str(at + n) if at + n < len(rows) else None})
         return FakeResponse(404, {"message": "Not Found"})

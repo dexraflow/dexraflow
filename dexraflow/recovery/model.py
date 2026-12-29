@@ -76,10 +76,12 @@ class Step:
     ended_at: datetime | None = None
     credential_kind: str = ""
     retried: bool = False                # the tool may have tried it several times and kept only the last result
+    several: bool = False                # it was handed several items, or is part of a loop, whatever its own output shows
+    opaque: bool = False                 # it can do several things inside, such as a sub-workflow: a failure does not say none was done
 
     @property
     def batch(self) -> bool:
-        return self.runs > 1 or len(self.items) > 1
+        return self.several or self.runs > 1 or len(self.items) > 1
 
 
 @dataclass
@@ -101,6 +103,8 @@ class Execution:
     root_known: bool = True             # False: the first execution of its retries could not be found
     earlier: list["Execution"] = field(default_factory=list)  # the executions this one retries, and their other retries before it
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
+    several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
+    unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
     steps: dict[str, Step] = field(default_factory=dict)
     known_steps: list[str] = field(default_factory=list)      # every enabled step of the workflow as it ran
     readable: bool = True                # False: the detail is redacted, too large, or not saved
@@ -129,7 +133,7 @@ class Execution:
         if name in self.steps:
             return self.steps[name]
         sure = self.readable and self.status in ("success", "error") and name in self.known_steps
-        return Step(name, NOT_EXECUTED if sure else UNKNOWN)
+        return Step(name, NOT_EXECUTED if sure else UNKNOWN, several=name in self.several)
 
 
 # ---------------------------------------------------------------- destination

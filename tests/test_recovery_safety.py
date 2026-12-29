@@ -392,7 +392,7 @@ def test_detect_reads_the_later_executions_once_and_finds_the_same(w):
     w.n8n.calls.clear()
     found = {r.execution.id: r.findings[0].verification for r in w.engine(writes=False).detect(w.policy, 24, 50)[0]}
     assert found.pop("7001") == CONFLICTED and set(found.values()) == {INCOMPLETE}
-    assert sum(p.endswith("/executions") for _, p in w.n8n.calls) == 2
+    assert sum(p.endswith("/executions") for _, p in w.n8n.calls) == 2 * 3      # two lists, each: running, queued, and the rest
     monkey = w.engine(writes=False)
     monkey._read_ahead = lambda *a: None                                             # without the shortcut: the same answer
     assert {r.execution.id: r.findings[0].verification for r in monkey.detect(w.policy, 24, 50)[0]} == {**found, "7001": CONFLICTED}
@@ -788,6 +788,8 @@ def test_polling_survives_an_outage_but_not_a_wrong_start(w, monkeypatch, capsys
     rounds = []
 
     class Engine:
+        unfinished = 0
+
         def detect(self, *a):
             rounds.append(1)
             if len(rounds) == 2:

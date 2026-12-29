@@ -63,9 +63,10 @@ _NO_PROPERTY = re.compile(r"PROPERTY_DOESNT_EXIST|property .{0,80}does ?n.t exis
 
 def classify_step(step: Step) -> tuple[str, bool]:
     """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
-    With Retry On Fail n8n keeps only the last try, so an earlier one may have worked."""
+    With Retry On Fail n8n keeps only the last try, so an earlier one may have worked. A sub-workflow
+    or a script can have done its work before the part that failed."""
     cls, ambiguous = _classify(step)
-    return cls, ambiguous or (step.state == FAILED and step.retried)
+    return cls, ambiguous or (step.state == FAILED and (step.retried or step.opaque))
 
 
 def _classify(step: Step) -> tuple[str, bool]:

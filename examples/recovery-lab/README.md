@@ -39,9 +39,10 @@ to it, and HubSpot says it is a developer test account or a sandbox.
 
 ## Afterwards
 
-- The two workflows are switched off, not deleted. Their names start with "Dexraflow lab".
-- With a real account, the ids of all contacts and tasks it made are in the `.cleanup.json` file next
-  to the results. Contacts are noted as they are made, so the list is there even if a run breaks off.
+- The two workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
+- With a real account, the ids of all contacts and tasks it made are in a `.cleanup.json` file next to
+  the results, one for each run. Contacts are noted as they are made, so the list is there even if a run
+  breaks off. Without that file nothing starts.
   In HubSpot, filter contacts by last name "Test data" and delete them with their tasks. The lab
   deletes nothing in HubSpot.
 

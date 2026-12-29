@@ -91,7 +91,7 @@ execution seen twice is therefore the same operation.
 
 ## Security
 
-- `inspect`, `detect`, `plan` and `demo` build a destination that cannot write.
+- `inspect`, `detect` and `plan` build a destination that cannot write. `demo` writes only to a simulated one.
 - `HUBSPOT_WRITE_TOKEN` is optional. When set, only `apply` uses it, so the everyday token can be
   read-only.
 - The n8n key is sent over HTTPS only, except to this computer.

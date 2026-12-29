@@ -13,6 +13,9 @@ All notable changes to this project are recorded here. The format follows
   - the first round of a loop, and a failed step that was handed several items, count as a batch
   - after a crash of n8n, placeholders are not taken for data and start times are read correctly
   - a Code node, a search or an unknown node may have skipped what follows it, so no task is proposed
+  - what follows an approval that was never given, or a branch that was not taken, is not proposed
+  - what stood next in line when another step failed is proposed, also in a workflow that fans out
+  - the follow-up task can be recovered after a retry in n8n that failed too
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
   - a task HubSpot accepted but does not list yet stays open instead of failed, and renaming the

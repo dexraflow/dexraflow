@@ -7,7 +7,7 @@ State of 2026-12-29. For the evidence behind each line see [validation.md](valid
 | Capability | State | Gap |
 |---|---|---|
 | Find failed n8n executions | Works | Polls. n8n does not list what it does not save |
-| Rebuild what each step did | Works | Loops, batches and sub-workflows are recognised and left to a person |
+| Rebuild what each step did | Works | Loops and batches are recognised and left to a person. What happens inside a sub-workflow is not seen |
 | Check the outcome in HubSpot | Works | Contacts only |
 | Tell a lost answer from a failure | Works | |
 | Propose the smallest correction | Works | One contact per plan |
@@ -46,7 +46,10 @@ tried):
 |---|---|---|
 | Set contact properties | HubSpot shows them missing and unchanged since the execution started | Conflict or unknown |
 | Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
-| Create a follow-up task | n8n provably did not create it, and its owner is active | Left to a person |
+| Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
+
+A failed sub-workflow or script counts as a lost answer, because it may have done part of its work:
+properties and the owner can be proposed after the settle time, a task never.
 
 Unsupported, and never attempted: creating, merging or deleting records, companies, deals,
 associations, emails, changing or resuming a workflow.

@@ -61,7 +61,7 @@ includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-tri
 | 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | needs an outreach tool |
 | 6 | Lost successful response | The relay writes, then hangs up | No second write | simulated HubSpot |
 | 7 | Lost unsuccessful response | The relay hangs up without writing | One write after the settle time | simulated HubSpot |
-| 8 | Worker crash | The process stops behind its write | The next run only reads | simulated HubSpot |
+| 8 | Worker crash | An error right behind the write | The next run only reads | simulated HubSpot |
 | 9 | Concurrent manual update | An edit between approval and apply | Refused, the edit kept | simulated HubSpot |
 | 10 | Newer workflow execution | A second run for the same lead | Refused, also while it runs | simulated HubSpot |
 | 11 | Batch failure | One of three leads fails | Reported, nothing written | real n8n |

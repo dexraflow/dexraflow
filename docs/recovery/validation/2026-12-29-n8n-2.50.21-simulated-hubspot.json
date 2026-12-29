@@ -1,6 +1,6 @@
 {
- "date": "2026-12-29T14:47:25+00:00",
- "commit": "v0.4.0-49-g9e960c4",
+ "date": "2026-12-29T15:06:06+00:00",
+ "commit": "v0.4.0-52-gc9d22a8",
  "n8n": {
   "real": true,
   "version": "2.50.21"
@@ -9,7 +9,7 @@
   "real": false,
   "environment": "simulated in this process"
  },
- "verification": "contact, property history and task list read from HubSpot after each scenario",
+ "verification": "job title, company, owner and tasks read from HubSpot after each scenario, except 11, where no single contact belongs to the plan",
  "scenarios": [
   {
    "scenario": 1,
@@ -17,7 +17,7 @@
    "result": "pass",
    "expected": "the missing title, company, owner and task are proposed, written once and read back",
    "observed": "recovered with 3 write(s), read back; a second apply wrote nothing",
-   "n8n_execution": "109",
+   "n8n_execution": "170",
    "hubspot_contact": "…500",
    "accepted_writes": 3,
    "hubspot_answers": {
@@ -34,7 +34,7 @@
    "result": "pass",
    "expected": "only the owner and the task are written, not the properties that worked",
    "observed": "recovered with 2 write(s), read back; a second apply wrote nothing",
-   "n8n_execution": "110",
+   "n8n_execution": "171",
    "hubspot_contact": "…501",
    "accepted_writes": 2,
    "hubspot_answers": {
@@ -43,7 +43,7 @@
     "POST 201": 1,
     "POST 200": 1
    },
-   "seconds": 0.6
+   "seconds": 0.4
   },
   {
    "scenario": 3,
@@ -69,7 +69,7 @@
    "result": "pass",
    "expected": "HubSpot shows that the write arrived, so it is not repeated",
    "observed": "properties: VERIFIED_COMPLETE: HubSpot already has every expected value; recovered with 2 write(s), read back; a second apply wrote nothing",
-   "n8n_execution": "111",
+   "n8n_execution": "172",
    "hubspot_contact": "…502",
    "accepted_writes": 2,
    "hubspot_answers": {
@@ -86,7 +86,7 @@
    "result": "pass",
    "expected": "after the settle time HubSpot shows nothing, so the write is proposed",
    "observed": "recovered with 3 write(s), read back; a second apply wrote nothing",
-   "n8n_execution": "112",
+   "n8n_execution": "173",
    "hubspot_contact": "…503",
    "accepted_writes": 3,
    "hubspot_answers": {
@@ -103,14 +103,14 @@
    "result": "pass",
    "expected": "after a crash right behind the first write, the next apply only reads",
    "observed": "first write found in HubSpot, nothing sent again, plan failed: the rest needs a new plan",
-   "n8n_execution": "113",
+   "n8n_execution": "174",
    "hubspot_contact": "…504",
    "accepted_writes": 1,
    "hubspot_answers": {
     "GET 200": 29,
     "PATCH 200": 1
    },
-   "seconds": 0.5
+   "seconds": 0.6
   },
   {
    "scenario": 9,
@@ -118,7 +118,7 @@
    "result": "pass",
    "expected": "a change between approval and apply is kept",
    "observed": "refused, DX303: RP-1001 no longer fits: jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept",
-   "n8n_execution": "114",
+   "n8n_execution": "175",
    "hubspot_contact": "…505",
    "accepted_writes": 0,
    "hubspot_answers": {
@@ -131,8 +131,8 @@
    "name": "newer workflow execution",
    "result": "pass",
    "expected": "a later execution about the same contact stops the plan, while it runs and after it",
-   "observed": "while it ran: refused, DX303: RP-1001 no longer fits: execution 123 is later and about the same contact. Look at that one instead; after it: CONFLICTED: execution 123 is later and about the same contact. Look at that one instead",
-   "n8n_execution": "115",
+   "observed": "while it ran: refused, DX303: RP-1001 no longer fits: execution 184 is later and about the same contact. Look at that one instead; after it: CONFLICTED: execution 184 is later and about the same contact. Look at that one instead",
+   "n8n_execution": "176",
    "hubspot_contact": "…506",
    "accepted_writes": 0,
    "hubspot_answers": {
@@ -146,7 +146,7 @@
    "result": "pass",
    "expected": "a step that handled several leads is reported as not supported, and nothing is proposed",
    "observed": "UNKNOWN: the contact cannot be identified: the step 'Create contact' handled several items, so Dexraflow cannot tell which belongs to which record; UNKNOWN: the contact cannot be identified: the step 'Create contact' handled several items, so Dexraflow cannot tell which belongs to which record; UNKNOWN: the contact cannot be identified: the step 'Create contact' handled several items, so Dexraflow cannot tell which belongs to which record",
-   "n8n_execution": "122",
+   "n8n_execution": "183",
    "hubspot_contact": null,
    "accepted_writes": 0,
    "hubspot_answers": {
@@ -160,7 +160,7 @@
    "result": "pass",
    "expected": "a 401 in n8n is recovered with Dexraflow's own key; a wrong key of Dexraflow's stops it",
    "observed": "n8n's own 401: recovered with 3 write(s), read back; a second apply wrote nothing. A wrong n8n key: refused, DX206: n8n rejected the API key (HTTP 401)",
-   "n8n_execution": "116",
+   "n8n_execution": "177",
    "hubspot_contact": "…507",
    "accepted_writes": 3,
    "hubspot_answers": {
@@ -177,7 +177,7 @@
    "result": "pass",
    "expected": "a refused write is tried once more after the wait HubSpot asks for",
    "observed": "429, then recovered with 3 accepted writes",
-   "n8n_execution": "117",
+   "n8n_execution": "178",
    "hubspot_contact": "…508",
    "accepted_writes": 3,
    "hubspot_answers": {
@@ -195,7 +195,7 @@
    "result": "pass",
    "expected": "without n8n's record nothing is proposed",
    "observed": "refused, DX603: n8n does not have that execution. It may have been pruned, never saved, or belong to another project",
-   "n8n_execution": "118",
+   "n8n_execution": "179",
    "hubspot_contact": "…509",
    "accepted_writes": 0,
    "hubspot_answers": {},
@@ -207,13 +207,13 @@
    "result": "pass",
    "expected": "a value outside the policy's limits is never proposed",
    "observed": "UNKNOWN: what should be there is not known: source.company is not one of the values the policy allows",
-   "n8n_execution": "119",
+   "n8n_execution": "180",
    "hubspot_contact": "…510",
    "accepted_writes": 0,
    "hubspot_answers": {
     "GET 200": 5
    },
-   "seconds": 0.1
+   "seconds": 0.2
   },
   {
    "scenario": 16,
@@ -221,7 +221,7 @@
    "result": "pass",
    "expected": "of four workers one writes",
    "observed": "3 writes in all: ['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503']",
-   "n8n_execution": "120",
+   "n8n_execution": "181",
    "hubspot_contact": "…511",
    "accepted_writes": 3,
    "hubspot_answers": {
@@ -244,7 +244,7 @@
    "result": "pass",
    "expected": "a write that cannot be read back is not called recovered",
    "observed": "first applying; after HubSpot was back, read without another write, plan failed",
-   "n8n_execution": "121",
+   "n8n_execution": "182",
    "hubspot_contact": "…512",
    "accepted_writes": 1,
    "hubspot_answers": {

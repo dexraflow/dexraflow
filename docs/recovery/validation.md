@@ -24,10 +24,11 @@
 
 ## Record 1: recovery scenarios on a real n8n
 
-- Date: 2026-12-29. Code: `v0.4.0-49-g9e960c4`. Run by [the lab](../../examples/recovery-lab/).
+- Date: 2026-12-29. Code: `v0.4.0-52-gc9d22a8`. Run by [the lab](../../examples/recovery-lab/).
 - n8n 2.50.21 (real, self-hosted, one process). HubSpot: **simulated**.
-- How it was checked: after each scenario the contact, its history and its tasks were read, and the
-  write requests counted.
+- How it was checked: job title, company, owner and tasks were read from HubSpot after each scenario,
+  and the write requests counted. In scenario 11 only the requests were, as no single contact belongs
+  to it.
 - Machine-readable: [results](validation/2026-12-29-n8n-2.50.21-simulated-hubspot.json).
 
 | # | Scenario | Result | What happened |
@@ -39,7 +40,7 @@
 | 5 | Duplicate enrollment | **blocked** | No outreach connector |
 | 6 | Lost successful response | pass | HubSpot had the values, so they were not written again |
 | 7 | Lost unsuccessful response | pass | Proven missing after the settle time, then written once |
-| 8 | Worker crash | pass | Killed after the first write. The next `apply` only read |
+| 8 | Worker crash | pass | Broken off right after the first write. The next `apply` only read |
 | 9 | Concurrent manual update | pass | Refused, the newer value kept |
 | 10 | Newer workflow execution | pass | Refused while it was still running, and after it |
 | 11 | Batch failure | pass | Reported as not supported, nothing proposed |
@@ -51,16 +52,20 @@
 | 17 | Cross-tenant isolation | **blocked** | There are no tenants |
 | 18 | Provider unavailable during verification | pass | Not called recovered until it could be read |
 
-Limits of this record: the change by "a person" in scenario 9 was made through the API; the 429 and
-the outage were injected by the lab, not by HubSpot; `apply` was called through the engine, not the
-command line.
+Limits of this record:
+
+- The change by "a person" in scenario 9 was made through the API.
+- The 429 and the outage were injected by the lab, not by HubSpot.
+- The crash in scenario 8 was an error raised in the lab's own process, so the claim on the contact was
+  given back. Taking over the claim of a process that is really gone has unit tests only.
+- `apply` was called through the engine, not the command line.
 
 ## Record 2: how n8n reports failures
 
 - Date: 2026-12-29. n8n 2.50.21 (real). Its steps called a local server that answered with faults.
 - 400, 401, 403, 429, 503, a timeout and a dropped connection were each read with the right state and
   class, also when the step was set to continue on fail. A retry was linked to its first execution.
-- Six recorded answers are now test data in [tests/data/n8n](../../tests/data/n8n/), without stack
+- Ten recorded answers are now test data in [tests/data/n8n](../../tests/data/n8n/), without stack
   traces and request headers.
 
 What n8n does that the simulator did not, each a defect in Dexraflow that is now fixed:
@@ -72,6 +77,8 @@ What n8n does that the simulator did not, each a defect in Dexraflow that is now
 | After a crash without saved progress, keeps placeholders | Took them for data |
 | Records no items for a step that failed | Missed that the step had been handed several |
 | Shows one item per step in the first round of a loop | Took a loop over many leads for one lead |
+| Copies the steps that worked into a retry, with their old times | Refused the follow-up task after every retry |
+| Shows an item on a Wait step that was cancelled before its approval | Proposed what came after the approval |
 
 ## Record 3: HubSpot, reads only
 

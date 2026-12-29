@@ -4,7 +4,7 @@
 python examples/recovery-benchmark/run.py
 ```
 
-It needs a checkout, no account and no network. The numbers below were measured on 2026-12-25, on
+It needs a checkout, no account and no network. The numbers below were measured on 2026-12-29, on
 simulated servers with made-up data. They say how each way behaves in eight situations chosen by the
 authors of Dexraflow. They are not customer results, and they do not say how often a situation occurs.
 
@@ -35,13 +35,14 @@ authors of Dexraflow. They are not customer results, and they do not say how oft
 | Wrong value or duplicate task | 5 | 2 | 0 |
 | Write requests | 26 | 15 | 16 |
 | Values written again for nothing | 5 | 0 | 0 |
-| All API requests | 26 | 72 | 234 |
+| All API requests | 26 | 72 | 285 |
 | Enrichment calls repeated | 0 | 0 | 0 |
 | Set up once per workflow | nothing | 70 lines of Python | 24 lines of YAML |
 
-"Left to a person" with "a rep corrected the score" is a cost: the script also filled in the owner and
-the task there, and Dexraflow stopped. In "the task arrives late" Dexraflow did nothing, and n8n's own
-request arrived. Had it been lost, a person would have had to create the task.
+"Left to a person" with "a rep corrected the score" is a cost: both filled in the owner and the task
+there, but Dexraflow also left the qualification status to a person, and the script set it. In "the
+task arrives late" Dexraflow did nothing, and n8n's own request arrived. Had it been lost, a person
+would have had to create the task.
 
 ## By design, not measured
 
@@ -61,5 +62,5 @@ a person it depends on the person. No time saving is claimed.
 - For a rate limit with nothing written, n8n's own retry is enough and simpler.
 - A good script gets most cases right. It fails where the answer is not in the record itself: a create
   still on its way, or a later run.
-- Dexraflow damages nothing here. It pays with about three times as many API requests as the script, an
+- Dexraflow damages nothing here. It pays with about four times as many API requests as the script, an
   approval, and cases it leaves to a person.

@@ -3,8 +3,9 @@
 **Dexraflow — Self-healing infrastructure for GTM systems.** Approval-based recovery of partially
 completed n8n-to-HubSpot workflows for supported CRM operations.
 
-> **Experimental.** Tested against simulated n8n and HubSpot servers only. It has not been used on a
-> real n8n and HubSpot pair yet. Start with the [sandbox procedure](#try-it-on-a-sandbox).
+> **Experimental.** Reading n8n was tested on a real n8n 2.50.21. Every write so far went to a
+> simulated HubSpot: no correction has been made in a real account yet. See
+> [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)
 - [What it can recover](#what-it-can-recover)
@@ -20,7 +21,8 @@ completed n8n-to-HubSpot workflows for supported CRM operations.
 - [Troubleshooting](#troubleshooting)
 - [Add a connector](#add-a-connector)
 
-More: [technical design](design.md), [benchmark](benchmark.md).
+More: [what is supported and what is missing](capabilities.md), [what was tested on what](validation.md),
+[test environment](test-environment.md), [technical design](design.md), [benchmark](benchmark.md).
 
 ## The problem
 
@@ -49,8 +51,8 @@ HubSpot contacts, one record per plan.
 | A wrong mapping wrote a wrong value | Proposes the right value, only with `correct_mapping: true`, and only when this step's own write is the newest change |
 
 **Not supported**, and reported as such: other destinations and objects, creating contacts,
-associations, emails, loops and steps that handled several items, sub-workflows, anything n8n no
-longer has the data of.
+associations, emails, loops and steps that handled several items, sub-workflows, test runs with
+pinned data, anything n8n no longer has the data of.
 
 ## See it work, offline
 
@@ -65,7 +67,10 @@ without another write, handles a timeout whose write had worked, and refuses a c
 
 1. In n8n, open Settings, then n8n API, and create a key with `execution:read` and
    `execution:list` only. On plans without key scopes the key can do more: keep it safe.
-2. In the workflow's settings, save failed executions. Without saved data there is no evidence.
+2. In the workflow's settings, save failed and successful executions. Without saved failures there is
+   no evidence, and without saved successes Dexraflow cannot rule out a newer one, so it proposes
+   nothing. Turn on `Save execution progress` too: without it a crash leaves only placeholders.
+   n8n must be recent enough to list executions by start time: 2.35 cannot, 2.40 can.
 3. Add to `.env`:
 
    ```bash
@@ -240,7 +245,12 @@ Guaranteed by the code, and tested:
 - An empty search, a failed or malformed read, a missing scope or a cut-off list never counts as
   "missing".
 - A step that did not run counts as "missing" only when a failed step, or the point where a crash
-  stopped the workflow, leads straight to it, with no branch in between. Otherwise the workflow may have skipped it on purpose.
+  stopped the workflow, leads straight to it, with nothing in between that could choose not to go on:
+  a branch, a Code node, a search, or a node Dexraflow does not know. After a failed lookup (an HTTP
+  Request with GET) properties and the owner can be proposed, with a note to check, but never a task.
+- An execution that is running, queued or waiting counts as a later one.
+- A look at HubSpot that took more than 10 seconds is not used for a write. It is made again.
+- A follow-up task is never created for an inactive owner, or for nobody when the owner is unclear.
 
 Not guaranteed:
 
@@ -250,7 +260,11 @@ Not guaranteed:
   read and the write is overwritten.
 - **Undo.** Dexraflow does not undo a recovery. Property values can be put back by hand from the plan.
   What a HubSpot workflow did because of the change cannot be taken back.
-- **Several computers.** Claims live in one SQLite file. Run `apply` from one place.
+- **Several computers or folders.** Claims and past attempts live in one SQLite file, by default in the
+  current folder. Run `apply` from one place, or set `DEXRAFLOW_DB`.
+- **Who approved.** The approver's name is what `--by` or the computer says. It is a record, not a login.
+- **Executions n8n does not save.** `detect` cannot see them. If saving is off for the whole n8n
+  (`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`) and not in the workflow's own settings, Dexraflow cannot tell.
 - **Who made a change, among integrations.** When an answer was lost, "recovered" is only said if
   HubSpot shows the change as made by an integration after the attempt (a task: with Dexraflow's
   mark in its note). That rules out a person, not another integration writing the same value.
@@ -261,7 +275,7 @@ Not guaranteed:
 **What is stored**, until `recovery purge` removes the values, in the same local SQLite file as the rest of Dexraflow: ids, states, times,
 workflow and step names, error text with secrets masked, the approver's name, and for the properties in the policy the
 expected values and the ones HubSpot had. `inspect`, `detect` and `plan` all store them. The rest of
-the payload is not stored. Nothing is sent anywhere but to your n8n and HubSpot, and, with
+the payload is not stored. HubSpot's own words about a refused write are shown, but not stored. Nothing is sent anywhere but to your n8n and HubSpot, and, with
 `--notify`, a message without values or contacts to your Slack channel.
 
 ## Failure classes

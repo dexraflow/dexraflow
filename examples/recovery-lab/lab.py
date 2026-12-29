@@ -106,6 +106,7 @@ class Lab:
         self.faults: dict[tuple[str, str], Any] = {}
         self.contacts: dict[str, str] = {}
         self.tasks: list[str] = []
+        self.lock = threading.Lock()
         self.tmp, self.workflows = Path(tempfile.mkdtemp(prefix="dxlab-")), {}
         self.real = a.hubspot == "real"
         if self.real:
@@ -116,7 +117,7 @@ class Lab:
             self.base.defined |= {"jobtitle", "company"}
         self.token = token
         self.relay_crm = self.crm(Tap(self.base))
-        self.owner = sorted(self.relay_crm.owners())[0]
+        self.owner = a.owner or sorted(self.relay_crm.owners())[0]
 
     def crm(self, tap: Tap) -> HubSpotCRM:
         return HubSpotCRM(self.token, self.portal, allowed_writes={self.portal}, session=tap)
@@ -151,9 +152,27 @@ class Lab:
                 made = self.relay_crm.write("POST", f"{API}/crm/v3/objects/contacts", action="lab", json={
                     "properties": {"email": email, "firstname": "Dexraflow", "lastname": "Test data"}})
                 self.contacts[email] = str(made["id"])
+                self.note()                     # at once: the list has to survive a run that breaks off
             else:
                 self.contacts[email] = self.base.add_contact(str(500 + len(self.contacts)), email=email)
         return self.contacts[email]
+
+    def note(self) -> None:
+        """What to remove afterwards. Ids only, in a file of its own."""
+        with self.lock:
+            self.a.out.with_suffix(".cleanup.json").write_text(json.dumps(
+                {"account": self.portal, "contacts": sorted(self.contacts.values()), "tasks": sorted(set(self.tasks))}, indent=1), encoding="utf-8")
+
+    def count(self) -> None:
+        """Find every task on the lab's contacts, whoever made it: the workflow, n8n's retry or Dexraflow."""
+        d = HubSpotDestination(self.crm(Tap(self.base)), read_only=True)
+        try:
+            for contact in list(self.contacts.values()):
+                self.tasks += [t.id for t in d.tasks(contact)]
+        finally:
+            if self.real:
+                self.note()
+            print(f"Made in HubSpot ({'real' if self.real else 'simulated'}): {len(self.contacts)} contacts, {len(set(self.tasks))} tasks.", flush=True)
 
     def serve(self) -> ThreadingHTTPServer:
         lab = self
@@ -459,6 +478,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--hubspot", choices=("simulated", "real"), default="simulated")
     p.add_argument("--account", default="", help="the HubSpot test account to write to; needed with --hubspot real")
+    p.add_argument("--owner", default="", help="the HubSpot owner id the test contacts get; needed with --hubspot real, as that person can be notified")
     p.add_argument("--n8n-version", default="not stated")
     p.add_argument("--out", type=Path, default=Path("recovery-lab-results.json"))
     a = p.parse_args()
@@ -468,6 +488,8 @@ def main() -> int:
         allowed = {x.strip() for x in os.environ.get("ALLOWED_WRITE_PORTALS", "").split(",")}
         if not a.account or a.account not in allowed:
             p.error("--account must name the test account, and it must be in ALLOWED_WRITE_PORTALS")
+        if not a.owner:
+            p.error("--owner must name the owner of the test contacts")
         r = requests.get(f"{API}/account-info/v3/details", headers={"Authorization": f"Bearer {os.environ['HUBSPOT_ACCESS_TOKEN']}"}, timeout=30).json()
         if str(r.get("portalId")) != a.account or r.get("accountType") not in ("DEVELOPER_TEST", "SANDBOX"):
             p.error("the key does not belong to that account, or it is not a HubSpot test account. Nothing was written")
@@ -513,13 +535,12 @@ def main() -> int:
         for w in lab.workflows.values():            # the lab's own two workflows: off, so that nothing can start them
             requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30)
         server.shutdown()
+        lab.count()
     rows += [{"scenario": n, "name": name, "result": "blocked", "observed": why} for n, (name, why) in BLOCKED.items()]
     rows.sort(key=lambda r: r["scenario"])
     report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "commit": commit, "n8n": {"real": True, "version": a.n8n_version},
               "hubspot": {"real": lab.real, "environment": "developer test account" if lab.real else "simulated in this process"},
               "verification": "contact, property history and task list read from HubSpot after each scenario", "scenarios": rows, "comparison": comparison}
-    if lab.real:                                    # what to remove afterwards. Ids only, in a file of its own
-        a.out.with_suffix(".cleanup.json").write_text(json.dumps({"account": lab.portal, "contacts": lab.contacts, "tasks": lab.tasks}, indent=1), encoding="utf-8")
     a.out.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     for r in rows:
         print(f"{r['scenario']:>3} {r['result']:<8} {r['name']} ({r.get('seconds', 0)} s): {r['observed'][:170]}")

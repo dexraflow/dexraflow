@@ -57,7 +57,7 @@ includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-tri
 |---|---|---|---|---|
 | 1 | Missing CRM qualification | 429 on the update | The values are there, written once | passed |
 | 2 | Missing owner | 429 on the owner | Only owner and task are written | passed |
-| 3 | Missing downstream notification | The message step fails | One message with the id | simulated only, needs a Slack workspace |
+| 3 | Missing downstream notification | The message step fails | One message with the id | passed |
 | 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | needs an outreach tool |
 | 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | needs an outreach tool |
 | 6 | Lost successful response | The relay writes, then hangs up | No second write | passed |

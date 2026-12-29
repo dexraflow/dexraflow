@@ -14,7 +14,7 @@ State of 2026-12-29. For the evidence behind each line see [validation.md](valid
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
-| Send a missing Slack message | Works on a simulated Slack | Not tried on a real workspace. One message per policy, no threads |
+| Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
 | Recover an outreach enrollment | Missing | No connector |
 | Recover part of a batch | Missing | One item per step |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
@@ -83,7 +83,7 @@ attempt that is stored before the request, and the read-back do not depend on n8
 | Step | Has to exist first |
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
-| 2. Several tools | The Slack message on a real workspace, one outreach connector |
+| 2. Several tools | One outreach connector |
 | 3. Batches | One operation per item, with a key that identifies it, and partial results |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

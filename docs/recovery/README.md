@@ -5,7 +5,7 @@ completed n8n-to-HubSpot workflows for supported CRM operations, and of the Slac
 team about the lead.
 
 > **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
-> contacts. The Slack message was tested on a simulated Slack only. Nobody has used it on real leads yet. See
+> contacts. The Slack message was tested in one private Slack channel. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)
@@ -135,7 +135,7 @@ recovery, such as the email and the lifecycle stage. An unknown setting is an er
 When the update of the contact fails, the step that tells the sales channel often never runs. Dexraflow
 can send that one message, after the same approval.
 
-> Tested on a simulated Slack only. Use a private test channel first.
+> Tested in one private channel, with made-up leads. Use a private test channel first.
 
 **Set up a bot.** The incoming webhook that Dexraflow uses for its own alerts is not enough: it cannot
 read the channel, so nobody could check what is there.

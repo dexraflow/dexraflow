@@ -29,8 +29,6 @@ The form fill that starts the path is the HubSpot forms connector's promise, `fo
 
 - Replies made outside HubSpot and never logged there. They look like no reply.
 - Form fills HubSpot filed as spam. HubSpot's API does not return them.
-- A contact's additional email addresses in `dexraflow run` and `check`: they look a lead up by the
-  primary address only. `dexraflow audit` looks at the additional ones too.
 - Creating or changing workflows, properties or settings. It never touches them.
 - Companies and tickets. Deals are only read, by `dexraflow audit`, to show which lost
   requests had a deal (needs the optional `crm.objects.deals.read` scope). Nothing checks or

@@ -202,6 +202,11 @@ class HubSpotCRM(CRM):
                 "owner_assigned_at": parse_ts(p.get("hubspot_owner_assigneddate")),
                 "first_name": (p.get("firstname") or "").strip(), "last_name": (p.get("lastname") or "").strip()}
 
+    @staticmethod
+    def _additional(row: dict) -> list[str]:
+        """The contact's other addresses, from a row read with the property ADDITIONAL."""
+        return [e.strip() for e in ((row.get("properties") or {}).get(ADDITIONAL) or "").lower().split(";") if e.strip()]
+
     def _search(self, filters: list[dict]) -> list[dict]:
         return [self._contact(c) for c in self._search_any([filters], CONTACT_PROPERTIES)]
 
@@ -225,7 +230,13 @@ class HubSpotCRM(CRM):
                              {"propertyName": "createdate", "operator": "LTE", "value": ms(until)}])
 
     def contact_by_email(self, email: str) -> dict | None:
-        found = self._search([{"propertyName": "email", "operator": "EQ", "value": email}])
+        """The contact with this primary address, else the oldest one that has it as an additional
+        address. One search asks for both, so a lead with no contact costs no extra request."""
+        email = email.strip().lower()
+        rows = self._search_any([[{"propertyName": name, "operator": "EQ", "value": email}] for name in ("email", ADDITIONAL)],
+                                [*CONTACT_PROPERTIES, ADDITIONAL])
+        primary = [c for c in map(self._contact, rows) if c["email"] == email]
+        found = primary or [self._contact(row) for row in rows if email in self._additional(row)]
         return found[0] if found else None
 
     def contact_by_id(self, contact_id: str) -> dict | None:
@@ -321,9 +332,9 @@ class HubSpotCRM(CRM):
                 contact = self._contact(row)
                 if contact["email"] in wanted:
                     out[contact["email"]] = contact             # the primary address wins
-                for other in ((row.get("properties") or {}).get(ADDITIONAL) or "").lower().split(";"):
-                    if other.strip() in wanted:
-                        out.setdefault(other.strip(), contact)
+                for other in self._additional(row):
+                    if other in wanted:
+                        out.setdefault(other, contact)
 
         add(self._batch_read("contacts", wanted, properties, id_property="email"))
         missing = [e for e in wanted if e not in out]

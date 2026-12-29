@@ -22,9 +22,6 @@ ends with what it could not see.
   most 2,000 emails, 2,000 calls and 2,000 meetings from HubSpot. If there are more and none of those read is
   a reply, the lead is listed as skipped with the reason: no reminder and no escalation.
 - **Form fills HubSpot filed as spam** are not returned by its API, so they are not seen.
-- **A lead who used a contact's additional email address.** `dexraflow audit` finds such a lead on
-  its HubSpot contact. `dexraflow run` and `check` look at the primary address only, so they can
-  report "no contact" for it.
 - **Forms and tools that are not connected** are not seen. Any tool that can send a web
   request can use the inbound webhook.
 

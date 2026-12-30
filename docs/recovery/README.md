@@ -366,20 +366,22 @@ dexraflow recovery apply RB-1                                       # go on with
   the contact's email address in HubSpot has to be the lead's own. After a Code node that sorts or filters, n8n's links can be
   wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`
   (or as `properties.email`), and the address of no other lead of the batch. So let a Code node hand the address on.
-- **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So is a lead that n8n's links show to be in the list a second time without its address. So are two leads that lead
-  to the same contact, and a message whose `about` fits two leads, such as their company.
+- **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So are a lead that
+  n8n's links show to be in the list a second time without its address, two leads that lead to the same contact, and a
+  message whose `about` fits two leads, such as their company.
 - **What the workflow does once for all leads** is never made for each: a node with "Execute Once", what comes after an
-  Aggregate or Summarize node, and a step beside the list that gets one item for all of them.
+  Aggregate or Summarize node, and a step beside the list that gets one item for all of them, or for several, such as one for each page.
 - **A lead that waited for a later round of a loop** counts as "should have run". n8n starts the next round only when the round
   before hands something on. If a filter, an If or a lookup inside the loop can hand on nothing, the loop could have ended
   without this lead, and n8n does not record that. Look at such a plan before you approve it.
 - **Leads that never got to the list** cannot be seen there. When the workflow stopped before all of them did, for example in
   the second branch of an If in front of it, nothing of that execution is proposed.
-  Items that a step in front of the list refused are counted under the first line: check in n8n that no lead is missing.
+  Items that a step in front of the list refused are counted by `detect`, `inspect` and `plan`, and shown again before the approval,
+  also when only one lead is left on the list: check in n8n that no lead is missing.
 - **Two items of one lead in the step a value comes from**, for example behind a Merge that puts two branches one after the other: when
   they disagree, no value is taken.
 - **Take each value from the step that lists the leads, or from one after it.** A place in a list from before it, such as
-  `source.body.leads.0.score`, would be the first lead's for everyone, and is refused.
+  `source.body.leads.0.score`, would be the first lead's for everyone, or for everyone on the same page, and is refused.
 - **`cancel RB-1`** stops every lead that was not started yet, also while `apply` runs. `reject RB-1` is only for plans that
   still wait for a decision.
 - A task or a message that failed for a batch is proposed only for the lead that n8n names. For the others it may have been

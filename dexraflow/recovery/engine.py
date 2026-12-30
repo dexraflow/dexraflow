@@ -131,6 +131,7 @@ class RecoveryEngine:
         step, path = policy.sources[policy.correlation.source], policy.correlation.path
         size = len(execution.step(step).items)
         out = split(execution, step, path) if size <= policy.max_batch_size else Split(size=size)
+        execution.refused = out.refused
         if out.size <= 1 and not (out.size and out.problem):
             return None
         if out.size > policy.max_batch_size:
@@ -638,6 +639,7 @@ class RecoveryEngine:
             "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
             "not_covered": result.not_covered, "actions": actions, "preconditions": [list(p) for p in policy.preconditions],
             "approval_expiry_minutes": policy.approval_expiry_minutes,
+            **({"refused_before_the_list": ex.refused} if ex.refused else {}),      # the one lead on the list: whoever decides has to know that there were others
         }
         if self.channel and policy.message and any(f.kind == MESSAGE for f in todo):
             body["channel"] = {"destination": self.channel.name, "account": self.channel.account_id, "id": policy.message.channel}
@@ -874,7 +876,7 @@ class RecoveryEngine:
                 outcome, why, wrote = "failed", f"stopped before writing: {e}", False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
-            wrote_late = wrote and not self.ledger._held(self.ledger._c, (plan["id"], token))
+            wrote_late = wrote and not self.ledger.holds((plan["id"], token))
             if wrote_late:
                 raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
@@ -1049,8 +1051,11 @@ class RecoveryEngine:
                 outcome = "not_needed"
             elif not mine:
                 outcome, why = "not_attempted", "the earlier run stopped before this correction. Plan again for what is left"
-            elif state == "unknown" and not (a["kind"] in HELD and settled and self._ours(a, plan) is False):      # it can wait for ever for what a person changed
-                outcome = "unverified"
+            elif state == "unknown":                # it can stay so for ever, after what a person changed. Our own mark still tells
+                ours = self._ours(a, plan) if once else None
+                outcome, why = (("recovered", f"found in {at} after an interruption. How the contact stands now is not known: {why}") if ours else
+                                ("unresolved", f"the earlier run was interrupted, and {at} does not show the change") if ours is False and settled else
+                                ("unverified", why))
             elif state == "changed" and once and self._ours(a, plan):
                 outcome, why = "recovered", f"{NOT_ALONE[a['kind']]}: {why}"
             elif not settled:
@@ -1062,8 +1067,8 @@ class RecoveryEngine:
                     self.ledger.finish_attempt(mine[-1]["id"], L.UNCERTAIN, why="interrupted")
             if outcome == "recovered" and mine[-1]["result"] == L.INTENT:
                 self.ledger.finish_attempt(mine[-1]["id"], L.ACCEPTED, why="confirmed after an interruption")
-            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": False})
+            results.append({"label": a["label"], "outcome": outcome, "why": why + (f". If this stays so: {by_hand}" if outcome == "unverified" and settled else ""), "wrote": False})
             self._mark(plan, token, a["key"], {"recovered": RECOVERED, "not_needed": NONE, "not_attempted": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED),
-                                     CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
-                                     None if outcome == "not_attempted" else UNKNOWN, "" if outcome == "not_attempted" else why)
+                                     CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else None if outcome == "not_attempted" else
+                                     COMPLETE if outcome in ("recovered", "not_needed") and state != "unknown" else UNKNOWN, "" if outcome == "not_attempted" else why)
         return self._settle(plan, results, token)

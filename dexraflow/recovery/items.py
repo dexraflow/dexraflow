@@ -14,7 +14,7 @@ holds the address of exactly one. What cannot be placed is not known, never "did
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .classify import answers, may_have_added
 from .model import FAILED, UNKNOWN, Execution, Step, at_path, digest
@@ -95,7 +95,11 @@ class _Splitter:
                 self.feeds.setdefault(b, set()).add(a)
         self.first: list[At] = [(root, r, o, i) for r, run in enumerate(self.runs[root]) for o, out in enumerate(_outputs(run)) for i in range(len(out))]
         self.position = {at: n for n, at in enumerate(self.first)}
+        self.listed = [address_of(at_path((self.item(at) or {}).get("json"), path)) for at in self.first]
         self.known: dict[str, set[int]] = {}
+        for n, a in enumerate(self.listed):
+            if a:
+                self.known.setdefault(a, set()).add(n)
         self.alone: dict[tuple[str, int], bool] = {}
         self.who: dict[At, Any] = {}             # the leads an item is about. None: not known. Empty: it comes from before the leads were told apart
 
@@ -199,10 +203,13 @@ class _Splitter:
                 found |= self.known.get(address_of(s), set())
         return found
 
-    def own(self, at: At) -> set[int]:
-        """The lead whose address is where a lead's own address stands. Under any other name it can be that of a referrer or a manager."""
+    def said(self, at: At) -> set[str]:
+        """The addresses that stand where a lead's own address does. Under any other name it can be that of a referrer or a manager."""
         json = (self.item(at) or {}).get("json")
-        said = {address_of(at_path(json, p)) for p in (self.path, self.path[-1:], ("properties", "email"))} - {""}
+        return {address_of(at_path(json, p)) for p in (self.path, self.path[-1:], ("properties", "email"))} - {""}
+
+    def own(self, at: At) -> set[int]:
+        said = self.said(at)
         return set().union(*(self.known.get(a, set()) for a in said)) if len(said) == 1 else set()
 
     def place(self, start: At) -> Any:
@@ -228,9 +235,7 @@ class _Splitter:
                 self.who[at] = linked if self.one(at[0], at[1]) else None     # from before the leads were told apart. One of several is somebody's
                 continue
             named = self.named(at)
-            if up and self.for_all(at[0], at[1]):
-                self.who[at] = None
-            elif linked is not None and (self.tells(at[0], at[1]) or self.only(at) is not None and not self.left_over(at)):
+            if linked is not None and not self.for_all(at[0], at[1]) and (self.tells(at[0], at[1]) or self.only(at) is not None and not self.left_over(at)):
                 self.who[at] = None if named and not named & linked else linked       # it names another lead only: something is wrong
             else:
                 own = self.own(at)
@@ -262,18 +267,12 @@ class _Splitter:
                         queue += [up] if who is None else []
         return out
 
-    def ancestors(self, at: At) -> set[At] | None:
-        out, queue = set(), [at]
-        while queue:
-            here = queue.pop()
-            up = self.parents(here)
-            if up is None or up and not self.tells(here[0], here[1]) and (self.left_over(here) if self.only(here) is not None else sum(map(len, _outputs(self.runs[up[0][0]][up[0][1]]))) > 1):
-                return None
-            for p in up:
-                if p not in out:
-                    out.add(p)
-                    queue.append(p)
-        return out
+    def made_from(self, at: At) -> list[At] | None:
+        """The items this one was made from. None when that is not known for sure."""
+        up = self.parents(at)
+        if up and not self.tells(at[0], at[1]) and (self.left_over(at) if self.only(at) is not None else sum(map(len, _outputs(self.runs[up[0][0]][up[0][1]]))) > 1):
+            return None
+        return up
 
     def given(self, name: str, run: dict) -> tuple[list[Any], bool]:
         """(whom each item a run was given is about, whether all of them are known)."""
@@ -333,27 +332,62 @@ def _blamed(run: dict, given: list[Any], tells: bool) -> Any:
     return given[i] if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(given) and len(run.get("source") or []) == 1 else None
 
 
-def _made_of(x: _Splitter, many: set[str]) -> dict[At, dict[str, set[At]]]:
-    """Of each item before the list that is one of several: what each step made of it."""
-    out: dict[At, dict[str, set[At]]] = {}
-    for node in many:
-        for r, run in enumerate(x.runs[node]):
-            for o, items in enumerate(_outputs(run)):
-                for i in range(len(items)):
-                    at = (node, r, o, i)
-                    for origin in x.ancestors(at) or ():
-                        if origin[0] in many and origin != at:
-                            out.setdefault(origin, {}).setdefault(node, set()).add(at)
-    return out
-
-
-def _again(x: _Splitter, many: set[str], nameless: list[int]) -> set[int]:
-    """The leads that an item of the list without an address can be about as well: both were made from one item."""
-    if not many or not nameless:
-        return set()
-    of = [x.ancestors(at) for at in x.first]
-    apart = [None if way is None else {at for at in way if at[0] in many} for way in of]
-    return {n for n, own in enumerate(apart) for m in nameless if m != n and (own is None or apart[m] is None or own & apart[m])}
+class _Before:
+    """What n8n's links say about the items in front of the list. Each is looked at once, however many leads were made from it."""
+    def __init__(self, x: _Splitter, many: set[str], said: list[str], links: Callable[[At], list[At] | None]):
+        every = [(node, r, o, i) for node in [n for n in x.runs if n in many] for r, run in enumerate(x.runs[node]) for o, items in enumerate(_outputs(run)) for i in range(len(items))]
+        up: dict[At, list[At]] = {}                              # item -> those it was made from, back to the first node. These come first. Without the items for which that is not known
+        done, begun = set(), set()
+        stack = [*every, *x.first]
+        while stack:
+            at = stack[-1]
+            made_from = None if at in done else links(at)
+            todo = [p for p in made_from or [] if p not in done]
+            if todo and not set(todo) & begun:
+                begun.add(at)
+                stack += todo
+                continue
+            if made_from is not None and all(p in up for p in made_from):
+                up[at] = made_from
+            done.add(stack.pop())
+        kids: dict[At, dict[tuple[str, int, int], list[At]]] = {}         # item -> what each step made of it
+        for at, before in up.items():
+            for p in before:
+                kids.setdefault(p, {}).setdefault(at[:3], []).append(at)
+        self.leads: dict[At, set[int]] = {at: {n} for n, at in enumerate(x.first) if at in up}      # item -> the leads on the list that were made from it
+        listed: set[At] = set()                                  # items that were taken apart into several, of which not all have to be on the list
+        for at in reversed(up):
+            who = self.leads.get(at)
+            if who:
+                if any(len(made) > 1 and any(c in self.leads for c in made) for made in kids.get(at, {}).values()):
+                    listed.add(at)
+                for p in up[at]:
+                    self.leads[p] = who | self.leads[p] if p in self.leads and self.leads[p] is not who else who
+                    listed |= {p} if at in listed else set()
+        self.given: dict[tuple[str, int, int], set[int]] = {}    # output of a step -> the leads made from its items
+        self.lists: dict[str, set[int]] = {}                     # step -> the leads whose item there is about others too
+        self.shared: dict[str, set[int]] = {}                    # step -> the leads whose item there is that of another lead on the list as well
+        self.twice: dict[str, set[int]] = {}                     # step -> the leads it worked on once more, with an item that did not get to the list
+        self.again: set[int] = set()                             # the leads that are on the list a second time, without an address
+        for at, who in self.leads.items():
+            self.given.setdefault(at[:3], set()).update(who)
+            if at[0] not in many:
+                continue
+            if at in listed or len(who) > 1:
+                self.lists.setdefault(at[0], set()).update(who)
+            if len(who) > 1:
+                self.shared.setdefault(at[0], set()).update(who)
+                if len({said[n] for n in who} - {""}) == 1:      # two steps worked on it. One step that made several items of it took a list apart
+                    ways = [set().union(*(self.leads.get(c, set()) for c in made)) for made in kids[at].values()]
+                    self.again |= {n for i, a in enumerate(ways) for k, b in enumerate(ways) if i != k and any(not said[m] for m in b) for n in a if said[n]}
+        of: dict[At, set[int]] = {}
+        for at, before in up.items():
+            if at not in self.leads:
+                alone = {p: self.leads[p] for p in before if p[0] in many and len(self.leads.get(p, ())) == 1}
+                apart = {n for p, who in alone.items() if any(c in self.leads for c in kids[p][at[:3]]) for n in who}     # it stood next to the lead in a list
+                mine = set().union(*alone.values(), *(of.get(p, set()) for p in before))
+                of[at] = {n for n in mine if n in x.named(at) or n not in apart and not x.said(at)} if mine else mine
+                self.twice.setdefault(at[0], set()).update(of[at])
 
 
 def split(execution: Execution, step: str, path: tuple[str, ...]) -> Split:
@@ -365,24 +399,34 @@ def split(execution: Execution, step: str, path: tuple[str, ...]) -> Split:
     if not _listed(s):
         return Split(problem=f"the step {step!r}, which lists the leads, did not finish")
     if len(s.items) <= 1 and step not in execution.cut:
-        return Split(size=len(s.items))
+        try:
+            return Split(size=len(s.items), refused=_refused(_Splitter(raw, step, path)))
+        except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
+            return Split(size=len(s.items))
     if s.runs != 1 or step in execution.looped:
         return Split(size=len(s.items), problem=f"the step {step!r} is in a loop, so leads that did not get there would be missing. Point `subject.correlation` at the step before the loop")
     if step in execution.cut:
         return Split(size=len(s.items), problem=f"it stopped before all leads got to the step {step!r}, so some would be missing. Point `subject.correlation` at an earlier step")
     try:
-        return _split(execution, _Splitter(raw, step, path), path)
+        return _split(execution, _Splitter(raw, step, path))
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         return Split(size=len(s.items), problem="n8n's record of what belongs to which lead is not in a shape that is known")
 
 
-def _split(execution: Execution, x: _Splitter, path: tuple[str, ...]) -> Split:
-    out = Split(size=len(x.first))
-    said = [address_of(at_path((x.item(at) or {}).get("json"), path)) for at in x.first]
-    for n, a in enumerate(said):
-        if a:
-            x.known.setdefault(a, set()).add(n)
-    after = x.after()
+def _refused(x: _Splitter, front: _Before | None = None) -> dict[str, int]:
+    """What `Split.refused` says. It needs no list of several: the others can all have been refused."""
+    out, after = {}, x.after()
+    front = front or _Before(x, set(), x.listed, x.made_from)
+    for node in (name for name in x.runs if name not in after and x.root in x.after(name)):
+        ats = [(node, r, o, i) for r, run in enumerate(x.runs[node]) for o, items in enumerate(_outputs(run)) for i in range(len(items))]
+        n = sum(bool(((x.item(at) or {}).get("json") or {}).get("error")) and at not in front.leads and not x.named(at) for at in ats)
+        if n:
+            out[node] = n
+    return out
+
+
+def _split(execution: Execution, x: _Splitter) -> Split:
+    out, said, after = Split(size=len(x.first)), x.listed, x.after()
     rows: dict[str, dict[int, list[dict]]] = {}                  # step -> lead -> its runs. What is not known counts for every lead
     everyone = range(len(x.first))
     unsure: set[str] = set()                                     # steps that were given items of which it is not known whose they are
@@ -444,28 +488,28 @@ def _split(execution: Execution, x: _Splitter, path: tuple[str, ...]) -> Split:
     for node in single & set(shared):
         if _failed(shared[node][0]):                             # one failure for all of them is not that of each
             shared[node] = [{**{k: v for k, v in shared[node][0].items() if k not in ("data", "error", "redactedError")}, "executionStatus": "unknown"}]
-    made_of = _made_of(x, many)
-    again = _again(x, many, [n for n, a in enumerate(said) if not a])
+    front = _Before(x, many, said, x.made_from)
+    again = _Before(x, many, said, x.parents).again if not all(said) else set()          # for a doubt, a link that can be wrong is enough
     for n, a in enumerate(said):
         if not a or len(x.known[a]) > 1 or n in again:
             out.unclear.append((n + 1, "it has no email address where `subject.correlation` points" if not a else "the batch has this lead more than once"))
             continue
-        before = x.ancestors(x.first[n]) if many else set()
         mine, apart = {}, set()                                  # apart: steps beside the list that n8n does not show to have been given this lead
         for node, runs in shared.items():
             if node not in many:
                 mine[node] = runs
             else:                                               # only what this lead was made from, if n8n says so for sure
-                kept = [[[it for i, it in enumerate(o) if (node, r, k, i) in (before or ())] for k, o in enumerate(_outputs(run))] for r, run in enumerate(runs)]
+                kept = [[[it for i, it in enumerate(o) if n in front.leads.get((node, r, k, i), ())] for k, o in enumerate(_outputs(run))] for r, run in enumerate(runs)]
                 full = [(run, k) for run, k in zip(runs, kept) if any(k)]
                 took = {(str(s.get("previousNode")), int(s.get("previousNodeRun") or 0), int(s.get("previousNodeOutput") or 0)) for run in runs for s in run.get("source") or [] if isinstance(s, dict)}
-                apart |= set() if len(full) == 1 or took & {at[:3] for at in before or ()} else {node}
-                also = any(at not in before for origin in before or () for at in made_of.get(origin, {}).get(node, ()))      # it worked on another item of this lead as well, and that one did not get to the list
+                apart |= set() if len(full) == 1 or any(n in front.given.get(t, ()) for t in took) else {node}
+                also = n in front.twice.get(node, ())
                 mine[node] = [{**full[0][0], "data": {"main": full[0][1]}}] if len(full) == 1 and not also else [{**{k: v for k, v in runs[0].items() if k not in ("data", "error", "redactedError")}, "executionStatus": "unknown"}]
         mine |= {node: by[n] for node, by in rows.items() if n in by}
         mine = {node: mine[node] for node in x.runs if node in mine}      # n8n's order. That of a set differs from one process to the next, and the plan with it
+        several = {(a, b) for b, before_b in x.feeds.items() for a in before_b if n in front.shared.get(a, ())}           # over these a step gets one item for several leads
         lead = normalize({**x.raw, "data": {**data, "resultData": {**data["resultData"], "runData": mine}}}, execution.instance, one=True,
-                         joins=joins | {(a, b) for b, before_b in x.feeds.items() for a in before_b if a in apart or
+                         joins=joins | several | {(a, b) for b, before_b in x.feeds.items() for a in before_b if a in apart or
                                         a in first and all(r.get("executionStatus") != "success" for r in rows.get(a, {}).get(n, ())) and (n not in first[a] or a not in execution.cut) and not (_parameters(x.nodes[a]).get("options") or {}).get("reset")})
         lead.raw = {}
         for name in x.behind(doubt.get(n, set()), seen.get(n, set()) | {x.root}) | apart:
@@ -475,23 +519,18 @@ def _split(execution: Execution, x: _Splitter, path: tuple[str, ...]) -> Split:
         for name in unsure & set(lead.steps):
             if lead.steps[name].state == FAILED:                # one of them can have been this lead's too, and have worked
                 lead.steps[name].state, lead.steps[name].error = UNKNOWN, None
-        lead.once, lead.common = once, set(shared) - many
+        lead.once = once | {c for _, b in several if x.root not in x.after(b) for c in x.after(b)} - after
+        lead.common = {node for node in shared if node not in many or n in front.lists.get(node, ())}
         lead.twins = {node: loose[node] for node in twice if loose.get(node) and n in placed[node]}
-        lead.due -= once
-        lead.likely = {name: who for name, who in lead.likely.items() if name not in once}
+        lead.due -= lead.once
+        lead.likely = {name: who for name, who in lead.likely.items() if name not in lead.once}
         if execution.ended_by:                                  # it may have ended on purpose, for every lead
             lead.due, lead.likely, lead.ended_by = set(), {}, execution.ended_by
             lead.blocked = {name: execution.ended_by for name in lead.known_steps if name not in lead.steps}
         lead.root_id, lead.root_known = execution.root_id, execution.root_known
         lead.address, lead.item, lead.position, lead.of, lead.whole = a, digest([a])[:24], n + 1, len(x.first), execution
         out.leads.append(lead)
-    ways = [x.ancestors(at) or set() for at in x.first]
-    made: set[At] = set().union(*ways)
-    for node in (name for name in x.runs if name not in after and x.root in x.after(name)):
-        ats = [(node, r, o, i) for r, run in enumerate(x.runs[node]) for o, items in enumerate(_outputs(run)) for i in range(len(items))]
-        n = sum(bool(((x.item(at) or {}).get("json") or {}).get("error")) and at not in made and not x.named(at) for at in ats)
-        if n:
-            out.refused[node] = n
+    out.refused = _refused(x, front)
     return out
 
 

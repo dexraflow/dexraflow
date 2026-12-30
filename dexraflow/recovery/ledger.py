@@ -85,7 +85,7 @@ class Ledger:
             try:
                 self._c.execute("begin immediate")
             except sqlite3.Error as e:
-                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY) from e
+                raise self._busy(e) from e
             try:
                 yield self._c
             except BaseException:
@@ -96,7 +96,17 @@ class Ledger:
             except sqlite3.Error as e:          # a program that reads it can let a transaction begin and not end
                 if self._c.in_transaction:
                     self._c.execute("rollback")
-                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY) from e
+                raise self._busy(e) from e
+
+    def _busy(self, e: sqlite3.Error) -> DexraflowError:
+        return DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY)
+
+    def _read(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
+        """A program that holds the file for itself alone, such as a VACUUM, stops reads too."""
+        try:
+            return self._c.execute(sql, args)
+        except sqlite3.Error as e:
+            raise self._busy(e) from e
 
     def now(self) -> datetime:
         return self._clock()
@@ -114,11 +124,11 @@ class Ledger:
 
     def events(self, plan_id: int | None = None, limit: int = -1) -> list[dict]:
         where, args = ("where plan_id=?", (plan_id, limit)) if plan_id is not None else ("", (limit,))
-        rows = self._c.execute(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
+        rows = self._read(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
         return [{"id": r[0], "at": r[1], "plan": r[2], "operation": r[3], "event": r[4], **json.loads(r[5])} for r in reversed(rows)]
 
     def events_named(self, event: str) -> list[dict]:
-        rows = self._c.execute("select at, detail from recovery_events where event=? order by id", (event,)).fetchall()
+        rows = self._read("select at, detail from recovery_events where event=? order by id", (event,)).fetchall()
         return [{**json.loads(r[1]), "at": r[0]} for r in rows]
 
     def unclear(self) -> dict[str, list]:
@@ -153,7 +163,7 @@ class Ledger:
         return {"recovery": state}
 
     def operation(self, key: str) -> dict | None:
-        r = self._c.execute("select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations where key=?", (key,)).fetchone()
+        r = self._read("select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations where key=?", (key,)).fetchone()
         return self._op(r) if r else None
 
     @staticmethod
@@ -161,7 +171,7 @@ class Ledger:
         return {**json.loads(r[5]), "key": r[0], "execution": r[1], "verification": r[2], "recovery": r[3], "updated_at": r[4]}
 
     def operations(self, kind: str = "") -> list[dict]:
-        return [self._op(r) for r in self._c.execute(
+        return [self._op(r) for r in self._read(
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations "
             "where instr(data, ?) order by updated_at desc", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
 
@@ -171,6 +181,12 @@ class Ledger:
         suspended for hours can have been replaced, and must not touch what came after it."""
         return held is None or bool(c.execute(f"select 1 from recovery_plans p, recovery_claims k where p.id=? and k.token=? and p.status in ({','.join('?' * len(status))})",
                                               (*held, *status)).fetchone())
+
+    def holds(self, held: tuple[int, str]) -> bool:
+        try:
+            return self._held(self._c, held)
+        except sqlite3.Error as e:
+            raise self._busy(e) from e
 
     def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
         with self._tx() as c:
@@ -225,14 +241,14 @@ class Ledger:
             c.execute("update recovery_operations set recovery_state=? where key=? and recovery_state in (?,?)", (NONE, a["key"], AWAITING, OP_APPROVED))
 
     def plan(self, plan_id: int) -> dict:
-        r = self._c.execute("select id, status, digest, created_at, updated_at, data, approval, result from recovery_plans where id=?", (plan_id,)).fetchone()
+        r = self._read("select id, status, digest, created_at, updated_at, data, approval, result from recovery_plans where id=?", (plan_id,)).fetchone()
         if not r:
             raise DexraflowError("DX602", f"There is no recovery plan RP-{plan_id}", fix="List the plans with `dexraflow recovery status`.")
         return {"id": r[0], "status": r[1], "digest": r[2], "created_at": r[3], "updated_at": r[4], "body": json.loads(r[5]),
                 "approval": json.loads(r[6]) if r[6] else None, "result": r[7]}
 
     def plans(self) -> list[dict]:
-        return [self.plan(r[0]) for r in self._c.execute("select id from recovery_plans order by id desc").fetchall()]
+        return [self.plan(r[0]) for r in self._read("select id from recovery_plans order by id desc").fetchall()]
 
     def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,
              event: str = "", held: tuple[int, str] | None = None, operations: str = "", **detail: Any) -> bool:
@@ -267,13 +283,13 @@ class Ledger:
         return {**data, "id": bid}, True
 
     def batch(self, batch_id: int) -> dict:
-        r = self._c.execute("select id, created_at, data from recovery_batches where id=?", (batch_id,)).fetchone()
+        r = self._read("select id, created_at, data from recovery_batches where id=?", (batch_id,)).fetchone()
         if not r:
             raise DexraflowError("DX602", f"There is no batch RB-{batch_id}", fix="List them with `dexraflow recovery status`.")
         return {**json.loads(r[2]), "id": r[0], "created_at": r[1]}
 
     def batches(self) -> list[dict]:
-        return [self.batch(r[0]) for r in self._c.execute("select id from recovery_batches order by id desc").fetchall()]
+        return [self.batch(r[0]) for r in self._read("select id from recovery_batches order by id desc").fetchall()]
 
     # -- tasks and messages that were there ---------------------------------------
     def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
@@ -284,7 +300,7 @@ class Ledger:
     def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
         """With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
         subject = digest([words])
-        rows = self._c.execute("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?)", (*SEEN.values(), subject)).fetchall()
+        rows = self._read("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?)", (*SEEN.values(), subject)).fetchall()
         for key, detail in rows:
             if json.loads(detail).get("subject") == subject:
                 o = {} if key == op_key or not chain else self.operation(key) or {}
@@ -305,7 +321,7 @@ class Ledger:
 
     def _campaign(self, plan_id: int, op_key: str) -> str:
         """The campaign an attempt was for. "" when a purge by an older version removed it."""
-        r = self._c.execute("select data from recovery_plans where id=?", (plan_id,)).fetchone()
+        r = self._read("select data from recovery_plans where id=?", (plan_id,)).fetchone()
         a = next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key), {})
         return a.get("campaign") or (a.get("expected") or {}).get("campaign", "")
 
@@ -318,12 +334,12 @@ class Ledger:
 
     # -- attempts -----------------------------------------------------------------
     def attempts(self, op_key: str) -> list[dict]:
-        return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._c.execute(
+        return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._read(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
     def attempted(self, attempt: dict, op_key: str) -> dict:
         """The action of the plan an attempt was made for. {} when it was purged."""
-        r = self._c.execute("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
+        r = self._read("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
     def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
@@ -331,7 +347,7 @@ class Ledger:
         """Every attempt to create this task, add this person or send this message, for this execution or a retry of it, under any key:
         a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
         out = []
-        for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (kind,)).fetchall():
+        for (key,) in self._read("select distinct op_key from recovery_attempts where action=?", (kind,)).fetchall():
             if not self._same_chain(self.operation(key) or {}, account, workflow_id, family, item):
                 continue
             for x in self.attempts(key):

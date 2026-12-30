@@ -156,7 +156,7 @@ class Execution:
     address: str = ""                    # in memory only
     position: int = 0                    # its place in the batch, from 1
     once: set[str] = field(default_factory=set)               # steps the workflow does one time for all leads together
-    common: set[str] = field(default_factory=set)             # steps whose one item is for all leads: a place in a list of theirs is not this lead's
+    common: set[str] = field(default_factory=set)             # steps whose item is for several leads: a place in a list of theirs is not this lead's
     twins: dict[str, list[dict]] = field(default_factory=dict, repr=False)    # step -> items without a known lead, one of which can be a second one of this lead
     same_contact: bool = False           # another lead of the batch leads to the same contact
     same_about: bool = False             # a message could not say which of two leads it is about
@@ -164,6 +164,7 @@ class Execution:
     of: int = 0                          # how many leads the batch has
     whole: "Execution | None" = field(default=None, repr=False, compare=False)
     leads: Any = field(default=None, repr=False, compare=False)               # of the whole execution: what `items.split` made of it
+    refused: dict[str, int] = field(default_factory=dict, repr=False, compare=False)     # of the whole execution, with a policy for batches: `Split.refused`, also when one lead or none is on the list
 
     @property
     def baseline(self) -> datetime | None:

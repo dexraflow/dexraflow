@@ -248,6 +248,7 @@ def _as_json(result: Any) -> dict:
     keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
     ex = result.execution
     return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
+            **({"refused_before_the_list": ex.refused} if ex.refused else {}),
             "contact": result.object_id, "not_covered": result.not_covered,
             "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
 
@@ -275,15 +276,20 @@ def _batch_json(results: list) -> dict:
 
 
 def _refused(ex: Execution) -> dict[str, int]:
-    return ex.whole.leads.refused if ex.whole and ex.whole.leads else {}
+    return (ex.whole or ex).refused
+
+
+def _not_listed(refused: dict[str, int]) -> list[str]:
+    return [f"{ui.plural(n, 'item')} {'was' if n == 1 else 'were'} refused at {text(step)!r}, in front of the step that lists the leads. Check in n8n that no lead is missing here."
+            for step, n in refused.items()]
 
 
 def _batch_found(results: list, out: Out) -> None:
     ex, seen = results[0].execution, _seen([f.kind for r in results for f in r.findings])
     out(ui.verdict(f"n8n execution {text(ex.id)} ({ex.status}) handled {len(results)} leads: {_counted(counts(results))}.",
                    ui.GOOD if counts(results)[FINE] == len(results) and not _refused(ex) else ui.WARN))
-    for step, n in _refused(ex).items():
-        out(f"{ui.plural(n, 'item')} {'was' if n == 1 else 'were'} refused at {text(step)!r}, in front of the step that lists the leads. Check in n8n that no lead is missing here.")
+    for line in _not_listed(_refused(ex)):
+        out(line)
     for r in results:
         if state_of(r) != FINE:
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
@@ -307,6 +313,8 @@ def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out:
         return _code([r])
     out(ui.heading(f"What n8n says about execution {text(r.execution.id)} ({r.execution.status})"))
     out("\n".join(_steps(r.execution)) if r.execution.readable else f"  Its detail cannot be read: {r.execution.why_unreadable}.")
+    for line in _not_listed(_refused(r.execution)):
+        out("\n" + line)
     seen = _seen([f.kind for f in r.findings])
     out("\n" + ui.heading(f"What {_and(seen)} show{'s' if len(seen) == 1 else ''}{f' (contact {r.object_id})' if r.object_id else ''}"))
     out("\n".join(_found(r)))
@@ -378,12 +386,17 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
         problems, told = _alert(engine, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
+            if lost := {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}:
+                more["refused_before_the_list"] = lost
             out(json.dumps({"complete": complete, "unfinished": engine.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
         else:
             open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
+            lost = {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}
             ids = lambda rows: len({r.execution.id for r in rows})     # noqa: E731
             out(ui.verdict(f"{ui.plural(ids(found), 'execution')} looked at in the last {a.lookback_hours} hours, {ids(open_ones)} not confirmed complete.",
-                           ui.WARN if open_ones else ui.GOOD))
+                           ui.WARN if open_ones or lost else ui.GOOD))
+            for eid, refused in lost.items():
+                out(f"\nExecution {text(eid)}: " + " ".join(_not_listed(refused)))
             for r in open_ones:
                 out(f"\nExecution {text(r.execution.id)}{_which(r)}")
                 out("\n".join(_found(r)))
@@ -434,7 +447,7 @@ def proposal(p: dict) -> list[str]:
            f"  {'Workflow':<18} {text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}"
            + (f", which was {ENDED[w['status']]}" if w.get("status") in ENDED else "") + (f", lead {w['lead']} of {w['of']}" if w.get("of") else ""),
            f"  {'Record':<18} HubSpot contact {b['record']['id']} in account {b['record']['account']}",
-           f"  {'Policy':<18} {b['policy']['name']}, version {b['policy']['version']}", "",
+           f"  {'Policy':<18} {b['policy']['name']}, version {b['policy']['version']}", *(f"  {x}" for x in _not_listed(b.get("refused_before_the_list", {}))), "",
            ui.heading("What already worked (not repeated)")] + [f"  {text(s)}" for s in b["succeeded"] or ["nothing"]]
     for i, a in enumerate(b["actions"], 1):
         cls = c.CLASSES[a["failure_class"]]
@@ -492,7 +505,8 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
     """Every value that would be written, lead by lead. What holds for all of them is said once."""
     out = [ui.heading(f"RB-{batch['id']}: plans for {len(plans)} of {ui.plural(batch['leads'], 'lead')}"),
            f"  {'Workflow':<18} {text(batch['name'] or batch['workflow'])} ({text(batch['workflow'])}), n8n execution {text(batch['execution'])}",
-           f"  {'Policy':<18} {batch['policy']}", f"  {'When planned':<18} {_counted(batch['counts'])}" + (f". {part} of the plans can do only a part" if (part := len(_in_part(plans))) else ""), f"  {'Now':<18} {_stand(plans)}"]
+           f"  {'Policy':<18} {batch['policy']}", f"  {'When planned':<18} {_counted(batch['counts'])}" + (f". {part} of the plans can do only a part" if (part := len(_in_part(plans))) else ""), f"  {'Now':<18} {_stand(plans)}",
+           *(f"  {x}" for x in _not_listed(batch.get("refused_before_the_list", {})))]
     whole = [p for p in plans if not p["body"].get("purged")]
     if whole:
         out.append(f"  {'Account':<18} HubSpot {whole[0]['body']['record']['account']}")
@@ -662,8 +676,11 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
         out(json.dumps({"plan": plan, "new": new, **_as_json(result)}, indent=2))
         return 0 if plan or not _code([result]) else EXIT_UNSURE
     if plan is None:
-        done, seen = _code([result]) == 0, _seen(policy.kinds())
-        out(ui.verdict(f"Nothing to recover: {_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
+        done, seen, lost = _code([result]) == 0, _seen(policy.kinds()), _not_listed(_refused(result.execution))
+        out(ui.verdict(f"Nothing to recover{' for the one lead on the list' if lost else ''}: {_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome{' of it' if lost else ''}." if done
+                       else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done and not lost else ui.WARN))
+        for line in lost:
+            out(line)
         out("\n".join(_found(result)))
         return 0 if done else EXIT_UNSURE
     out("\n".join(proposal(plan)))

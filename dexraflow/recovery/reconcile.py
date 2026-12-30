@@ -68,7 +68,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
             here = here[part]
         elif isinstance(here, list) and part.isdigit() and int(part) < len(here):
             if name in execution.common and len(here) > 1:
-                raise Unresolved(f"{ref.text()} is one place in a list that is for all leads. Take the value from the step that lists the leads, or from one after it", c.UNSUPPORTED)
+                raise Unresolved(f"{ref.text()} is one place in a list that is for several leads. Take the value from the step that lists the leads, or from one after it", c.UNSUPPORTED)
             here = here[int(part)]
         else:
             raise Unresolved(f"{ref.text()} is not in the output of {name!r}")

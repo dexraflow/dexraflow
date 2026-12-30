@@ -69,7 +69,7 @@ class Batches:
             return None, False
         ex = results[0].execution
         return self.ledger.add_batch({"execution": ex.id, "workflow": ex.workflow_id, "name": ex.workflow_name, "policy": policy.name, "leads": len(results),
-                                      "counts": counts(results), "plans": plans, "others": others})
+                                      "counts": counts(results), "plans": plans, "others": others, "refused_before_the_list": (ex.whole or ex).refused})
 
     def plans(self, batch: dict) -> list[dict]:
         return [self.ledger.plan(n) for n in batch["plans"]]
@@ -170,7 +170,11 @@ class Batches:
                            "results": r["results"]}
                 except DexraflowError as e:
                     busy = e.code == "DX503"
-                    row = {**_lead(plan), "status": self.ledger.plan(n)["status"], "why": str(e), "results": []}
+                    try:
+                        status = self.ledger.plan(n)["status"]
+                    except DexraflowError:          # the ledger is what does not answer. It may have been written
+                        status = L.APPLYING
+                    row = {**_lead(plan), "status": status, "why": str(e), "results": []}
                     if not busy and not isinstance(e, Refused):
                         stopped = str(e)            # it was not about this lead
                 rows.append(row)

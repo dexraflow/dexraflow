@@ -325,3 +325,99 @@ def test_a_message_that_never_left_does_not_wait_for_ever_for_what_a_person_chan
     many = w.batches()
     many.apply(batch["id"])
     assert [p["status"] for p in many.plans(batch)] == ["unresolved"] and len(w.slack.channels[CH]) == sent
+
+
+@pytest.mark.parametrize("arrived, changed, ends", [(False, "owner", "unresolved"), (False, "email", "unresolved"), (True, "email", "recovered")])
+def test_an_interrupted_task_does_not_wait_for_ever_for_what_a_person_changed(w, arrived, changed, ends):
+    w.batch(2, fails=(1,), at=TSK, goes_on=True)
+    batch, real = w.approved_batch(), w.hubspot.request
+
+    def dies(method, url, **kw):
+        if method == "POST" and url.endswith("/tasks"):
+            if arrived:
+                real(method, url, **kw)
+            raise Crash
+        return real(method, url, **kw)
+    w.hubspot.request = dies
+    with pytest.raises(Crash):
+        w.batches().apply(batch["id"])
+    w.hubspot.request = real
+    if changed == "owner":
+        w.hubspot.owner_ids = ("102",)
+    else:
+        w.hubspot.change("1001", "email", "other@example.com")
+    w.now += timedelta(minutes=1)
+    w.batches().apply(batch["id"])
+    assert w.ledger.plan(1001)["status"] == ("recovered" if arrived else "applying")      # a lost one may still be on its way
+    w.now += timedelta(hours=1)
+    w.batches().apply(batch["id"])
+    task = next(o for o in w.ledger.operations(TASK) if w.ledger.attempts(o["key"]))
+    assert w.ledger.plan(1001)["status"] == ends and task["verification"] == UNKNOWN
+    planned(w)
+    assert len(w.tasks_of(1001)) == arrived and not any(p["status"] == "awaiting_approval" for p in w.ledger.plans())
+
+
+def test_a_message_that_arrived_is_found_by_its_mark_after_a_person_changed_the_address(slack):
+    w = slack
+    w.batch(2, fails=(1,), at=TSK, goes_on=True, error=LIMITED)
+    batch, real = w.approved_batch(), w.slack.request
+
+    def dies(method, url, **kw):
+        r = real(method, url, **kw)
+        if url.endswith("chat.postMessage"):
+            raise Crash
+        return r
+    w.slack.request = dies
+    with pytest.raises(Crash):
+        w.batches().apply(batch["id"])
+    w.slack.request, sent = real, len(w.slack.channels[CH])
+    w.hubspot.change("1001", "email", "other@example.com")
+    w.now += timedelta(hours=1)
+    w.batches().apply(batch["id"])
+    assert w.ledger.plan(1001)["status"] == "recovered" and len(w.slack.channels[CH]) == sent
+
+
+def test_an_update_that_cannot_be_checked_any_more_names_the_way_out(w):
+    w.batch(2, fails=(1,), at=UPD, goes_on=True)
+    batch, real = w.approved_batch(), w.hubspot.request
+
+    def dies(method, url, **kw):
+        if method == "PATCH":
+            raise Crash
+        return real(method, url, **kw)
+    w.hubspot.request = dies
+    with pytest.raises(Crash):
+        w.batches().apply(batch["id"])
+    w.hubspot.request = real
+    w.hubspot.change("1001", "email", "other@example.com")
+    w.now += timedelta(hours=1)
+    code, said = run(w, "apply", "RB-1")
+    assert code == 4 and "UNCERTAIN  RP-1001" in said and "dexraflow recovery cancel RP-1001" in said
+    run(w, "cancel", "RP-1001", "--by", "Sam Sample")
+    assert w.ledger.plan(1001)["status"] == "unresolved"
+
+
+def test_a_ledger_that_cannot_be_read_after_a_write_does_not_hide_the_lead(w):
+    """A VACUUM or a backup holds the file for itself alone, so that reads fail as well."""
+    w.batch(2, fails=(1, 2), at=UPD, wrote=())
+    w.approved_batch()
+    w.ledger._c.execute("pragma busy_timeout=1")
+    other, real, out = sqlite3.connect(w.ledger.path, isolation_level=None), w.hubspot.request, []
+
+    def held(method, url, **kw):
+        r = real(method, url, **kw)
+        if method == "PATCH":
+            other.execute("begin exclusive")
+        return r
+    w.hubspot.request = held
+    p = argparse.ArgumentParser()
+    cli.add_arguments(p)
+    with pytest.raises(DexraflowError) as e:
+        cli.run(p.parse_args(["apply", "RB-1"]), out.append, None, w.engine())
+    assert e.value.code == "DX502" and "something may have been written" in e.value.fix
+    assert "UNCERTAIN  RP-1001" in "\n".join(out)
+    for read in (w.ledger.plans, w.ledger.operations, w.ledger.events, lambda: w.ledger.attempts("x"), lambda: w.ledger.holds((1001, "x"))):
+        with pytest.raises(DexraflowError, match="not available"):
+            read()
+    other.execute("rollback")
+    assert w.ledger.plan(1001)["status"] == "applying" and w.ledger.plan(1002)["status"] == "approved"

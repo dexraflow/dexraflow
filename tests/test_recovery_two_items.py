@@ -1,9 +1,12 @@
 """One lead with two items in a step, a value from a list that is for all leads, and a lead that was refused in front of the list."""
+import json
+
 import pytest
 from batch_world import REFUSED, STEPS, BatchWorld, Flow, lead
 from recovery_world import T0
 from test_recovery_batches import run
 
+from dexraflow.recovery.batch import state_of
 from dexraflow.recovery.items import split
 from dexraflow.recovery.model import COMPLETE, FAILED, UNKNOWN
 from dexraflow.recovery.n8n import normalize
@@ -74,6 +77,60 @@ def test_a_lead_that_was_refused_in_front_of_the_list_is_told(tmp_path, kind, to
     assert ("refused at 'Check'" in said) is told and "example.com" not in said and "3 can be recovered" in said
 
 
+def refused_before(tmp_path, keep, done, size=50):
+    """Of four leads those in `keep` are on the list. The step in front of it refused the others."""
+    w = BatchWorld(tmp_path, size=size)
+    w.edit("source: Score lead", "source: Split leads")
+    f = Flow(("Webhook", "webhook"), ("Get leads", "splitOut"), ("Check", "httpRequest"), ("Split leads", "set"), *((s, "httpRequest") for s in STEPS), Check={"onError": "continueErrorOutput"}).link("Webhook", "Get leads", "Check", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Get leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Check", [FOUR[i] for i in keep], "Get leads", pairs=[{"item": i} for i in keep])
+    f.data["Check"][0]["data"]["main"].append([{"json": {**FOUR[i], "error": REFUSED}, "pairedItem": {"item": i}} for i in range(4) if i not in keep])
+    f.ran("Split leads", [FOUR[i] for i in keep], "Check").ran(NEW, [IDS[i] for i in keep], "Split leads")
+    for step, source in zip(STEPS[1:], STEPS) if done else ():
+        f.ran(step, [IDS[i] for i in keep], source)
+    (f if done else f.fails(UPD, NEW, 0)).into(w)
+    if done:
+        w.n8n.executions["7001"].update(status="success", finished=True)
+        for i in keep:
+            w.write(i + 1, FOUR[i], STEPS[1:])
+    return w
+
+
+@pytest.mark.parametrize("done", [True, False])
+@pytest.mark.parametrize("keep", [[0], [0, 2, 3]])
+def test_every_command_tells_of_leads_that_were_refused_in_front_of_the_list(tmp_path, keep, done):
+    w, words = refused_before(tmp_path, keep, done), f"{4 - len(keep)} item"
+    said = {c: run(w, c, "--execution-id", "7001", "--policy", w.path)[1] for c in ("inspect", "plan")}
+    said["detect"] = run(w, "detect", "--policy", w.path, "--include-success")[1]
+    if not done:
+        name = "RB-1" if len(keep) > 1 else "RP-1001"
+        said |= {"show": run(w, "show", name)[1], "approve": run(w, "approve", name, say=name)[1]}
+    for command, text in said.items():
+        assert words in text and "refused at 'Check'" in text and "example.com" not in text.split("refused at")[1].split("\n")[0], command
+    assert "shows every outcome." not in said["plan"]
+    for c in ("inspect", "plan"):
+        assert json.loads(run(w, c, "--execution-id", "7001", "--policy", w.path, "--json")[1])["refused_before_the_list"] == {"Check": 4 - len(keep)}
+    assert json.loads(run(w, "detect", "--policy", w.path, "--include-success", "--json")[1])["refused_before_the_list"] == {"7001": {"Check": 4 - len(keep)}}
+
+
+@pytest.mark.parametrize("keep, size", [([0], 1), ([0, 1, 2, 3], 50)])
+def test_nothing_is_said_of_refused_leads_with_a_policy_for_one_or_when_there_were_none(tmp_path, keep, size):
+    w = refused_before(tmp_path, keep, True, size)
+    assert "Nothing to recover" in run(w, "plan", "--execution-id", "7001", "--policy", w.path)[1]
+    assert not any("refused at" in run(w, *c, "--policy", w.path)[1] for c in (("inspect", "--execution-id", "7001"), ("plan", "--execution-id", "7001"), ("detect", "--include-success")))
+    assert "refused_before_the_list" not in run(w, "detect", "--policy", w.path, "--include-success", "--json")[1]
+
+
+def test_one_lead_whose_lookup_failed_on_its_way_to_the_list_is_not_called_missing(tmp_path):
+    """The usual flow for one lead: a lookup is refused, and both of its outputs lead on to the list."""
+    w = BatchWorld(tmp_path)
+    w.edit("source: Score lead", "source: Split leads")
+    f = Flow(("Webhook", "webhook"), ("Check", "httpRequest"), ("Split leads", "set"), *((s, "httpRequest") for s in STEPS), Check={"onError": "continueErrorOutput"})
+    f.link("Webhook", "Check", "Split leads", *STEPS).link("Check", "Split leads", output=1)
+    f.ran("Webhook", [FOUR[0]]).ran("Check", [{"error": REFUSED}], "Webhook", on=1).ran("Split leads", [FOUR[0]], "Check", output=1).ran(NEW, IDS[:1], "Split leads").fails(UPD, NEW, 0).into(w, 1)
+    said = run(w, "plan", "--execution-id", "7001", "--policy", w.path)[1]
+    assert "RP-1001" in said and "refused at" not in said
+
+
 @pytest.mark.parametrize("before", [True, False])
 def test_a_second_value_is_seen_also_when_other_leads_went_another_way(tmp_path, before):
     """The second item of a lead comes through a Code step, and an If in front of it, or behind the Merge, sends the others elsewhere."""
@@ -141,3 +198,102 @@ def test_a_lead_that_is_in_the_list_again_without_its_address_is_left_to_a_perso
     del f.data[UPD][0]
     found = leads_of(f, "Both")
     assert not found.leads and [why for _, why in found.unclear][-4:] == ["the batch has this lead more than once"] * 4
+
+
+# ---------------------------------------------------------------- one item in front of the list for several leads, such as a page
+NAMELESS = [FOUR[0], {**FOUR[1], "email": ""}, *FOUR[2:]]
+
+
+def paged(pages, *between, keep=None, steps=STEPS, before="splitOut"):
+    """Each page holds a list of leads, and `between` are steps that work on each lead before "Split leads" lists those in `keep`."""
+    rows = [x for p in pages for x in p]
+    keep, last = range(len(rows)) if keep is None else keep, "Get pages"
+    f = Flow(("Webhook", "webhook"), ("Get pages", "httpRequest"), *((b, "splitOut" if not i else "httpRequest") for i, b in enumerate(between)), ("Split leads", "filter" if between else before), *((s, "httpRequest") for s in STEPS))
+    f.link("Webhook", "Get pages", *between, "Split leads", *steps).ran("Webhook", [{}]).ran("Get pages", [{"leads": p} for p in pages], "Webhook", pairs=[{"item": 0}] * len(pages))
+    of = [{"item": k} for k, p in enumerate(pages) for _ in p]
+    for i, b in enumerate(between):
+        f.ran(b, rows, last, pairs=None if i else of)
+        last = b
+    f.ran("Split leads", [rows[i] for i in keep], last, pairs=[{"item": i} for i in keep] if between else of)
+    return f.ran(NEW, [{"id": "100" + (rows[i]["email"] or "lead9")[4]} for i in keep], "Split leads").fails(UPD, NEW, 0)
+
+
+def from_code():
+    f = Flow(("Webhook", "webhook"), ("Get rows", "googleSheets"), ("Split leads", "code"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Get rows", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Get rows", [{"row": i} for i in range(4)], "Webhook", pairs=[{"item": 0}] * 4).ran("Split leads", NAMELESS, "Get rows", pairs="none")
+    return f.ran(NEW, IDS, "Split leads").fails(UPD, NEW, 0)
+
+
+def from_two_lists():
+    f = Flow(("Webhook", "webhook"), ("A", "httpRequest"), ("B", "httpRequest"), ("Split leads", "merge"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "A", "Split leads", *STEPS).link("Webhook", "B", "Split leads")
+    f.ran("Webhook", [{}]).ran("A", NAMELESS[:2], "Webhook", pairs=[{"item": 0}] * 2).ran("B", NAMELESS[2:], "Webhook", pairs=[{"item": 0}] * 2)
+    f.ran("Split leads", NAMELESS, "A", pairs=[{"item": i % 2, "input": i // 2} for i in range(4)])
+    f.data["Split leads"][0]["source"].append({"previousNode": "B", "previousNodeRun": 0, "previousNodeOutput": 0})
+    return f.ran(NEW, IDS, "Split leads").fails(UPD, NEW, 0)
+
+
+def from_aggregate(leads, rows=None):
+    rows = rows or leads
+    f = Flow(("Webhook", "webhook"), ("Get rows", "httpRequest"), ("All", "aggregate"), ("Split leads", "splitOut"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Get rows", "All", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Get rows", rows, "Webhook", pairs=[{"item": 0}] * len(rows)).ran("All", [{"data": leads}], "Get rows", pairs=[[{"item": i} for i in range(len(rows))]])
+    return f.ran("Split leads", leads, "All", pairs=[{"item": 0}] * len(leads)).ran(NEW, [{"id": str(1001 + i)} for i in range(len(leads))], "Split leads").fails(UPD, NEW, 0)
+
+
+@pytest.mark.parametrize("flow", [paged([NAMELESS, []]), paged([NAMELESS[:2], NAMELESS[2:]]), from_code(), from_two_lists(), from_aggregate(NAMELESS)])
+def test_a_lead_without_an_address_does_not_stop_those_from_the_same_page(tmp_path, flow):
+    w = BatchWorld(tmp_path)
+    w.edit("source: Score lead", "source: Split leads")
+    flow.into(w)
+    assert [state_of(r) for r in w.survey()] == ["recoverable", "unknown", "recoverable", "recoverable"]
+
+
+@pytest.mark.parametrize("pages, keep, wrong", [([FOUR[:3], FOUR[3:]], None, [1, 2, 3]), ([FOUR[:2], [lead(6), *FOUR[2:]]], [0, 1, 3, 4], [1, 2, 3, 4]), ([FOUR[:3], [lead(6), FOUR[3]]], [0, 1, 2, 4], [1, 2, 3, 4])])
+def test_a_place_in_the_list_of_a_page_is_not_the_value_of_each_lead_on_it(tmp_path, pages, keep, wrong):
+    w = BatchWorld(tmp_path)
+    w.edit("source: Score lead", "source: Get pages")
+    for a in ("qualification_score", "status", "region"):
+        w.edit("source." + a, "source.leads.0." + a)
+    paged(pages, "Rows", keep=keep).into(w)
+    assert [r.execution.position for r in w.survey() if not any(f.recoverable for f in r.findings if f.kind == "update_contact_properties")] == wrong
+
+
+@pytest.mark.parametrize("pages, note, each", [([FOUR[:2], FOUR[2:]], False, False), ([FOUR[:2], FOUR[2:]], True, False), ([[x] for x in FOUR], False, True)])
+def test_a_step_that_works_once_for_a_page_is_not_done_for_each_lead_on_it(tmp_path, pages, note, each):
+    w = BatchWorld(tmp_path)
+    w.edit("source: Score lead", "source: Split leads")
+    f = paged(pages, steps=STEPS[:3])
+    if note:
+        f.nodes.append({"name": "Note", "type": "n8n-nodes-base.set", "typeVersion": 3, "parameters": {}})
+        f.link("Get pages", "Note", TSK).ran("Note", [{"n": i} for i in range(len(pages))], "Get pages")
+    else:
+        f.link("Get pages", TSK)
+    f.into(w)
+    found = [f for r in w.survey() for f in r.findings if f.kind == "create_follow_up_task"]
+    assert [f.recoverable for f in found] == [each] * 4
+    assert each or all("once for all leads" in f.reason for f in found)
+    assert all(any(f.recoverable for f in r.findings) for r in w.survey())                     # the rest of each lead still is
+
+
+@pytest.mark.parametrize("pages, keep", [([FOUR[:2], FOUR[2:]], None), ([FOUR[:3], [FOUR[3], lead(6)]], range(4)), ([FOUR[:3], [FOUR[3], {**lead(6), "email": ""}]], range(4))])
+def test_a_step_between_the_pages_and_the_list_has_the_value_of_each_lead(tmp_path, pages, keep):
+    """In the second and third a filter drops a row that stood on a page next to lead 4. It is another lead, not a second item of that one."""
+    w = BatchWorld(tmp_path)
+    paged(pages, "Rows", "Score lead", keep=keep).into(w)
+    assert [next(f for f in r.findings if f.kind == "update_contact_properties").expected.get("lead_score") for r in w.survey()] == ["51", "52", "53", "54"]
+    assert all(r.findings[0].recoverable for r in w.survey())
+
+
+def test_a_lead_that_a_limit_let_through_keeps_its_own_item(tmp_path):
+    w = BatchWorld(tmp_path)
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), ("Only one", "limit"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Split leads", "Score lead", "Only one", *STEPS)
+    f.ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Score lead", FOUR, "Split leads")
+    f.ran("Only one", [FOUR[2]], "Score lead").ran(NEW, [IDS[2]], "Only one").fails(UPD, NEW, 0).into(w)            # the last, and n8n links it to the first
+    assert [state_of(r) == "recoverable" for r in w.survey()] == [False, False, True, False]
+
+
+def test_rows_that_all_leads_were_made_from_are_looked_at_once(monkeypatch):
+    from dexraflow.recovery.items import _Splitter
+    asked, parents = [], _Splitter.parents
+    monkeypatch.setattr(_Splitter, "parents", lambda x, at: asked.append(at) or parents(x, at))
+    leads = [lead(i) for i in range(1, 61)]
+    assert len(leads_of(from_aggregate(leads), "Split leads").leads) == 60 and len(asked) < 60 * 20

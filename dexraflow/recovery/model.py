@@ -139,6 +139,7 @@ class Execution:
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    rerouted: str = ""                   # a step that ran before a retry, and whose results would go another way in the workflow of today: see `items.rerouted`
     cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws

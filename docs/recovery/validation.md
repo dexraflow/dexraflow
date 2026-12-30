@@ -572,6 +572,10 @@ execution and was repaired before the retry has no old result, so it is no obsta
 such as "Retry On Fail" and "On Error" can be changed. Each case has a test that fails without the correction. That n8n keeps the old results next to the changed workflow was read from its
 records and was not tried again on a real n8n for this. One limit is known: when n8n shows nothing of one execution in a chain of retries, and the clocks of its
 servers differ by more than the time between them, a change can be missed.
+The review before the merge found the same kind of mistake in the ways between the steps: when somebody turned an IF round, moved the outputs of a Switch, or added a link past it before
+the retry, a lead that the workflow had sent elsewhere was proposed for the correction, with its own values. Now results from before a retry are followed only on the ways they went then.
+This holds for one lead too. It was tested in simulation only.
+
 Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
 
 Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an

@@ -546,6 +546,44 @@ def _changed(execution: Execution, before: list[Execution]) -> str:
     return ""
 
 
+def _runs(e: Execution) -> dict[str, list[dict]]:
+    data = e.raw.get("data")
+    rows = ((data.get("resultData") or {}).get("runData") or {}) if isinstance(data, dict) else {}
+    return {str(name): [r for r in runs or [] if isinstance(r, dict)] for name, runs in rows.items()}
+
+
+def rerouted(execution: Execution, before: list[Execution]) -> str:
+    """A step that ran before this retry, and whose results would go to another step in the workflow of today, "" when there is none.
+    n8n does not run it again, so they went the ways it had then: a lead that an IF sent elsewhere stays there. Such a new way, also
+    one through steps that are new, does not make the step at its end a missing one. A step that was only put in between, or taken out, changes nothing."""
+    def ways(links: dict[str, list[list[str]]], name: str, output: int, both: set[str]) -> set[str]:
+        found, seen, queue = set(), set(), list((links.get(name) or [])[output:output + 1] and links[name][output])
+        while queue:
+            b = queue.pop()
+            if b in both:
+                found.add(b)
+            elif b not in seen:
+                seen.add(b)
+                queue += [x for nexts in links.get(b) or [] for x in nexts]
+        return found
+
+    def nodes(e: Execution) -> set[str]:
+        return {str(n.get("name")) for n in (e.raw.get("workflowData") or {}).get("nodes") or [] if isinstance(n, dict)}
+    try:
+        now, there, older = _links(execution.raw.get("workflowData") or {}), nodes(execution), [(e, _runs(e)) for e in before]
+        for name, runs in _runs(execution).items():
+            for r in runs:
+                for e, rows in older:
+                    if not any(x.get("startTime") == r.get("startTime") for x in rows.get(name, [])):
+                        continue
+                    then, both = _links(e.raw.get("workflowData") or {}), there & nodes(e)
+                    if any(items and ways(now, name, o, both) - ways(then, name, o, both) for o, items in enumerate(_outputs(r))):
+                        return name
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+        return "a step"                          # a record that cannot be read says nothing about the ways
+    return ""
+
+
 def split(execution: Execution, step: str, path: tuple[str, ...], before: list[Execution] = []) -> Split:       # noqa: B006  only read
     """The execution as each of its leads saw it. `step` is the one that hands on one item for each lead, and `path` where the
     lead's address is in it. `before`: for a retry, the executions that ran before it."""
@@ -557,18 +595,23 @@ def split(execution: Execution, step: str, path: tuple[str, ...], before: list[E
     if len(s.items) <= 1 and step not in execution.cut:
         try:
             refused = _refused(_Splitter(raw, step, path))
-            for e in before if _changed(execution, before) else []:     # today's workflow may not show who was refused. The one that listed the leads does
-                if e.step(step).started_at == s.started_at and e.raw:
-                    refused = {**_refused(_Splitter(e.raw, step, path)), **refused}
-            return Split(size=len(s.items), refused=refused)
         except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
-            return Split(size=len(s.items))
+            refused = {}
+        for e in before:                         # today's workflow may not show who was refused. The one that listed the leads does
+            try:
+                if e.step(step).started_at == s.started_at and e.raw and _changed(execution, before):
+                    refused = {**_refused(_Splitter(e.raw, step, path)), **refused}
+            except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
+                pass                             # this one cannot be read. What the others say still counts
+        return Split(size=len(s.items), refused=refused)
     if s.runs != 1 or step in execution.looped:
         return Split(size=len(s.items), problem=f"the step {step!r} is in a loop, so leads that did not get there would be missing. Point `subject.correlation` at the step before the loop")
     if step in execution.cut:
         return Split(size=len(s.items), problem=f"it stopped before all leads got to the step {step!r}, so some would be missing. Point `subject.correlation` at an earlier step")
     try:
         changed = _changed(execution, before)
+        if not changed and (name := rerouted(execution, before)):
+            changed = f"it is a retry, and what comes after the step {name!r} was changed after it ran"
         if changed:
             return Split(size=len(s.items), problem=f"{changed}. So it cannot be told which of its results belongs to which lead")
         return _split(execution, _Splitter(raw, step, path))

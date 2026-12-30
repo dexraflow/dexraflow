@@ -591,6 +591,8 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "is in a loop" | `subject.correlation` points into a loop, where leads that did not get there would be missing | Point it at the node before the loop |
 | "before all leads got to the step" | The workflow stopped while some leads were still on their way to the list | Point `subject.correlation` at an earlier node |
 | "was changed after it ran" | n8n keeps the results of the steps that worked, and somebody changed such a step, or a link into it, before the retry. They could now be read as another lead's | Repair this batch by hand. "Retry On Fail" and "On Error" can be changed without this |
+| "what comes after the step … was changed" | Somebody led a step that had already worked to another one before the retry, for example by turning an IF round. n8n does not run that step again, so its leads went the old ways | Repair by hand. A new step in between, or one beside it that leads nowhere else, is fine |
+| "are from another execution, which n8n does not name" | The run holds results of another one, and n8n shows nothing of that one, so what they were made with is not known | Repair this batch by hand |
 | "once for all leads" | The missing step runs one time for the whole batch | Repair by hand |
 | "leads to the same contact", "has the same `message.about`" | Two leads cannot be told apart in HubSpot, or in Slack | Repair by hand. For messages use the email address in `about` |
 | "has another email address in HubSpot than this lead" | n8n's link may lead to another lead, or someone changed the address | Repair by hand |

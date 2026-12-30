@@ -22,7 +22,7 @@ from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, F
                     OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
-from .items import Split, address_of, addresses, may_be_one, split
+from .items import Split, address_of, addresses, may_be_one, rerouted, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -226,6 +226,9 @@ class RecoveryEngine:
                     family.add(e.id)
                     if e.started_at is None or e.started_at <= ex.started_at:
                         ex.earlier.append(e)
+            ex.rerouted = rerouted(ex, ex.earlier)
+            if ex.rerouted:                      # which steps were still to come is worked out with the workflow of today
+                ex.due, ex.likely, ex.blocked = set(), {}, {}
         return ex
 
     def _since(self, workflow_id: str, start: datetime) -> Listing:

@@ -993,6 +993,19 @@ def retried_after_a_change(w, change, rank=None, fails_at=UPD, eid="7002", **set
     w.n8n.executions.update({"7001": first, eid: second})
 
 
+def goes_to(*names):
+    return [{"node": x, "type": "main", "index": 0} for x in names]
+
+
+def new_step(workflow, after, output, name, before=None, instead=False):
+    """`name` is put behind `after`, beside what was there or `instead` of it, and leads to `before`."""
+    workflow["nodes"].append({"name": name, "type": "n8n-nodes-base.set", "typeVersion": 3, "parameters": {}})
+    ways = workflow["connections"][after]["main"][output]
+    ways[:] = ([] if instead else ways) + goes_to(name)
+    if before:
+        workflow["connections"][name] = {"main": [goes_to(before)]}
+
+
 def rank_is(**new):
     return lambda workflow: next(n for n in workflow["nodes"] if n["name"] == "Rank").update(new)
 
@@ -1008,6 +1021,7 @@ def nothing_written(w, eid="7002"):
 @pytest.mark.parametrize("fails_at", [UPD, "Score lead"])
 @pytest.mark.parametrize("change", [
     rank_is(disabled=True), rank_is(type="n8n-nodes-base.set"), rank_is(type="n8n-nodes-base.httpRequest"), rank_is(name="Order"),
+    rank_is(executeOnce=True), rank_is(parameters={"operation": "limit"}), rank_is(parameters={"resume": "webhook"}), rank_is(parameters={"options": {"reset": True}}),
     lambda workflow: workflow["connections"].update({NEW: {"main": [[{"node": "Score lead", "type": "main", "index": 0}]]}})])
 def test_a_step_that_was_changed_before_a_retry_does_not_mix_up_the_leads(w, change, fails_at):
     """Neither in that step nor in the ones behind it, whether they ran before the retry or in it."""
@@ -1033,6 +1047,73 @@ def test_a_change_that_was_taken_back_later_is_not_forgotten(w):
     third["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(10) + timedelta(seconds=1)).timestamp() * 1000)
     w.n8n.executions["7003"] = third
     assert not [x for r in w.survey("7003") for x in r.findings if x.recoverable] and nothing_written(w, "7003")
+
+
+def sent_two_ways(w, change, nurtured=False):
+    """"Route" sends leads 1 to 3 to the update, which fails, and lead 4 to "Nurture". With `nurtured` there is only one lead, and it goes to "Nurture", which fails.
+    Then somebody changes the workflow, and it is retried."""
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Route", "switch"), ("Nurture", "httpRequest"), ("VIP", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]))
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Route", *STEPS[1:]).link("Route", "Nurture", output=1)
+    n = 1 if nurtured else 4
+    f.ran("Webhook", [{"body": {"leads": FOUR[:n]}}]).ran("Split leads", FOUR[:n], "Webhook", pairs=[{"item": 0}] * n).ran("Score lead", FOUR[:n], "Split leads").ran(NEW, IDS[:n], "Score lead")
+    f.ran("Route", [] if nurtured else IDS[:3], NEW)
+    f.data["Route"][0]["data"]["main"].append([{"json": IDS[n - 1], "pairedItem": {"item": n - 1}}])
+    failed = "Nurture" if nurtured else UPD
+    f.fails(failed, "Route", 0, output=1 if nurtured else 0).into(w)
+    first, second = json.loads(json.dumps(f.raw())), json.loads(json.dumps(f.raw()))
+    second["data"]["resultData"]["runData"][failed][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=5)).isoformat())
+    change(second["workflowData"])
+    w.n8n.executions.update({"7001": first, "7002": second})
+
+
+WAYS = {"the links change places": lambda workflow: workflow["connections"]["Route"]["main"].reverse(),
+        "a new first rule": lambda workflow: workflow["connections"]["Route"]["main"].insert(0, goes_to("VIP")),
+        "a link past the switch": lambda workflow: workflow["connections"][NEW]["main"][0].extend(goes_to(UPD)),
+        "a new step past the switch": lambda workflow: new_step(workflow, NEW, 0, "Enrich", UPD),
+        "a new step after the other way": lambda workflow: new_step(workflow, "Route", 1, "Enrich", UPD)}
+
+
+@pytest.mark.parametrize("change", WAYS.values(), ids=WAYS)
+def test_a_lead_that_was_sent_elsewhere_stays_there_when_the_ways_are_changed_before_a_retry(w, change):
+    """n8n does not run "Route" again, so lead 4 never gets to the update. With the workflow of today it looks as if it was on its way there."""
+    sent_two_ways(w, change)
+    assert not [x for r in w.survey("7002") for x in r.findings if x.recoverable] and nothing_written(w)
+    assert all("what comes after the step" in x.reason for r in w.survey("7002") for x in r.findings)
+
+
+def test_without_such_a_change_only_the_leads_that_were_on_their_way_are_repaired(w):
+    sent_two_ways(w, lambda workflow: None)
+    batch = w.proposed("7002")
+    w.approved_batch("7002")
+    w.batches().apply(batch["id"])
+    assert values(w) == [str(x["qualification_score"]) for x in FOUR[:3]] + [None]
+
+
+@pytest.mark.parametrize("change", [WAYS["the links change places"], WAYS["a new first rule"]])
+@pytest.mark.parametrize("size", [1, 50])
+def test_the_same_with_one_lead(w, change, size):
+    sent_two_ways(w, change, nurtured=True)
+    w.edit("max_batch_size: 50", f"max_batch_size: {size}")
+    seen = [x for r in w.survey("7002") for x in r.findings]
+    assert seen and all(x.verification == UNKNOWN and not x.recoverable for x in seen) and w.proposed("7002") is None
+    assert any("what comes after the step 'Route' was changed after it ran" in x.reason for x in seen)
+
+
+def straight(w, **more):
+    """Nothing was changed, and every lead can be repaired."""
+    retried_after_a_change(w, lambda workflow: None, lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)]), Rank={"type": "n8n-nodes-base.sort"}, **more)
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_step_may_begin_a_moment_before_its_execution_unless_one_shows_nothing(w, hidden):
+    """n8n notes the two times one after the other. But when it shows nothing of another retry, the step could be from that one."""
+    straight(w)
+    w.n8n.executions["7002"]["startedAt"] = (T0 + M(5) + timedelta(seconds=1.5)).isoformat()             # the update began half a second before
+    if hidden:
+        w.n8n.executions["7003"] = {**w.n8n.executions["7002"], "id": "7003", "startedAt": (T0 + M(4)).isoformat(), "stoppedAt": (T0 + M(4)).isoformat(), "data": None}
+    assert nothing_written(w) is hidden
+    assert not hidden or all("from another execution, which n8n does not name or shows nothing of" in x.reason for r in w.survey("7002") for x in r.findings)
 
 
 def test_a_step_that_failed_and_was_repaired_before_the_retry_is_no_obstacle(w):
@@ -1129,6 +1210,11 @@ def test_a_lead_that_was_refused_before_the_list_is_told_also_after_a_change(w):
         w.engine(writes=False).split(w.policy, ex)
         told.append(ex.refused)
     assert told[0] and told[0] == told[1]
+    w.n8n.executions["7001"]["workflowData"] = None                       # this one cannot be read any more. What 7002 shows itself still counts
+    rank_is(type="n8n-nodes-base.code")(second["workflowData"])
+    ex = w.engine(writes=False).evidence("7002")
+    w.engine(writes=False).split(w.policy, ex)
+    assert ex.refused == told[0]
 
 
 ALL_REQUESTS = lambda **new: lambda workflow: [n.update(new) for n in workflow["nodes"] if n["type"].endswith("httpRequest")]      # noqa: E731
@@ -1137,8 +1223,9 @@ ALL_REQUESTS = lambda **new: lambda workflow: [n.update(new) for n in workflow["
 @pytest.mark.parametrize("change", [
     ALL_REQUESTS(retryOnFail=True, maxTries=3, waitBetweenTries=5000), ALL_REQUESTS(onError="continueRegularOutput"), ALL_REQUESTS(onError="stopWorkflow"), ALL_REQUESTS(alwaysOutputData=True),
     lambda workflow: (workflow["nodes"].append({"name": "Try it", "type": "n8n-nodes-base.manualTrigger", "parameters": {}}),
-                      workflow["connections"].update({"Try it": {"main": [[{"node": "Split leads", "type": "main", "index": 0}]]}}))],
-    ids=["Retry On Fail", "go on after an error", "the default written out", "always output", "a manual trigger"])
+                      workflow["connections"].update({"Try it": {"main": [[{"node": "Split leads", "type": "main", "index": 0}]]}})),
+    lambda workflow: new_step(workflow, "Score lead", 0, "Wait", UPD, instead=True), lambda workflow: new_step(workflow, "Score lead", 0, "Alert")],
+    ids=["Retry On Fail", "go on after an error", "the default written out", "always output", "a manual trigger", "a step put in between", "a new step beside it"])
 def test_the_usual_repairs_do_not_stop_a_retry(w, change):
     """Dexraflow itself advises "Retry On Fail" after a 429. It does not decide whose a result is."""
     rank = lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)])     # noqa: E731

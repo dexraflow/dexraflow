@@ -202,20 +202,21 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         me = _said(client.me())
     target = target.strip().upper()
     try:
+        customer, person, called = int(me["customer"]), text(me["person"]), str(me["name"])
         lines, waiting, code = _looked_at(client, target)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
         raise DexraflowError("DX601", f"The server sent something that cannot be read ({type(e).__name__})", fix="Update Dexraflow, or ask whoever runs the server.") from e
     out("\n".join(lines))
     if waiting:
-        out(f"  for customer {int(me['customer'])}, as approver {text(me['person'])}")
+        out(f"  for customer {customer}, as approver {person}")
     if not waiting:
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
     minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))
     out("")
-    if ask(f"Approve exactly this, as {me['name']}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
+    if ask(f"Approve exactly this, as {called}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
         out("Not approved. Nothing changed.")
         return 1
-    signed = approval.statement(int(me["customer"]), target, code, str(me["person"]), now(), minutes)
+    signed = approval.statement(customer, target, code, str(me["person"]), now(), minutes)
     client.recovery.approve(target, signed, approval.sign(signed, _signing_key(key)))
     out(ui.verdict(f"{target} is approved by {text(me['name'])} for {minutes} minutes.", ui.GOOD))
     out("Nothing has been written yet. An operator starts it, and the server's worker checks your signature again before each write.")

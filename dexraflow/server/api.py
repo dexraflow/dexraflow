@@ -33,7 +33,7 @@ from ..recovery.engine import REASONS, RecoveryEngine
 from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
-from .approvals import AHEAD, CANCELLED, Journal, fits
+from .approvals import AHEAD, CANCELLED, Journal, fits, noted, removed_lately
 from .capabilities import HOSTED, LOCAL, RECOVERY, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
@@ -343,6 +343,8 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX303", "Whoever asked for a plan cannot approve it in this project", fix="Ask another approver.", reason="own_plan")
         if why := next((x for p in waiting if (x := fits(said, p, now))), ""):      # the worker would refuse it later
             raise DexraflowError("DX303", f"The signed approval does not count: {why}", fix="Check the clock of your computer, and approve again.", reason="approval_expired")
+        if removed_lately(settings.journal.entries(who.tenant), said["approver"], parse_ts(said["from"])):       # the worker would not count it
+            raise DexraflowError("DX303", "The role of an approver was taken from you a moment ago, and given back", fix="Wait three minutes, and approve again.", reason="approver_removed")
         proof: dict[str, Any] = {"statement": what.statement, "signature": what.signature}
         if target.startswith("RB-"):
             proof["plans"] = [[p["id"], p["digest"]] for p in waiting]
@@ -375,9 +377,11 @@ def create(settings: Settings) -> FastAPI:
         for p in mine:
             end(desk, p, why, cancel=False)
         desk.store.note(who.label, "rejected", target)
-        if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine):
-            return Plain(job_view(desk, desk.job(CLOSE, {"target": target, "why": why}, key)), 202)
-        return show(desk, target)
+        job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
+        if target.startswith("RB-") and not noted(settings.journal.entries(who.tenant), target, every):
+            raise DexraflowError("DX503", f"What is shown of {target} was cancelled, but the journal does not confirm that these are all of its plans",
+                                 fix="Look at every open plan and reject it by its own number. If this comes again, have the customer paused: the database may have been changed.", reason="batch_not_confirmed")
+        return Plain(job_view(desk, job), 202) if job else show(desk, target)
 
     def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
         """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the

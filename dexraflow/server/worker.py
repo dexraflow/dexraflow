@@ -46,6 +46,7 @@ ASK_EVERY = 10                           # seconds, while it looks: does anybody
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 LATER = (ENDING, PAUSE, CHANGED)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
+STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
 
@@ -393,19 +394,19 @@ def purge(setup_dsn: str, schema: str, tenant: int, days: int, clock: Callable[[
 
 def once(setup: Setup) -> int:
     """Everything that can be done now. How many jobs that was."""
-    done, checked, later = 0, setup.clock is not utcnow, set[int]()
+    done, later = 0, dict[int, float]()
     while not setup.ending.is_set() and (found := next_jobs(setup.dsn, setup.schema)):
-        if not checked and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:       # a slow clock would use an approval that is over
+        if setup.clock is utcnow and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:     # before every job. A slow clock would use an approval that is over
             log.error("this computer's clock is %.0f seconds away from the database's: no job is taken", ahead)
             return done
-        checked = True
-        for tenant, job in sorted(found, key=lambda x: x[0] in later):      # one whose job could not be done does not stand before the others
+        now = time.monotonic()
+        for tenant, job in sorted(found, key=lambda x: now - later.get(x[0], -STAND_BACK) < STAND_BACK):       # one whose job could not be done does not stand before the others
             if setup.ending.is_set():
                 return done
             if do(setup, tenant, job):
                 done += 1
                 break                           # and ask again: who waits longest, and who is paused, can be different by now
-            later.add(tenant)
+            later[tenant] = time.monotonic()
         else:
             return done
     return done

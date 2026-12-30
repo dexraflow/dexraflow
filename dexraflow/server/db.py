@@ -25,7 +25,7 @@ from ..errors import DexraflowError
 
 SCHEMA = 1
 API, WORKER = "dexraflow_api", "dexraflow_worker"            # the two users that the server logs in with
-LOCK_SECONDS, STATEMENT_SECONDS, IDLE_SECONDS = 10, 30, 30
+LOCK_SECONDS, STATEMENT_SECONDS, IDLE_SECONDS, CONNECT_SECONDS = 10, 30, 30, 10
 ME = "nullif(current_setting('dexraflow.tenant', true), '')::bigint"
 # Times are text, as in SQLite, and compared as text: that needs plain byte order, whatever language the database has.
 T = 'text collate "C"'
@@ -126,7 +126,7 @@ create function next_jobs() returns table (tenant bigint, job bigint) language s
   where not t.paused and (j.status in ('queued', 'waiting') and j.not_before <= clock_timestamp() or j.status = 'running' and j.lease_until < clock_timestamp())
     and not (j.kind in ('apply', 'close') and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind in ('apply', 'close') and o.status = 'running'))
     and not (j.kind = 'detect' and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind = 'detect' and o.status = 'running'))
-  order by j.tenant, j.id) x order by (select max(o.renewed_at) from jobs o where o.tenant = x.tenant) nulls first, x.id limit 20 $$;
+  order by j.tenant, j.not_before, j.id) x order by (select max(o.renewed_at) from jobs o where o.tenant = x.tenant) nulls first, x.id limit 20 $$;
 revoke all on function next_jobs() from public;
 
 -- Whose login this is, before the customer is known. It gives away two numbers and nothing else.
@@ -229,7 +229,7 @@ def translate(sql: str) -> str:
 def patient(c: Any) -> None:
     """How psycopg2 waits for the database, for every connection of this process. The limits above are kept by the database, and one that
     does not answer keeps none: a worker would wait for ever after a failover, with nothing in its log."""
-    end = time.monotonic() + STATEMENT_SECONDS + 15
+    end = time.monotonic() + (CONNECT_SECONDS if c.status == psycopg2.extensions.STATUS_SETUP else STATEMENT_SECONDS + 15)      # libpq leaves this limit to us
     while (state := c.poll()) != psycopg2.extensions.POLL_OK:
         ready = select.poll()
         ready.register(c.fileno(), select.POLLIN if state == psycopg2.extensions.POLL_READ else select.POLLOUT)
@@ -241,8 +241,11 @@ psycopg2.extensions.set_wait_callback(patient)
 
 
 def open_to(dsn: str) -> Any:
-    """A connection that does not wait for ever."""
-    return psycopg2.connect(dsn, connect_timeout=10, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
+    """A connection that does not wait for ever. To one server: with several, one that hangs would never give way to the next."""
+    where = psycopg2.extensions.parse_dsn(dsn)
+    if any("," in str(where.get(k) or "") for k in ("host", "hostaddr")):
+        raise DexraflowError("DX502", "The address of the server's database names several hosts", fix="Name one host. A managed database moves its name to the new server by itself.")
+    return psycopg2.connect(dsn, connect_timeout=CONNECT_SECONDS, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
                             tcp_user_timeout=30000)
 
 
@@ -273,6 +276,13 @@ class Connection:
 
     def _open(self) -> None:
         self._c = open_to(self._dsn)
+        try:
+            self._prepare()
+        except BaseException:                   # without its limits and the check of its user it must not be used. The next statement opens a new one
+            self.close()
+            raise
+
+    def _prepare(self) -> None:
         self._c.autocommit = True               # transactions are begun and ended by name, below
         with self._c.cursor() as q:
             q.execute(f"set search_path to {self._schema}, pg_temp; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
@@ -285,11 +295,9 @@ class Connection:
                       "from pg_class c where c.relnamespace = %s::regnamespace and c.relname = any(%s)", (self._schema, self._schema, list(OWN)))
             safe, strong, strong_before, adds = q.fetchone()
         if safe and not strong and not strong_before and adds:
-            self.close()
             raise DexraflowError("DX502", "The server's database user can add functions to the schema that others then run",
                                  fix=f"As the owner: revoke create on schema {self._schema} from public, {API}, {WORKER}")
         if not safe or strong or strong_before:
-            self.close()
             raise DexraflowError("DX502", "The server must not use a database user for whom the walls between customers do not hold",
                                  fix=f"Log in as {API} or {WORKER}. Neither owns a table, and neither may be a superuser.")
 

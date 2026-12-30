@@ -95,9 +95,12 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 ## What it does not do
 
 - It does not promise "exactly once", and has no undo. [The limits of the engine](README.md) hold here too.
-- The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted. When the file was put back or replaced, every part of the server refuses until it is started again.
+- The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted. When the file was put back or replaced, every part of the server that had read it refuses until it is started again. A part that starts afterwards cannot know.
 - HubSpot is connected with the token of a private app. A login with HubSpot is missing.
-- A cancellation that arrives in the last milliseconds, after the last look into the journal and while the request leaves, comes too late for that one change. The next change is not sent.
+- A cancellation that arrives after the last look into the journal, while the request leaves, comes too late for that one change. These are milliseconds, or up to 15 seconds when a new connection to the service has to be made and the network is slow. The next change is not sent.
+- When a batch is rejected and the answer is `batch_not_confirmed`, what was shown is cancelled, but the journal does not confirm that these are all of its plans. Look at every open plan, and pause the customer if it comes again.
+- Whoever loses the role of an approver and gets it back can approve again two minutes later.
+- The address of the database names one host. Several are refused.
 - That whoever asked for a plan cannot approve it is checked by the API alone, and no command switches it on yet. Whoever holds the API, or its login to the database, can get around it. The signature of an approver is needed all the same.
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.

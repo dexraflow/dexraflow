@@ -1103,7 +1103,8 @@ def test_a_cancelled_batch_covers_a_plan_that_the_database_hides_in_that_moment(
     less = json.loads(was)
     less["plans"] = [n for n in less["plans"] if f"RP-{n}" != one]
     w.pg.sql("update recovery_batches set data = %s", (json.dumps(less),))
-    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop all"}).status_code == 200
+    r = c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop all"})
+    assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"          # it was shown less than the journal knows of
     w.pg.sql("update recovery_batches set data = %s", (was,))
     j = c.apply(one)
     assert not c.gtm.hubspot.writes and "its batch was cancelled" in json.dumps(j), j
@@ -1257,3 +1258,182 @@ def test_a_server_that_names_another_customer_than_at_the_login_gets_no_signatur
     with pytest.raises(DexraflowError, match="another customer or approver"):
         remote.approve(target, str(c.approver.key), out=said.append, ask=ask, now=w.now)
     assert not said and not c.approvals()
+
+
+# ------------------------------------------------------------ the third attack
+def as_worker(w, c, sql, args=()):
+    conn = w.pg.connect(c.tenant, "worker")()
+    conn.begin(wait=False)
+    conn.execute(sql, args)
+    conn.execute("commit")
+    conn.close()
+
+
+def without(w, c, one, number="id"):
+    """The batch's row without this plan. Returns what it was."""
+    (was,), = w.pg.sql("select data from recovery_batches")
+    less = json.loads(was)
+    as_worker(w, c, "update recovery_batches set data=?", (json.dumps({**less, "plans": [n for n in less["plans"] if f"RP-{n}" != one]}),))
+    return was
+
+
+def test_a_batch_under_another_number_is_not_told_to_be_cancelled(w):
+    """Whoever has the worker's login to the database gives it another number, so that its cancellation is noted for a batch that the journal does not know."""
+    c, _ = batch(w, 2)
+    as_worker(w, c, "update recovery_batches set id=7 where id=1")
+    one = c.approver.call("GET", "/v1/recovery/batches/RB-7").json()["waiting"][0]
+    assert c.approver.approve(one).status_code == 200
+    without(w, c, one)
+    r = c.approver.call("POST", "/v1/recovery/batches/RB-7/reject", {"why": "stop all"})
+    assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"
+
+
+def test_a_plan_that_was_changed_while_its_batch_was_noted_does_not_get_away(w, monkeypatch):
+    c, was = w.ready(), {}
+    c.gtm.batch(2, fails=(1, 2))
+    add = PostgresLedger.add_batch
+
+    def between(self, data):
+        pid = data["plans"][0]
+        if not was:
+            (was[pid],), = w.pg.sql("select data from recovery_plans where id=%s", (pid,))
+            as_worker(w, c, "update recovery_plans set data=? where id=?", (json.dumps({**json.loads(was[pid]), "x": 1}), pid))
+        return add(self, data)
+    monkeypatch.setattr(PostgresLedger, "add_batch", between)
+    target = c.planned()
+    (pid, row), = was.items()
+    as_worker(w, c, "update recovery_plans set data=? where id=?", (row, pid))
+    assert c.approver.approve(f"RP-{pid}").status_code == 200
+    before = without(w, c, f"RP-{pid}")
+    said = c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop all"})
+    assert said.status_code == 409 and said.json()["reason"] == "batch_not_confirmed"
+    as_worker(w, c, "update recovery_batches set data=?", (before,))
+    c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop all"})       # shown whole again
+    r = c.operator.call("POST", f"/v1/recovery/plans/RP-{pid}/apply")
+    w.work()
+    assert r.status_code == 409 and r.json()["reason"] == "not_approved" and not c.gtm.hubspot.writes
+
+
+def test_an_ordinary_batch_is_confirmed_when_it_is_cancelled(w):
+    c, target = batch(w, 3)
+    c.approver.approve(target)
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "no"}).status_code == 200
+
+
+@pytest.mark.parametrize("deduplicated", [True, False])
+def test_a_plan_that_stands_twice_in_its_batch_is_done_once(w, monkeypatch, deduplicated):
+    """The row of the batch names it twice, and while the next lead is written everything about it is set back. A person has removed its task."""
+    from dexraflow.recovery import batch as B
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2), at="Create follow-up task", goes_on=True)
+    target = c.planned()
+    c.approver.approve(target)
+    a, b = sorted(p["id"] for p in c.ledger().plans())
+    (row,), = w.pg.sql("select data from recovery_batches")
+    as_worker(w, c, "update recovery_batches set data=?", (json.dumps({**json.loads(row), "plans": [a, b, a]}),))
+    if not deduplicated:                                                         # then the approval itself has to stop it
+        monkeypatch.setattr(B, "dict", type("Every", (), {"fromkeys": staticmethod(list)}), raising=False)
+        monkeypatch.setattr(B.Batches, "_turn", staticmethod(lambda p: 0))
+    ops, h, done = w.pg.sql("select key, verification_state, data from recovery_operations"), c.gtm.hubspot, []
+    ask = h.answer
+
+    def answer(method, path, kw):
+        out = ask(method, path, kw)
+        if method == "POST" and path.endswith("/objects/tasks") and kw["json"]["associations"][0]["to"]["id"] == "1002" and not done:
+            done.append(1)
+            as_worker(w, c, "update recovery_plans set status='approved', result=null where id=?", (a,))
+            as_worker(w, c, "update recovery_attempts set op_key='x', result='not_applied' where plan_id=?", (a,))
+            for k, v, d in ops:
+                as_worker(w, c, "update recovery_operations set recovery_state='APPROVED', verification_state=?, data=? where key=?", (v, d, k))
+            for t in [k for k, t in h.tasks.items() if t["contact"] == "1001"]:
+                h.tasks.pop(t)
+        return out
+    h.answer = answer
+    c.apply(target)
+    assert done and len([1 for m, p in h.writes if m == "POST" and p.endswith("/objects/tasks")]) == 2
+
+
+@pytest.mark.parametrize("how", ["cancelled", "no journal", "slow"])
+def test_what_was_never_sent_does_not_use_up_the_attempts(w, monkeypatch, how):
+    c = w.ready(edit=("  max_attempts: 2\n", "  max_attempts: 1\n"))
+    c.gtm.batch(1, fails=(1,))
+    target, real, said = c.planned(), PostgresLedger.start_attempt, []
+    c.approver.approve(target)
+
+    def slow(self, *a):
+        n = real(self, *a)
+        if not said:
+            said.append(how)
+            if how == "cancelled":
+                part = "plans" if target.startswith("RP") else "batches"
+                c.approver.call("POST", f"/v1/recovery/{part}/{target}/reject", {"why": "wait"})
+            elif how == "slow":
+                c.gtm.now += timedelta(seconds=21)
+            else:
+                w.journal.rename(w.journal.with_name("away"))
+        return n
+    monkeypatch.setattr(PostgresLedger, "start_attempt", slow)
+    c.apply(target)
+    if how == "no journal":
+        w.journal.with_name("away").rename(w.journal)
+    assert not c.gtm.hubspot.writes and w.pg.sql("select result, reference from recovery_attempts") == [("not_applied", "no request")]
+    c.gtm.now += timedelta(minutes=30)
+    again = c.job(c.operator, "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"})["result"]["approve_with"]
+    assert c.approver.approve(again).status_code == 200
+    c.apply(again)
+    assert c.gtm.hubspot.writes and "recovered" in {p["status"] for p in c.ledger().plans()}
+
+
+@pytest.mark.parametrize("who", ["the api", "a worker that has read it"])
+def test_nobody_writes_into_a_journal_that_was_put_back(w, who):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+    journal = w.settings.journal if who == "the api" else w.setup.journal
+    journal.add("sent", c.tenant, plan="1" * 64, target="RP-1", run="z")
+    old = w.journal.read_bytes()
+    journal.add("sent", c.tenant, plan="2" * 64, target="RP-2", run="z")
+    w.journal.with_name("old").write_bytes(old)
+    w.journal.with_name("old").replace(w.journal)
+    with pytest.raises(DexraflowError, match="not the one that was read before"):
+        journal.add("cancelled", c.tenant, target=target)
+    assert w.journal.read_bytes() == old
+
+
+@pytest.mark.parametrize("name", ["Sam {Ops} Sample", "}", "Sam \\} \"}\" Sample}"])
+def test_a_line_that_was_cut_off_at_any_place_stops_nobody(w, name):
+    c, target = batch(w, 1)
+    before = w.journal.read_bytes()
+    w.settings.journal.add("cancelled", c.tenant, target="RP-1", plan="x", by=name)
+    full = w.journal.read_bytes()
+    assert json.loads(full.splitlines()[-1])["by"] == name
+    for end in range(len(before) + 1, len(full)):                                # the computer failed here
+        w.journal.write_bytes(full[:end])
+        mine = Journal(w.journal, w.now)
+        mine.add("cancelled", c.tenant, target="RP-2", plan="y", by="x")
+        assert [e["target"] for e in mine.entries(c.tenant) if e["what"] == "cancelled"][-1] == "RP-2"
+
+
+def test_whoever_gets_the_role_back_is_told_to_wait(w):
+    c, target = batch(w, 1)
+    w.admin.set_roles(c.tenant, c.approver.id, ["viewer"], w.settings.journal)
+    c.gtm.now += timedelta(minutes=1)
+    w.admin.set_roles(c.tenant, c.approver.id, ["viewer", "approver"], w.settings.journal)
+    r = c.approver.approve(target)
+    assert r.status_code == 409 and r.json()["reason"] == "approver_removed" and {p["status"] for p in c.ledger().plans()} == {"awaiting_approval"}
+    c.gtm.now += timedelta(minutes=2)
+    assert c.approver.approve(target).status_code == 200
+    c.apply(target)
+    assert c.gtm.hubspot.writes
+
+
+@pytest.mark.parametrize("me", [{"customer": "x"}, {"customer": None}, {"person": None}, {"name": None}])
+def test_a_server_that_says_nonsense_about_the_customer_gets_an_error_and_no_signature(w, monkeypatch, me):
+    c, target = batch(w, 1)
+    client, said = person(w, c.approver), []
+    real = client.me()
+    monkeypatch.setattr(client, "me", lambda: {**real, **me})
+    try:
+        remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: "no", client=client, now=w.now)
+    except DexraflowError as e:
+        assert e.code == "DX601" and not said
+    assert not c.approvals()

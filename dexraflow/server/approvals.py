@@ -73,10 +73,12 @@ class Journal:
 
     def add(self, what: str, tenant: int, unless: Callable[[list[dict]], str] | None = None, **more: Any) -> str:
         """`unless` gets what the journal holds in the very moment of the note, and can say why there must be none. That is the answer."""
-        line = json.dumps({"at": self._clock().isoformat(), "what": what, "tenant": tenant, **more}) + "\n"
+        line = json.dumps({"at": self._clock().isoformat(), "what": what, "tenant": tenant, **more})
+        line = line[:-1].replace("}", "\\u007d") + "}\n"       # so that only a whole line ends with one, whatever a person is called
         try:
             with self._open(fcntl.LOCK_EX) as fd:
-                if unless is not None and (why := unless(self._read(fd, tenant))):
+                known = self._read(fd, tenant)          # always: a file that was put back is noticed, and gets no note that would be lost
+                if unless is not None and (why := unless(known)):
                     return why
                 size = os.fstat(fd).st_size
                 if size and os.pread(fd, 1, size - 1) != b"\n":       # the computer failed in the middle of a line. This one gets its own
@@ -140,6 +142,22 @@ def fits(said: dict[str, str], plan: dict, now: datetime) -> str:
     return ""
 
 
+def noted(entries: list[dict], target: str, plans: list[dict]) -> bool:
+    """Did the worker note that this batch has exactly these plans? If not, somebody may have changed what the database shows of it."""
+    these = {p["id"]: None if p["body"].get("purged") else digest(p["body"]) for p in plans}         # of one whose values were taken out, only the number is left
+    for e in entries:
+        if e["what"] == BATCH and e.get("target") == target:
+            then = dict(zip(e.get("numbers", ()), e.get("plans", ())))
+            if then.keys() == these.keys() and all(code in (None, then[n]) for n, code in these.items()):
+                return True
+    return False
+
+
+def removed_lately(entries: list[dict], person: str, start: datetime) -> bool:
+    """Was the role of an approver taken from this person so shortly before `start` that the worker would not count it?"""
+    return any(e["what"] == REMOVED and e.get("person") == person and parse_ts(e["at"]) >= start - AHEAD for e in entries)
+
+
 class Approvals:
     """For one customer and one run of a worker. `genuine` is what the engine asks right before each write.
 
@@ -149,6 +167,7 @@ class Approvals:
         self._approvers, self.journal, self.tenant, self.run, self._clock = Path(approvers), journal, tenant, run, clock
         self._checked: dict[int, tuple[str, dict[str, str], list[str]]] = {}      # plan -> the code that was found genuine, what was signed, and the keys that counted
         self._used: set[int] = set()
+        self._over_with: list[str] = []          # the codes of the plans that this run has sent something for. The last one is the one it is at
 
     def _keys(self, approver: str) -> list[str]:
         try:                                    # read each time, so that a removal counts at once
@@ -191,9 +210,8 @@ class Approvals:
     def batch(self, target: str, plans: list[dict]) -> None:
         """Which plans belong to a batch, noted when they were made. So a cancelled batch covers all of them, whatever the database
         says in the moment of the cancellation."""
-        codes = [digest(p["body"]) for p in plans]
-        self.journal.add(BATCH, self.tenant, lambda known: "it is noted" if any(e["what"] == BATCH and e.get("target") == target and e.get("plans") == codes for e in known) else "",
-                         target=target, plans=codes)
+        codes, numbers = [digest(p["body"]) for p in plans], [p["id"] for p in plans]
+        self.journal.add(BATCH, self.tenant, lambda known: "it is noted" if noted(known, target, plans) else "", target=target, plans=codes, numbers=numbers)
 
     def _withdrawn(self, entries: list[dict], plan_id: int, code: str, said: dict[str, str]) -> str:
         start, batches = parse_ts(said["from"]), set()
@@ -224,12 +242,16 @@ class Approvals:
         if why:
             raise NotSent(why, over=True)
         self._used.add(plan_id)
+        if code not in self._over_with:
+            self._over_with.append(code)
 
     def _over(self, known: list[dict], plan_id: int) -> str:
         """What can have changed since the check. By the time that was signed, and not by the one in the database."""
         code, said, keys = self._checked[plan_id]
         if self._clock() >= parse_ts(said["until"]):
             return "it is over"
+        if code in self._over_with[:-1]:         # a run does its plans one after the other. One that comes back was put there by somebody
+            return "it was used before"
         if not set(keys) <= set(self._keys(said["approver"])):
             return "its approver was taken off the worker's list"
         return self._withdrawn(known, plan_id, code, said)

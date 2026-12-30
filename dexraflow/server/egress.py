@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("dexraflow.egress")
 PORT, HEAD, CONNECT_SECONDS, IDLE_SECONDS, TOTAL_SECONDS, MOST_BACK = 443, 8192, 10, 60, 300, 64 * 1024 * 1024
+QUIET = 1.0                              # seconds without a byte: an answer is whole
 FIXED = ("api.hubapi.com", "api.lemlist.com", "slack.com")          # these, and n8n servers that a customer connected
 MOST_AT_ONCE = 200                       # connections
 _NAT64, _6TO4 = ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("2002::/16")
@@ -125,22 +126,29 @@ class _One(socketserver.BaseRequestHandler):
 
     def _pass(self, me: socket.socket, out: socket.socket) -> None:
         """Both ways, until one side ends, nothing comes for a while, or it is too much."""
-        back, ends = 0, time.monotonic() + self.server.total
+        back, ends, owed, last = 0, time.monotonic() + self.server.total, False, 0.0
         with selectors.DefaultSelector() as both:
             both.register(me, selectors.EVENT_READ, out)
             both.register(out, selectors.EVENT_READ, me)
             me.settimeout(self.server.idle)
             out.settimeout(self.server.idle)
-            while time.monotonic() < ends:
-                ready = both.select(self.server.idle)
-                if not ready:
+            while (left := ends - time.monotonic()) > -self.server.idle:
+                still = last + QUIET - time.monotonic()         # the time is over, and an answer may still be coming
+                if left <= 0 and not owed and still <= 0:       # nothing is on its way, so nothing is lost: the worker connects anew
                     return
+                wait = self.server.idle if owed else min(self.server.idle, left if left > 0 else still)
+                ready = both.select(wait)
+                if not ready:
+                    if wait == self.server.idle:
+                        return
+                    continue
                 for key, _ in ready:
                     data = key.fileobj.recv(65536)      # type: ignore[union-attr]
                     if not data:
                         return
-                    if key.fileobj is out:
-                        back += len(data)
+                    owed = key.fileobj is me
+                    if not owed:
+                        back, last = back + len(data), time.monotonic()
                         if back > self.server.most_back:
                             return
                     key.data.sendall(data)

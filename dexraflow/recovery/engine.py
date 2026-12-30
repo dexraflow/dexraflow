@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from ..errors import DexraflowError, mask
 from ..util import parse_ts, utcnow
@@ -126,6 +126,7 @@ class RecoveryEngine:
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
         self.outreach, self.policy_store, self.genuine = outreach, policy_store or policies.PolicyFiles(), genuine
         self._account_ok = False
+        self.listed: set[str] = set()                # the executions that the last `detect` found in the list
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
         self.refused = ""                            # what kind of failure the last write met, if it did
         self._looked, self._said = clock(), ""      # when n8n was last asked for later executions; HubSpot's words about a refusal
@@ -562,13 +563,15 @@ class RecoveryEngine:
                 pass
         return RecoveryEngine._among(policy, execution, other)
 
-    def detect(self, policy: Policy, lookback_hours: int, limit: int, include_success: bool = False) -> tuple[list[Reconciliation], bool]:
-        """Every unfinished outcome among recent executions, and whether the list was complete."""
+    def detect(self, policy: Policy, lookback_hours: int, limit: int, include_success: bool = False, confirmed: Collection[str] = ()) -> tuple[list[Reconciliation], bool]:
+        """Every unfinished outcome among recent executions, and whether the list was complete. `confirmed`: successful ones that an earlier look
+        found complete. They are not read again: what changed since was changed by somebody else."""
         start = self.clock() - timedelta(hours=lookback_hours)
         found = self.source.executions(policy.workflow_id, start, limit)
         out = []
         self.unfinished = sum(e.status in ("new", "running", "waiting") for e in found.executions)
-        todo = [e for e in found.executions if e.status not in ("new", "running", "waiting") and (include_success or e.status != "success")]
+        self.listed = {e.id for e in found.executions}
+        todo = [e for e in found.executions if e.status not in ("new", "running", "waiting") and (e.status != "success" or include_success and e.id not in confirmed)]
         if len(todo) > 1:
             self._read_ahead(policy.workflow_id, start)
         try:

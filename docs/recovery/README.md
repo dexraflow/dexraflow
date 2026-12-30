@@ -120,6 +120,7 @@ dexraflow recovery validate policy.yaml
 | `mode` | `approval_required`, or `read_only`, whose plans cannot be approved |
 | `workflow.id` | The workflow's id in n8n |
 | `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
+| `workflow.check_successful` | Optional, `false` by default. `true`: `detect` also checks the runs that n8n calls successful. [What this means](#runs-that-n8n-calls-successful) |
 | `sources` | A short name for each n8n node a value may come from |
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
@@ -429,7 +430,7 @@ This check changed nothing in HubSpot or n8n. Look at one with `dexraflow recove
 - The same problem is told again after about a day (23 hours) at the earliest, and only when that
   many new runs failed.
 - Two causes at one step, such as timeouts and 503 errors, are counted apart.
-- Runs that n8n calls successful are looked at only with `--include-success`.
+- Runs that n8n calls successful are looked at only with `--include-success`, or with [`check_successful`](#runs-that-n8n-calls-successful) in the policy.
 - At most `--limit` runs are looked at (50 by default), and successful runs count towards it. Raise
   it for a busy workflow.
 - A message Slack did not take is sent again by the next look. Run one `detect --notify` per
@@ -442,6 +443,24 @@ It looks only while the command runs, or when cron starts it. **When n8n cannot 
 rejects the key or cannot be reached at the start, it prints that and sends no message.** So no alert
 does not prove that all is well. When only contacts cannot be read, the steps that n8n shows as failed
 are still told.
+
+## Runs that n8n calls successful
+
+n8n says that a run was successful when no step stopped it. The contact can still be wrong: a step was set to go on after an error, a branch ended early, or HubSpot said yes and
+changed nothing. With this in the policy, `detect` checks those runs too:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  check_successful: true
+```
+
+- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say.
+- What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
+- A task, a message or an enrollment that was reported as made is never made again.
+- With `--every`, a run that was confirmed once is not read again.
+- Tested with simulated services only.
 
 ## Let Dexraflow find and plan by itself
 

@@ -37,6 +37,8 @@ All notable changes to this project are recorded here. The format follows
   line does not use it. Tested on a real PostgreSQL with simulated services only.
 - A server around the recovery engine (in development, [how to start one](docs/recovery/server.md)): an API, a worker, approvals that are signed on the approver's computer, encrypted keys, and a guarded
   way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services only, and not ready for real customers.
+- `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
+  says. Off by default, and an existing policy keeps its approvals. Tested on simulated services only.
 - `dexraflow recovery detect --plan` (experimental) also proposes a plan for what can be corrected, with `--every` and
   `--notify` too. It approves and writes nothing, and leaves alone what a person has decided. Tested on simulated services only.
 - For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every

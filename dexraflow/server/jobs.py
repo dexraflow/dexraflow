@@ -82,6 +82,11 @@ class Jobs:
             raise DexraflowError("DX602", f"There is no job {job}", reason="not_found")
         return _job(r)
 
+    def last_look(self, version: int) -> dict | None:
+        """What the look that belongs to this version of a policy last said."""
+        r = self._c.execute("select result from jobs where kind=? and idempotency_key=?", (DETECT, f"look {version}")).fetchone()
+        return {k: v for k, v in json.loads(r[0]).items() if k != "confirmed"} if r and r[0] else None
+
     def stop(self, job: int, by: str) -> dict:
         """One that waits ends at once, one that runs ends after the lead it is at. One that waits to look at what an interrupted
         write did still looks, and does nothing else: otherwise nobody would know."""
@@ -120,6 +125,17 @@ class Jobs:
         _, n = self._write((f"update jobs set status=?, result=?, finished_at={'clock_timestamp()' if over else 'null'}, not_before=clock_timestamp() + make_interval(secs => ?), lease_until=null "
                             "where id=? and lease_no=? and status=?", (status if over else PAUSED, json.dumps(result), again_in or 0, job, number, RUNNING)))[0]
         return bool(n)
+
+
+    def purge(self, days: int) -> int:
+        """Remove what jobs answered, and the words somebody gave, when the job ended more than `days` ago. That a job was there stays."""
+        old = "finished_at < clock_timestamp() - make_interval(days => ?) and status not in ('queued', 'waiting', 'running')"
+        with self._lock:
+            rows = [(json.loads(r[1]), r[0]) for r in self._c.execute(f"select id, request from jobs where {old} and (result is not null or strpos(request, '\"why\"') > 0)", (days,)).fetchall()]
+        for request, job in rows:
+            request.pop("why", None)
+            self._write((f"update jobs set result=null, request=? where id=? and {old}", (json.dumps(request), job, days)))
+        return len(rows)
 
 
 def next_jobs(dsn: str, schema: str = "public") -> list[tuple[int, int]]:

@@ -33,7 +33,7 @@ from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
 from .approvals import AHEAD, CANCELLED, Journal
-from .capabilities import HOSTED, LOCAL, RECOVERY
+from .capabilities import HOSTED, LOCAL, RECOVERY, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
 from .jobs import APPLY, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
@@ -57,6 +57,7 @@ class Settings:
     client_id: str = ""                 # of the command line, at the login service
     schema: str = "public"
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
+    only: frozenset[str] | None = None  # a test server takes these accounts and no others
     a_minute: int = A_MINUTE
     clock: Callable[[], datetime] = utcnow
     _seen: dict[int, list[float]] = field(default_factory=dict)
@@ -137,7 +138,7 @@ def not_there() -> DexraflowError:
 
 
 def status_of(e: Any) -> int:
-    by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "policy_off": 409, "too_large": 413,
+    by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413,
                  "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409}
     if isinstance(e, NotSignedIn):
         return 401
@@ -402,13 +403,14 @@ def create(settings: Settings) -> FastAPI:
         if not ours:
             raise not_there()
         now = time.time()
-        jobs = [desk.job(DETECT, {"policy": p["name"], "version": p["version"], "once": True}, f"event:{p['version']}:{int(now // 60)}", 60 - now % 60) for p in ours]
+        jobs = [desk.job(DETECT, {"policy": p["name"], "version": p["version"], "once": True}, f"event {p['version']} {int(now // 60)}", 60 - now % 60) for p in ours]
         return {"jobs": [j["id"] for j in jobs]}
 
     # ------------------------------------------------------------ what a customer sets up
     @app.get("/v1/policies", tags=["setup"])
     def policy_list(desk: Viewer) -> dict:
-        return {"policies": [{**p, "at": p["at"].isoformat()} for p in desk.store.policies()]}
+        """`last_look` says when Dexraflow last looked for executions that need a recovery, what went wrong then, and what needs a person."""
+        return {"policies": [{**p, "at": p["at"].isoformat(), "last_look": desk.jobs.last_look(p["version"])} for p in desk.store.policies()]}
 
     @app.post("/v1/policies", status_code=201, tags=["setup"])
     def policy_new(desk: Admin, what: NewPolicy) -> dict:
@@ -419,7 +421,7 @@ def create(settings: Settings) -> FastAPI:
         found = desk.store.add_policy(what.text, desk.caller.label)
         if before and before["digest"] != found["digest"]:
             close_open(desk, found["name"], "its policy was changed")
-        desk.jobs.add(DETECT, {"policy": found["name"], "version": found["version"]}, "Dexraflow", f"detect:{found['version']}")
+        desk.jobs.add(DETECT, {"policy": found["name"], "version": found["version"]}, "Dexraflow", f"look {found['version']}")
         desk.store.note(desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
@@ -461,6 +463,8 @@ def create(settings: Settings) -> FastAPI:
         elif not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", address):
             raise DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
         secrets = {"key": what.key.strip(), **({"write_key": what.write_key.strip()} if what.write_key else {})}
+        if not permitted(settings.only, what.service, address):
+            raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")
         desk.store.connect_service(what.service, address, account, settings.sealer.seal(desk.caller.tenant, what.service, address, secrets), desk.caller.label)
         desk.store.note(desk.caller.label, "connected", what.service)
         return {"service": what.service, "address": address}

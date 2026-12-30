@@ -359,12 +359,16 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
     if a.notify and after > a.limit:
         raise DexraflowError("DX602", f"--limit {a.limit} is less than the {after} failed runs an alert needs, so no alert could come")
     policy, first = policies.load(a.policy), True
+    start, confirmed = policy.digest, set()
     channel = _channel(a.json) if a.notify else None
     while True:
         try:
             if a.plan and not first:                # edited in the meantime: a plan of the old one could not be approved
                 policy = policies.load(a.policy)
-            seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success)
+            if policy.digest != start:
+                start, confirmed = policy.digest, set()
+            seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success, confirmed)
+            confirmed = seen.confirmed
             found, complete = seen.results, seen.complete
             planned = service.propose_found(policy, seen, by, timedelta(minutes=a.every or 60)) if a.plan else []
         except (DexraflowError, policies.PolicyError) as e:
@@ -401,7 +405,7 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
             if not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
-            if not a.include_success:
+            if not (a.include_success or policy.check_successful):
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
             if a.plan:
                 _say_planned(seen, policy, a.policy, out)

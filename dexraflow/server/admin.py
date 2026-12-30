@@ -155,6 +155,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
         c.add_argument("target")
     for name, text in (("pause", "stop all work for a customer"), ("resume", "go on")):
         command(name, text, "customer")
+    command("purge", "take the values of leads out of what ended long ago", "customer").add_argument("--days", type=int, default=90)
     c = command("api", "run the API")
     c.add_argument("--port", type=int, default=8710)
     c.add_argument("--local", action="store_true", help="for one customer on this computer")
@@ -180,6 +181,10 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
             raise DexraflowError("DX602", "Give --signing-key, or --remove")
         set_approver(Path(_need("DEXRAFLOW_APPROVERS")), a.customer, a.person, None if a.remove else a.signing_key.read_text(encoding="utf-8"))
         out(f"p{a.person} of customer {a.customer} is {'no longer' if a.remove else 'now'} on the worker's list.")
+        return 0
+    if a.what == "purge":                       # as the worker, so that the database keeps the customers apart here too
+        from .worker import purge
+        out(f"Removed the values of {purge(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, a.days)} records that ended more than {a.days} days ago.")
         return 0
     admin = Admin(_need("DEXRAFLOW_OWNER_DSN"), schema)
     if a.what == "init":

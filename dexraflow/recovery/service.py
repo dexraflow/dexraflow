@@ -16,13 +16,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 from ..errors import DexraflowError, mask
 from . import ledger as L
 from .batch import Batches, state_of
 from .engine import RecoveryEngine
-from .model import Execution
+from .model import COMPLETE, Execution
 from .policy import Policy
 from .reconcile import Reconciliation
 
@@ -92,6 +92,7 @@ class Detected:
     lookback_hours: int = 24
     planned: list[Planned] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
+    confirmed: set[str] = field(default_factory=set)                # successful executions of which every outcome is there, also from earlier looks
 
 
 DECIDED, UNSETTLED, IN_USE = "decided", "unsettled", "in_use"
@@ -140,12 +141,16 @@ class RecoveryService:
             out.plan, _, out.new = self.engine(LOOK).propose(policy, results[0], by, looked_at)
         return out
 
-    def detect(self, policy: Policy, lookback_hours: int = 24, limit: int = 50, include_success: bool = False) -> Detected:
-        """Every outcome among recent executions that is not confirmed."""
+    def detect(self, policy: Policy, lookback_hours: int = 24, limit: int = 50, include_success: bool = False, confirmed: Collection[str] = ()) -> Detected:
+        """Every outcome among recent executions that is not confirmed. Successful ones count when the policy says so, or `include_success`.
+        `confirmed` is what `Detected.confirmed` said at an earlier look with the same policy."""
         engine = self.engine(LOOK)
         at = engine.clock()
-        results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success)
-        return Detected(results, complete, engine.unfinished, at, lookback_hours)
+        results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success or policy.check_successful, confirmed)
+        fine = {rows[0].execution.id for rows in _by_execution(results) if rows[0].execution.status == "success"
+                and all(r.findings and all(f.verification == COMPLETE for f in r.findings) for r in rows)}
+        fine -= set(self.ledger.unclear()) if fine else set()
+        return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})
 
     def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE) -> list[Planned]:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.

@@ -125,6 +125,7 @@ class Policy:
     path: str = field(default="", compare=False)
     message: MessageRule | None = None
     enrollment: EnrollmentRule | None = None
+    check_successful: bool = False             # look also at executions that n8n calls successful: did they do what `outcome` says?
     max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
 
     def kinds(self) -> list[str]:
@@ -301,7 +302,10 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     if mode is not None and mode not in MODES:
         bad("mode", f"must be {' or '.join(MODES)}. Unattended writing does not exist")
 
-    wf = section("workflow", ("connector", "id", "fingerprint"), ("connector", "id"), top.get("workflow") or {})
+    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful"), ("connector", "id"), top.get("workflow") or {})
+    also = wf.get("check_successful", False)
+    if not isinstance(also, bool):
+        bad("workflow.check_successful", "must be true or false")
     if wf.get("connector") and wf["connector"] != "n8n":
         bad("workflow.connector", f"`{wf['connector']}` is not supported. Only n8n is")
     workflow_id = words("workflow.id", wf["id"]) if wf.get("id") else ""
@@ -528,7 +532,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment, max_batch), []
+                  digest(data), path, message, enrollment, also, max_batch), []
 
 
 # ---------------------------------------------------------------- values

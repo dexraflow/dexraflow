@@ -159,3 +159,52 @@ def test_what_was_interrupted_can_be_closed_by_a_person(w):
     w.work()
     states = {p["status"] for p in c.ledger().plans()}
     assert states == {"unresolved", "cancelled"} and len(c.gtm.hubspot.writes) == 1, (states, c.operator.call("GET", f"/v1/jobs/{r.json()['id']}").json())
+
+
+def test_missed_outcomes_of_successful_executions_are_found_when_the_policy_says_so(w):
+    c = w.ready()
+    c.gtm.batch(3, fails=(2,), goes_on=True)                                                          # n8n: success
+    w.work()
+    assert looked(c)[1]["planned"] == [] and looked(c)[1]["confirmed"] == []
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    w.work()
+    assert looked(c)[1]["planned"] and not c.gtm.hubspot.writes
+
+
+def test_everyone_can_see_how_the_look_is_doing_and_what_it_leaves_to_a_person(w):
+    c = w.ready()
+    c.gtm.batch(3, fails=(2,), error={"message": "timeout of 10000ms exceeded", "code": "ECONNABORTED"}, at="Create follow-up task")
+    look = lambda: c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]     # noqa: E731
+    assert look() is None
+    w.work()
+    assert look()["looked_at"] and not look()["problem"]
+    assert {x["action"] for x in look()["for_a_person"]} >= {"create_follow_up_task"}, look()
+    assert "example.com" not in str(look()) and "confirmed" not in look()
+
+
+def test_a_policy_that_is_switched_on_again_is_looked_at_again(w):
+    c = w.ready()
+    w.work()
+    c.admin.call("POST", f"/v1/policies/{c.policy}/disable")
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    w.work()
+    assert detection(c)[0] == "cancelled"
+    c.gtm.batch(3, fails=(2,))
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    w.work()
+    assert c.operator.call("GET", "/v1/recovery/plans").json()["plans"], detection(c)
+
+
+def test_a_confirmed_execution_is_not_read_at_every_look(w):
+    c = w.ready()
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    c.gtm.batch(3, fails=(), goes_on=True)
+    w.work()
+    assert looked(c)[1]["confirmed"] == ["7001"], looked(c)
+    asked, ask = [], c.gtm.hubspot.request
+    c.gtm.hubspot.request = lambda method, url, **kw: (asked.append(url), ask(method, url, **kw))[1]
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    w.work()
+    assert looked(c)[1]["confirmed"] == ["7001"] and not [x for x in asked if "/objects/" in x], asked

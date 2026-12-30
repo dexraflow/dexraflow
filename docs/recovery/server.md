@@ -42,6 +42,10 @@ You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexrafl
 | `DEXRAFLOW_JOURNAL` | `journal` | `journal` | |
 | `DEXRAFLOW_LOGIN_ISSUER`, `_AUDIENCE`, `_CLIENT_ID` | yes | | |
 | `DEXRAFLOW_EGRESS` | | `http://127.0.0.1:8711` | |
+| `DEXRAFLOW_ENVIRONMENT` | `test` or `production` | the same | |
+| `DEXRAFLOW_TEST_ACCOUNTS` | only for `test`: `hubspot:12345678,n8n:n8n.example.com` | the same | |
+
+A test server uses the accounts on its list and no other. A server for customers has no such list, and neither starts without saying which one it is.
 
 With `--local`, for one customer on this computer, n8n may be at `http://localhost`, the worker needs no way out, and Slack can be connected. Without it Slack cannot: whether its terms allow this is not confirmed.
 
@@ -64,6 +68,12 @@ dexraflow recovery approve RB-7 --remote
 
 Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that every lead is recovered**: look at the `status` of each.
 
+## Failures are found without anybody asking
+
+A stored policy is looked at every few minutes, and at once when n8n sends an event to `/v1/executions/events`. What can be corrected becomes a plan that waits for an approver. Nothing is
+approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, and under `for_a_person` what no plan can correct. With
+[`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
+
 ## Stop something
 
 | What | How |
@@ -72,6 +82,11 @@ Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that eve
 | A person, their keys, jobs and approvals | `dexraflow-server person-off 1 2`, then `dexraflow-server approver 1 2 --remove` |
 | An API key | `dexraflow-server key-off 1 3`. Its job ends before the next lead |
 | A customer | `dexraflow-server pause 1` |
+
+## Remove old values
+
+`dexraflow-server purge 1 --days 90` takes the values of leads out of plans, results and reasons that ended more than 90 days ago. What was done stays known, so that it is not done again.
+Run it every day. The answers of a job that was asked to look at an execution hold what the look found, until then.
 
 ## What it does not do
 

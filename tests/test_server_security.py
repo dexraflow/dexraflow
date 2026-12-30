@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
+from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import LOGIN_KEY, Person, ServerWorld, ssh_key  # noqa: E402
 
@@ -582,3 +583,103 @@ def test_a_worker_that_dies_with_a_request_on_its_way(w):
 
 
 _ = (LOGIN_KEY, W, ssh_key)
+
+
+# ------------------------------------------------------------ S9: the values of leads are only where they are needed
+def test_s9_lead_values_are_in_plans_and_results_only_and_go_with_a_purge(w, c, caplog):
+    caplog.set_level("DEBUG")
+    value = "61.0625"                                                                                # the score of one lead
+    c.gtm.batch(3, fails=(2,), leads=[lead(1), lead(2, qualification_score=61.0625), lead(3)])
+    t = c.planned()
+    c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    c.approver.approve(t)
+    c.apply(t)
+    c.gtm.batch(3, eid="7002", fails=(1,), leads=[lead(4, qualification_score=61.0625), lead(5), lead(6)])
+    c.approver.call("POST", f"/v1/recovery/batches/{c.planned('7002')}/reject", {"why": "MARKED-WORDS"})
+    tables = {r[0]: str(w.pg.sql(f"select * from {r[0]}")) for r in w.pg.sql("select tablename from pg_tables where schemaname = current_schema()")}
+    assert all(value in tables[name] for name in ("jobs", "recovery_plans", "recovery_operations"))
+    kept = {"jobs", "recovery_plans", "recovery_operations", "recovery_batches"}
+    assert not [name for name, text in tables.items() if name not in kept and value in text]
+    assert value not in caplog.text and value not in w.journal.read_text()
+    assert not [x for x in ("lead2@example.com", "lead4@example.com") if x in everything(w) + caplog.text]    # an address is in none of them
+    w.pg.sql("update jobs set finished_at = finished_at - interval '200 days' where finished_at is not null")
+    c.gtm.now += timedelta(days=200)
+    assert W.purge(w.pg.worker, w.pg.schema, c.tenant, 90, lambda: c.gtm.now) > 0
+    left = everything(w)
+    assert value not in left and "MARKED-WORDS" not in left
+    assert {p["status"] for p in c.ledger().plans()} == {"recovered", "rejected"}                                 # what was done is still known, so it is not done again
+
+
+def test_s9_a_purge_touches_one_customer_and_nothing_recent(w, c):
+    b = w.ready("Another customer")
+    for x in (b, c):
+        x.gtm.batch(3, fails=(2,), leads=[lead(1), lead(2, qualification_score=61.0625), lead(3)])
+        x.planned()
+    assert W.purge(w.pg.worker, w.pg.schema, c.tenant, 90, lambda: c.gtm.now) == 0
+    w.pg.sql("update jobs set finished_at = finished_at - interval '200 days' where finished_at is not null")
+    W.purge(w.pg.worker, w.pg.schema, c.tenant, 90, lambda: c.gtm.now + timedelta(days=200))
+    assert "61.0625" in str(b.ledger().plans()) and "61.0625" not in str(c.ledger().plans())
+
+
+# ------------------------------------------------------------ S14: test and production are apart
+def test_s14_a_test_server_uses_the_accounts_on_its_list_and_no_other(tmp_path):
+    w = ServerWorld(tmp_path, only=frozenset({"n8n:n8n1.example.com", "hubspot:4242001"}))
+    try:
+        c = w.ready()
+        r = c.admin.call("POST", "/v1/connections", {"service": "hubspot", "address": "99887766", "key": "made-up-hubspot-key-9"})
+        assert r.status_code == 409 and r.json()["reason"] == "not_on_the_list"
+        assert c.admin.call("POST", "/v1/connections", {"service": "n8n", "address": "https://n8n.customer.example.com", "key": "made-up-n8n-key-9"}).status_code == 409
+        c.gtm.batch(3, fails=(2,))
+        w.setup.only = frozenset({"n8n:n8n1.example.com", "hubspot:4242001"})
+        t = c.planned()
+        c.approver.approve(t)
+        w.setup.only = frozenset({"n8n:n8n1.example.com", "hubspot:1"})                               # the worker looks at its own list, whatever the API let in
+        c.apply(t)
+        assert not c.gtm.hubspot.writes and c.approvals()
+    finally:
+        w.close()
+
+
+def test_s14_nothing_of_a_test_server_counts_on_another_one(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a, b = ServerWorld(tmp_path / "a"), ServerWorld(tmp_path / "b")
+    try:
+        x, y = a.ready(), b.ready()
+        for c in (x, y):
+            c.gtm.batch(3, fails=(2,))
+            c.planned()
+        key = a.admin.add_key(x.tenant, x.operator.id, "a program", ["viewer"])
+        assert a.call(key, "GET", "/v1/recovery/plans").status_code == 200 and b.call(key, "GET", "/v1/recovery/plans").status_code == 401
+        code = x.approver.call("GET", "/v1/recovery/batches/RB-1").json()["code"]
+        assert y.approver.approve("RB-1", x.approver.signed("RB-1", code)).status_code >= 400 and not y.approvals()
+        ours, theirs = Opener((a.folder / "worker.key").read_bytes()), b.pg.sql("select address, sealed from connections where service = 'hubspot'")[0]
+        with pytest.raises(DexraflowError):
+            ours.open(y.tenant, "hubspot", *theirs)
+    finally:
+        a.close()
+        b.close()
+
+
+@pytest.mark.parametrize("settings", [{}, {"DEXRAFLOW_ENVIRONMENT": "test"}, {"DEXRAFLOW_ENVIRONMENT": "production", "DEXRAFLOW_TEST_ACCOUNTS": "hubspot:1"}, {"DEXRAFLOW_ENVIRONMENT": "prod"}])
+def test_s14_a_server_that_does_not_know_which_one_it_is_does_not_start(monkeypatch, settings):
+    from dexraflow.server.run import _only
+    for name in ("DEXRAFLOW_ENVIRONMENT", "DEXRAFLOW_TEST_ACCOUNTS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(DexraflowError):
+        _only(False)
+
+
+def test_a_program_cannot_take_the_name_of_the_servers_own_look(w):
+    """Otherwise a key that may only ask for plans could keep a customer's failures from being found."""
+    c = w.ready()
+    c.gtm.batch(3, fails=(2,))
+    version = w.pg.sql("select max(id) from policy_versions")[0][0]
+    for key in (f"look {version + 1}", f"detect:{version + 1}", f"look%20{version + 1}", f"look\t{version + 1}"):
+        c.operator.call("POST", "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"}, idempotency_key=key)
+    assert not [k for (k,) in w.pg.sql("select idempotency_key from jobs where kind = 'plan'") if " " in k]
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    w.work()
+    assert c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]["looked_at"]

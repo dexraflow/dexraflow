@@ -20,11 +20,12 @@ import psycopg2
 from ..errors import CATALOG, DexraflowError, mask
 from ..recovery import ledger as L
 from ..recovery.engine import RecoveryEngine
+from ..recovery.model import COMPLETE
 from ..recovery.service import APPLY as WRITE
-from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id
+from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id, within
 from ..util import utcnow
 from .approvals import Approvals, Journal
-from .capabilities import HOSTED, LOCAL
+from .capabilities import HOSTED, LOCAL, permitted
 from .db import Connection
 from .jobs import APPLY, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, STOPPED, Jobs, Lease, me, next_jobs
 from .ledger import LEASE_LOST, LeaseLost, PostgresLedger
@@ -51,6 +52,7 @@ class Setup:
     schema: str = "public"
     services: Services | None = None    # for tests: the same as `real_services`
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
+    only: frozenset[str] | None = None  # a test server talks to these accounts and to no others, whatever the database says
     look_every: float = LOOK_EVERY
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
@@ -111,6 +113,8 @@ class Run:
         for service, (address, sealed) in self.store.sealed().items():
             if service not in (LOCAL if self.setup.local else HOSTED):
                 continue
+            if not permitted(self.setup.only, service, address):
+                raise DexraflowError("DX102", f"This server may not use the {service} account {address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
             keys[service] = {**self.setup.opener.open(self.tenant, service, address, sealed), "address": address}
         found = (self.setup.services or real_services)(self.tenant, keys, use == WRITE, self.store)
         return RecoveryEngine(found["source"], found["destination"], self.ledger, channel=found.get("channel"), outreach=found.get("outreach"), **common)
@@ -164,7 +168,7 @@ class Run:
         """After an error that ends the job. What was on its way to a service is still looked at later, and a look for failures comes again."""
         said = _said(e)
         if self.job["kind"] == DETECT:
-            return FINISHED, {"problem": said["why"], "code": said["code"]}, self.every()
+            return FINISHED, {"problem": said["why"], "code": said["code"], "confirmed": (self.job["result"] or {}).get("confirmed", [])}, self.every()
         if self.job["kind"] == APPLY and (looks := int((self.job["result"] or {}).get("looks", 0))) < MOST_LOOKS:
             target = self.job["request"]["target"]
             ids = self.ledger.batch(rb)["plans"] if (rb := batch_id(target)) is not None else [plan_id(target)]
@@ -178,17 +182,31 @@ class Run:
         if not known or not known["enabled"] or known["version"] != r["version"]:
             return STOPPED, {"why": "the policy was changed or switched off"}, None
         every = self.every()
+        before = (self.job["result"] or {}).get("confirmed", [])      # this job is for one version of the policy, so it stays true
         try:
             policy = self.store.usable_policy(r["policy"])
-            found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, bool(r.get("include_success")))
+            found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, confirmed=before)
             planned = [] if policy.mode != "approval_required" else self.service.propose_found(policy, found, "Dexraflow")
         except Exception as e:                  # noqa: BLE001  silence must not look like "all is well", and the next look must come
             if getattr(e, "reason", "") == LEASE_LOST:
                 raise
             said = _said(e)
-            return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat()}, every
+            return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), "confirmed": before}, every
         return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
-                          "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left]}, every
+                          "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
+                          "for_a_person": self.unclear(found),
+                          "confirmed": sorted(found.confirmed)}, every
+
+    @staticmethod
+    def unclear(found: Any) -> list[dict]:
+        """What is not confirmed, and cannot be corrected by a plan: the execution, the step and why. No value and no address of a lead."""
+        rows: dict[tuple, int] = {}
+        for r in found.results:
+            for f in r.findings:
+                if f.verification != COMPLETE and not f.recoverable:
+                    at = (r.execution.id, f.step, f.kind, f.verification)
+                    rows[at] = rows.get(at, 0) + 1
+        return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]
 
     def apply(self, target: str, by: str) -> tuple[str, dict, float | None]:
         rb, looks = batch_id(target), int((self.job["result"] or {}).get("looks", 0))
@@ -275,6 +293,18 @@ def do(setup: Setup, tenant: int, job: int) -> bool:
         for x in (run, jobs, store, mine):
             if x is not None:
                 x.close()
+
+
+def purge(setup_dsn: str, schema: str, tenant: int, days: int, clock: Callable[[], datetime] = utcnow) -> int:
+    """Take the values of leads out of what ended more than `days` ago, for one customer."""
+    def connect() -> Connection:
+        return Connection(setup_dsn, tenant, schema)
+    ledger, jobs = PostgresLedger(connect, clock), Jobs(connect)
+    try:
+        return ledger.purge(within("days", days)) + jobs.purge(days)
+    finally:
+        jobs.close()
+        ledger.close()
 
 
 def once(setup: Setup) -> int:

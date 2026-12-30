@@ -13,6 +13,19 @@ from .approvals import Journal
 from .vault import Opener, Sealer
 
 
+def _only(local: bool) -> frozenset[str] | None:
+    """Which accounts this server may use. A test server needs a list, and one for customers may not have one, so that neither is taken for the other."""
+    kind, listed = os.environ.get("DEXRAFLOW_ENVIRONMENT", ""), os.environ.get("DEXRAFLOW_TEST_ACCOUNTS", "")
+    if local and not kind:
+        return None
+    if kind not in ("test", "production"):
+        raise DexraflowError("DX102", "DEXRAFLOW_ENVIRONMENT must be test or production")
+    if (kind == "test") != bool(listed):
+        raise DexraflowError("DX102", "A test server needs DEXRAFLOW_TEST_ACCOUNTS, and one for customers must not have it",
+                             fix="For example DEXRAFLOW_TEST_ACCOUNTS=hubspot:12345678,n8n:n8n.example.com")
+    return frozenset(x.strip() for x in listed.split(",") if x.strip()) if listed else None
+
+
 def _logs() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -30,7 +43,7 @@ def api(port: int, local: bool) -> int:
     _logs()
     settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local)
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local, _only(local))
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
     uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
     return 0
@@ -54,7 +67,7 @@ def worker(local: bool) -> int:
             os.environ.pop(name, None)
     _logs()
     setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
-                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local)
+                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local))
 
     def end(*_: Any) -> None:                   # it ends after the lead it is at
         setup.ending.set()

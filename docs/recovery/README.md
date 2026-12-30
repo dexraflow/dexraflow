@@ -195,7 +195,7 @@ that one person, after the same approval.
   with `company` also goes to the company's record, which its other leads share. A value that looks like a template
   is not sent.
 - When lemlist knows the person already, the plan asks you to check that nobody removed them from the campaign on
-  purpose. It asks the same when it is not known whether some run of the last 30 days added this lead.
+  purpose. It names runs of the last 30 days that may have added this lead.
 - For someone Dexraflow added before, lemlist can keep the older `dexraflowRecovery`. If then an answer is lost too,
   Dexraflow says that it cannot tell who added the lead. It does not send again.
 - The address is looked up as the workflow wrote it and in small letters. Whether lemlist itself ignores capitals
@@ -358,7 +358,7 @@ are still told.
 | `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction, also the lemlist enrollment and the Slack message in it, and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
 | `dexraflow recovery status`, `history [<plan>]` | never | Counts and open plans, or every event |
 | `dexraflow recovery report` | never | Records repaired, what is still open, what to fix in n8n |
-| `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries |
+| `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries, with their outcome and the reasons in their history, also those given with `--reason` |
 
 All but `demo` take `--json`.
 

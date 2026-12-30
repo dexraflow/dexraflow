@@ -274,7 +274,7 @@ def hold(out: Reconciliation) -> None:
         if f.kind in HELD and f.recoverable and other:
             not_yet = "nobody is told yet" if f.kind == MESSAGE else "the lead is not added yet"
             f.verification, f.reason, f.failure_class = UNKNOWN, f"{not_yet}, because this is not settled: {other.label}. {other.reason}", other.failure_class
-            f.recoverable, f.human_required, f.changes, f.wait_until = False, other.human_required, [], other.wait_until
+            f.recoverable, f.human_required, f.changes, f.wait_until, f.held = False, other.human_required, [], other.wait_until, True
 
 
 def _task_owner(out: Reconciliation, destination: Destination) -> None:

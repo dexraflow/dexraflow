@@ -237,6 +237,7 @@ class Finding:
     recovery: str = NONE
     wait_until: datetime | None = None
     detail: str = ""                     # the destination's own words about a failed read: shown, never stored
+    held: bool = False                   # it could be done, but waits for an earlier one that is not settled
 
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:

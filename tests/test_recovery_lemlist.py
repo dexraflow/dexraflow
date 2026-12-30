@@ -275,11 +275,11 @@ def test_a_run_that_cannot_be_read_is_told_to_the_approver(w):
     e = ran(w, IN, eid="6001", started=T0 - timedelta(days=9), status="success")
     e["data"] = None
     ran(w, ERROR_401)
-    assert look(w).recoverable and "it is not known whether they added this lead before" in "\n".join(cli.proposal(w.planned()))
+    assert look(w).recoverable and "execution 6001 may have added this lead before, n8n's record does not say" in "\n".join(cli.proposal(w.planned()))
 
 
 BOB, KEY = {**IN, "_id": "lea_2", "email": "bob@example.com"}, {"error": "Authorization failed - please check your credentials"}
-SURE = "it is not known whether"
+SURE = "may have added this lead before"
 
 
 @pytest.mark.parametrize("answer", [[IN, KEY], [KEY, IN], [BOB, IN], [{**IN, "campaignId": CAMPAIGN}, {"error": "timeout of 10000ms exceeded"}]])
@@ -337,11 +337,67 @@ def test_a_run_in_which_the_step_was_switched_off_added_nobody(w):
     assert f.recoverable and SURE not in " ".join(f.evidence)
 
 
+PINNED = lambda e: e["workflowData"].update(pinData={"Webhook": [{"json": {}}]}) or e.update(mode="manual")                    # noqa: E731
+PARTLY = lambda e: e["data"].update(startData={"destinationNode": ADD})                                                      # noqa: E731
+
+
+@pytest.mark.parametrize("from_the_editor", [PINNED, PARTLY])
+def test_a_run_from_the_editor_that_added_the_lead_counts(w, from_the_editor):
+    from_the_editor(ran(w, IN, eid="6001", started=T0 - timedelta(days=5), status="success"))
+    ran(w, ERROR_401)
+    left_alone(w, "execution 6001 added this lead")
+
+
+@pytest.mark.parametrize("kind", ["partly", "pinned", "canceled", "without region", "ended before"])
+def test_a_run_that_cannot_have_added_this_lead_is_not_mentioned(w, kind):
+    bob = {"email": "bob@example.com"}
+    more = {"eid": "6001", "started": T0 - timedelta(days=5)}
+    if kind == "pinned":
+        PINNED(ran(w, BOB, lead=bob, **more))
+    elif kind == "without region":
+        ran(w, ERROR_503, lead={**bob, "region": ""}, **more)
+    elif kind == "canceled":
+        ran(w, TIMEOUT, lead=bob, **more)["status"] = "canceled"
+    else:
+        e = ran(w, None, lead=bob if kind == "partly" else {}, **more)
+        e["data"]["startData"] = {"destinationNode": "Webhook"}
+        for name in list(e["data"]["resultData"]["runData"]):
+            if name != "Webhook":
+                del e["data"]["resultData"]["runData"][name]
+    ran(w, ERROR_401)
+    f = look(w)
+    assert f.recoverable and SURE not in " ".join(f.evidence), f.evidence
+
+
+def test_the_runs_in_doubt_are_named(w):
+    for n in range(7):
+        ran(w, IN, eid=str(6001 + n), started=T0 - timedelta(days=5), status="success")["data"] = None
+    ran(w, ERROR_401)
+    text = " ".join(look(w).evidence)
+    assert "executions " in text and "and 2 more may have added this lead before" in text
+
+
+@pytest.mark.parametrize("service", ["slack", "lemlist"])
+def test_an_outage_and_an_edited_contact_do_not_close_a_plan_that_worked(both, service):
+    ran(both, nodes=[*STEPS, TELL])
+    plan = both.approved()
+    server, write, read = (both.slack, "chat.postMessage", "conversations.history") if service == "slack" else (both.lemlist, LEADS, "/leads/")
+    down = Fault("GET", read, 503, times=9999)
+    server.faults.append(Fault("POST", write, AFTER, then=lambda: server.faults.append(down)))
+    assert both.engine().apply(plan["id"])["status"] == L.APPLYING
+    both.now += timedelta(minutes=30)
+    both.hubspot.change("555", "lead_score", "12", "CRM_UI")
+    assert both.engine().apply(plan["id"])["status"] == L.APPLYING
+    down.times = 0
+    out = both.engine().apply(plan["id"])
+    assert next(r for r in out["results"] if service in r["why"].lower())["outcome"] == "recovered" and len(server.writes) == 1
+
+
 def test_the_warning_is_whole_also_after_a_long_error(w):
     e = ran(w, IN, eid="6001", started=T0 - timedelta(days=9), status="success")
     e["data"] = None
     ran(w, refused(502, "<html><body>" + "Bad gateway " * 60))
-    assert "it is not known whether they added this lead before" in "\n".join(cli.proposal(w.planned()))
+    assert "execution 6001 may have added this lead before, n8n's record does not say" in "\n".join(cli.proposal(w.planned()))
 
 
 def test_a_lead_that_we_added_is_not_put_back_when_its_contact_was_made_again(w):

@@ -19,7 +19,7 @@ from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, Destin
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, expected_of, hold, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -255,20 +255,23 @@ class RecoveryEngine:
             except EvidenceUnavailable as e:
                 return UNKNOWN, f"earlier executions could not be checked for this lead: {e}", c.TRANSIENT
         found, family, us = self._history[2], {execution.id, *(e.id for e in execution.earlier)}, f.expected["email"].casefold()
-        unsure = not found.complete
+        doubt = []
         for e in found.executions:
             if e.id in family:
                 continue
             there = UNKNOWN, f"execution {e.id} added this lead, {gone}", c.UNSUPPORTED
-            if not e.readable:
-                unsure = True
-                continue
-            if c.lead_in(e, f.expected["campaign"], us):
+            if c.lead_in(e, f.expected["campaign"], us):        # that is proof also in a run that is no evidence otherwise
                 return there
-            step = e.step(f.step)
+            step, ours = e.step(f.step), self._same_lead(policy, execution, e)
+            if ours is False or f.step in e.steps and f.step not in e.known_steps:
+                continue                        # someone else, or the step was switched off
+            if not e.readable:
+                if not (e.steps and e.status in ("success", "error") and f.step in e.known_steps and f.step not in e.steps):     # it ended before the step
+                    doubt.append(e.id)
+                continue
             added = c.added_lead(step)
-            if f.step in e.steps and f.step not in e.known_steps or not added and not c.may_have_added(step):
-                continue                        # the step was switched off, never ran, or was clearly refused
+            if not added and not c.may_have_added(step):
+                continue                        # it never ran, or was clearly refused
             if step.state == REPORTED_SUCCESS and step.items:
                 here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
                 whom = {str(x.get("email") or "").strip().casefold() for x in here}
@@ -276,16 +279,25 @@ class RecoveryEngine:
                     return there
                 if "" not in whom:              # other people, or another campaign
                     continue
-            try:
-                about_us = expected_of(ENROLL, policy, e)["email"].casefold() == us
-            except Unresolved:
-                unsure = True
-                continue
-            if about_us and added and (step.state == REPORTED_SUCCESS or not step.batch):       # else it can be another item's
+            if ours and added and (step.state == REPORTED_SUCCESS or not step.batch):       # else it can be another item's
                 return there
-            unsure |= about_us
-        if unsure:
-            f.evidence.append("please check: for some runs of the last 30 days it is not known whether they added this lead before")
+            doubt.append(e.id)
+        if doubt:
+            f.evidence.append(f"please check: {'executions' if doubt[1:] else 'execution'} {', '.join(doubt[:5])}{f' and {len(doubt) - 5} more' if doubt[5:] else ''} "
+                              "may have added this lead before, n8n's record does not say")
+        if not found.complete:
+            f.evidence.append("please check: not all runs of the last 30 days were read, because there are too many, and one of them may have added this lead before")
+        return None
+
+    @staticmethod
+    def _same_lead(policy: Policy, mine: Execution, other: Execution) -> bool | None:
+        """Is the other run about the same person? By the address alone: the other values may be missing there."""
+        for ref in (policy.enrollment.email, policy.correlation):
+            try:
+                if ref:
+                    return str(value_of(ref, policy, mine)).strip().casefold() == str(value_of(ref, policy, other)).strip().casefold()
+            except Unresolved:
+                pass
         return None
 
     def _newer(self, policy: Policy, execution: Execution) -> tuple[str, str, str]:
@@ -644,7 +656,7 @@ class RecoveryEngine:
             raise Refused(f"The approval of RP-{plan['id']} has expired")
 
     @staticmethod
-    def _compare(action: dict, plan: dict, fresh: Reconciliation, strict: bool = False) -> tuple[str, str]:
+    def _compare(action: dict, plan: dict, fresh: Reconciliation, strict: bool = False, sent: bool = False) -> tuple[str, str]:
         """Is the record still as it was when the plan was made? done, ready, changed or unknown."""
         f = next((x for x in fresh.findings if x.key == action["key"]), None)
         if f is None or (fresh.object_id and fresh.object_id != plan["body"]["record"]["id"]):
@@ -652,7 +664,7 @@ class RecoveryEngine:
         if f.verification == COMPLETE:
             return "done", f.reason
         before = fresh.findings[:fresh.findings.index(f)]
-        if f.verification == UNKNOWN and f.kind in HELD and any(x.verification == CONFLICTED for x in before):
+        if f.held and not sent and any(x.verification == CONFLICTED for x in before):
             return "changed", f.reason             # it waits for something that was clearly read, and that a person changed
         if f.verification == UNKNOWN:              # not known is not "changed": the approval stands
             return "unknown", f.reason
@@ -673,7 +685,7 @@ class RecoveryEngine:
             other = next((f for f in now.findings if f.key != action["key"] and f.verification != COMPLETE), None)
             if other:
                 return "changed" if other.verification == CONFLICTED else "unknown", f"this is not right any more: {other.label}. {other.reason}"
-        return self._compare(action, plan, now, strict)
+        return self._compare(action, plan, now, strict, sent=not strict)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):

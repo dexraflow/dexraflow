@@ -35,8 +35,12 @@ All notable changes to this project are recorded here. The format follows
   campaign and not opted out, in lemlist or in HubSpot. The plan says whether emails can start by themselves.
   **Tested on a simulated lemlist only, not on a real account.** New settings: `LEMLIST_API_KEY` and
   `ALLOWED_WRITE_CAMPAIGNS`, which is empty by default, so nobody can be added. `dexraflow doctor` checks
-  both and adds nobody. New error codes: DX209 and DX305. Policies without an enrollment work as before,
-  except that a step after a failed lemlist node that adds a lead now counts as wanted, so it can be proposed.
+  both and adds nobody. New error codes: DX209 and DX305.
+  What changes for policies without an enrollment:
+  - a step after a failed lemlist node that adds a lead counts as wanted, so it can be proposed
+  - an approved plan with only a Slack message is closed when a person changes the contact after the approval
+  - a Slack message is not sent when something before it in the plan is no longer right
+  - `recovery purge` also removes the outcome of old plans and the reasons in their history
 - `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
   A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
   again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one

@@ -21,6 +21,7 @@ from .. import http
 from ..capabilities import CRM_ALL, READ_DEALS
 from ..promises import TYPES
 from ..config import allowed_write_accounts
+from ..errors import hide
 from ..util import parse_ts
 from .base import CRM, CRMError, MissingScope, TaskWorkedOn, WriteRefused
 
@@ -88,7 +89,7 @@ class HubSpotCRM(CRM):
         self._allowed = allowed_write_accounts() if allowed_writes is None else {str(x) for x in allowed_writes}
         self._domain, self._timeout = app_domain, timeout
         self._s = session or requests.Session()
-        self._s.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        self._s.headers.update({"Authorization": f"Bearer {hide(token)}", "Content-Type": "application/json"})
         self._token_portal: str | None = None
         self.scope_gaps: set[str] = set()     # read scopes found missing (never fatal)
         self.server_date: str | None = None   # HubSpot's clock, from the last answer (used by `doctor`)

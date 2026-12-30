@@ -17,6 +17,7 @@ The key has no scopes: whoever holds it can do everything in the team. Looking s
 """
 from __future__ import annotations
 
+import base64
 import os
 import re
 from typing import Any
@@ -26,7 +27,7 @@ import requests
 
 from .. import http
 from ..config import allowed_write_campaigns
-from ..errors import mask
+from ..errors import hide, mask
 from .destinations import (AUTH, EXISTS, INVALID, NOT_FOUND, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE, Campaign, DestinationError, Enrollment,
                            OutreachDestination)
 
@@ -46,7 +47,8 @@ class LemlistCampaigns(OutreachDestination):
     name = "lemlist"
 
     def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
-        self._key, self._allowed, self.read_only = key.strip(), set(allowed or ()), read_only
+        hide(base64.b64encode(f":{key.strip()}".encode()).decode())        # how it is sent
+        self._key, self._allowed, self.read_only = hide(key.strip()), set(allowed or ()), read_only
         self._s = session or requests.Session()
         self.account_id = ""
 

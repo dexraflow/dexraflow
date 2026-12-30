@@ -125,10 +125,20 @@ _HOST = re.compile(r"host='([A-Za-z0-9.-]+)'")
 SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "slack.com": "Slack", "api.lemlist.com": "lemlist", "api.anthropic.com": "the AI provider"}
 
 
+_GIVEN: set[str] = set()          # keys that did not come from the environment
+MIN_KEY = 16                      # a shorter word could be part of an ordinary text. Every service's real keys are longer
+
+
+def hide(key: str) -> str:
+    """Remember a key that a connector was given, so that `mask()` removes it wherever it came from. Returns it."""
+    _GIVEN.update(part for part in (key or "").split() if len(part) >= MIN_KEY)     # one pasted over two lines is shown line by line
+    return key
+
+
 def secret_values() -> list[str]:
-    """The values of every environment variable whose name looks like a secret."""
-    found = [v for k, v in os.environ.items() if len(v) >= 6 and any(w in k.upper() for w in SECRET_ENV_WORDS)]
-    return sorted(set(found), key=len, reverse=True)
+    """The values of every environment variable whose name looks like a secret, and every key a connector was given."""
+    found = [v for k, v in list(os.environ.items()) if len(v) >= 6 and any(w in k.upper() for w in SECRET_ENV_WORDS)]
+    return sorted({*found, *_GIVEN}, key=len, reverse=True)
 
 
 def mask(text: object, emails: bool = False, paths: bool = False) -> str:

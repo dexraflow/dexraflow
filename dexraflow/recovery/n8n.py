@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .. import http
-from ..errors import DexraflowError, mask
+from ..errors import DexraflowError, hide, mask
 from .classify import CRASHED
 from .model import FAILED, REPORTED_SUCCESS, UNKNOWN, Execution, Step, StepError, digest, when
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
@@ -448,7 +448,7 @@ class N8nEvidence(EvidenceSource):
             raise DexraflowError("DX102", "N8N_API_URL must start with https://, so that the API key is not sent in the open")
         self.instance = parts.netloc
         self._timeout, self._s = timeout, session or requests.Session()
-        self._s.headers.update({"X-N8N-API-KEY": api_key, "Accept": "application/json"})
+        self._s.headers.update({"X-N8N-API-KEY": hide(api_key), "Accept": "application/json"})
 
     @classmethod
     def from_env(cls) -> "N8nEvidence":

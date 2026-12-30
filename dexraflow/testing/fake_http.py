@@ -39,7 +39,7 @@ class FakeResponse:
     def json(self) -> Any:
         if self._body is None:
             raise ValueError("no JSON in this response")
-        return self._body
+        return json.loads(self.text)            # a copy, as from a real service: what is changed there later does not change this answer
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:

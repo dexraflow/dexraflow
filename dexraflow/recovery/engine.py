@@ -361,9 +361,10 @@ class RecoveryEngine:
         todo = [k for k in kinds if (k in missing if missing is not None else steps[k].state != REPORTED_SUCCESS)]
         # What a batch keeps for all its leads while it is looked at is not asked again for each.
         kept = lambda service, name: name in getattr(service, "_names", ())     # noqa: E731
-        out = self.destination.questions(policy.subject_key, who, TASK in kinds, bool({OWNER, TASK} & {*todo}) and not kept(self.destination, "active_owners"))
+        # `last` is what is written next. What decides about that write is not asked ahead but when it is needed, so that its answer is as new as it can be.
+        out = self.destination.questions(policy.subject_key, who, TASK in kinds and last != TASK, last != TASK and bool({OWNER, TASK} & {*todo}) and not kept(self.destination, "active_owners"))
         for kind, service in ((ENROLL, self.outreach), (MESSAGE, self.channel)):
-            if kind not in kinds or service is None:
+            if kind not in kinds or service is None or kind == last:
                 continue
             try:
                 want = expected_of(kind, policy, execution)
@@ -371,7 +372,7 @@ class RecoveryEngine:
                 continue
             if kind == ENROLL:
                 out += service.questions(want["email"], want["campaign"] if ENROLL in todo and not kept(service, "campaign") else "")
-            elif last != MESSAGE and not execution.same_about and not kept(service, "messages"):      # right before a message the channel is read last
+            elif not execution.same_about and not kept(service, "messages"):
                 out += service.questions(want["channel"], execution.baseline - SKEW)
         return out
 

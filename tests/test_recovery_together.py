@@ -163,7 +163,46 @@ def test_a_message_that_a_person_just_posted_is_not_sent_a_second_time(w):
     assert order[-1][0] == "slack" and order[-1][1] == "GET"
 
 
+@pytest.mark.parametrize("key", ["hubspot_contact_id", "email"])
+def test_what_decides_about_a_write_is_read_right_before_it(w, key):
+    """Somebody can unsubscribe, or make the task, while the slower questions are answered. So those come first, however they are sent."""
+    if key == "email":                      # then HubSpot's questions cannot be asked ahead at all
+        w.path.write_text(re.sub(r"  key: hubspot_contact_id.*\n  from: contact.id", "  key: email\n  from: lead.email", w.path.read_text(encoding="utf-8")), encoding="utf-8")
+    batch(w)
+    done, order = w.approved_batch(), []
+
+    def watch(name, original):
+        def request(method, url, **kw):
+            answer = original(method, url, **kw)
+            order.append((name, method, url))
+            return answer
+        return request
+    for name in ("hubspot", "lemlist", "slack"):
+        service = getattr(w, name)
+        service.request = watch(name, service.request)
+    w.batches().apply(done["id"])
+    decides = {"objects/tasks": lambda x: x[0] == "hubspot" and ("task" in x[2] or "owners" in x[2]), "leads": lambda x: x[0] == "lemlist", "chat.postMessage": lambda x: x[0] == "slack"}
+    for piece, about in decides.items():
+        writes = [i for i, x in enumerate(order) if x[1] == "POST" and piece in x[2] and not x[2].endswith(("/search", "/read"))]
+        assert len(writes) == 2, piece
+        for i in writes:
+            assert about(order[i - 1]), (piece, order[i - 3:i + 1])
+
+
 # ---------------------------------------------------------------- when something goes wrong
+def test_when_no_more_threads_can_be_started_the_rest_is_asked_when_it_is_needed(monkeypatch):
+    before, started, asked_ = threading.Thread.start, [], []
+
+    def start(self):
+        if len(started) == 2:
+            raise RuntimeError("can't start new thread")
+        started.append(self)
+        before(self)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    at_once([lambda i=i: asked_.append(i) for i in range(5)])
+    assert sorted(asked_) == [0, 1]
+
+
 def test_a_limited_service_is_asked_one_question_at_a_time_afterwards(w):
     batch(w)
     http.limited_at = time.monotonic()

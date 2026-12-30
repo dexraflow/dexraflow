@@ -141,7 +141,7 @@ Nearly all the time of a recovery is waiting for answers. With `DEXRAFLOW_READ_T
 - the questions of one look at one lead are sent at the same time, and none is sent twice within that look
 - there is still one lead at a time, and one write at a time. Every look asks anew. The look before a write and the one after it stay two looks, and nothing is kept
   for the next look or the next lead: a list of owners or a campaign's settings that was kept for the whole batch led to wrong writes when it changed in between
-- the tasks are read in every look, and the Slack channel is read last right before a message
+- the tasks are read in every look. What decides about the next write is read last, right before it: the tasks and owners before a task, lemlist before an enrollment, the Slack channel before a message
 - a write is still checked for as long as before: because each look is shorter, it is read back once more, after 5 seconds
 - after an answer "too many requests" (HTTP 429) from any service, questions go out one at a time for a minute
 

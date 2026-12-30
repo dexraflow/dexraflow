@@ -73,9 +73,14 @@ def at_once(questions: list[Callable[[], Any]]) -> None:
         except BaseException as e:
             stopped.append(e)
     # Not a pool: its threads would keep the program alive after Ctrl-C, until the last answer.
-    threads = [threading.Thread(target=ask, args=(q,), daemon=True, name="dexraflow-read") for q in questions]
-    for t in threads:
-        t.start()
+    threads = []
+    for q in questions:
+        t = threading.Thread(target=ask, args=(q,), daemon=True, name="dexraflow-read")
+        try:
+            t.start()
+        except RuntimeError:                    # the computer allows no more threads. What was not asked is asked when it is needed
+            break
+        threads.append(t)
     for t in threads:
         t.join()
     if stopped:

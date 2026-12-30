@@ -567,9 +567,11 @@ entered in two ways. The corrections change what is shown and which leads are pr
 Two more independent reviews, of these corrections, found one serious mistake, made partly by them, and that its first repair was not enough. A retry in n8n keeps the results
 of the steps that worked, next to the workflow of today. When a step was switched off, replaced, or no longer set to "Execute Once" in between, the old results were read as
 today's workflow describes them. Leads could then get each other's values proposed, in that step and in the ones behind it, and an approval would have written them. Now such
-a retry is not taken apart at all: nothing is proposed for it, and the reason names the step that was changed. A step that failed and was repaired before the retry has no old
-result, so it is no obstacle, unless an earlier round of a loop kept one. Each case has a test that fails without the correction. That n8n keeps the old results next to the
-changed workflow was read from its records and was not tried again on a real n8n for this.
+a retry is not taken apart at all: nothing is proposed for it, and the reason names the step that was changed, or the one behind a changed link. A step that stopped the
+execution and was repaired before the retry has no old result, so it is no obstacle, unless an earlier run of it kept one, in a loop or when two ways lead to it, or it was set to go on after an error. Settings
+such as "Retry On Fail" and "On Error" can be changed. Each case has a test that fails without the correction. That n8n keeps the old results next to the changed workflow was read from its
+records and was not tried again on a real n8n for this. One limit is known: when n8n shows nothing of one execution in a chain of retries, and the clocks of its
+servers differ by more than the time between them, a change can be missed.
 Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
 
 Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an

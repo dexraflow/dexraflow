@@ -1013,7 +1013,7 @@ def test_a_step_that_was_changed_before_a_retry_does_not_mix_up_the_leads(w, cha
     """Neither in that step nor in the ones behind it, whether they ran before the retry or in it."""
     retried_after_a_change(w, change, fails_at=fails_at)
     seen = [x for r in w.survey("7002") for x in r.findings if x.kind == UPDATE]
-    assert seen and all(x.verification == UNKNOWN and "the step 'Rank' was changed after it ran" in x.reason for x in seen)
+    assert seen and all(x.verification == UNKNOWN and "the step 'Rank', or what leads into it, was changed after it ran" in x.reason for x in seen)
     assert nothing_written(w)
 
 
@@ -1083,7 +1083,70 @@ def test_a_step_that_was_switched_off_after_it_ran_is_not_trusted_without_a_retr
     retried_after_a_change(w, lambda workflow: None)
     only = w.n8n.executions["7001"]
     next(n for n in only["workflowData"]["nodes"] if n["name"] == "Rank")["disabled"] = True
-    assert [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
+    seen = [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE]
+    assert seen and set(seen) == {UNKNOWN} and nothing_written(w, "7001")
+
+
+@pytest.mark.parametrize("change", [rank_is(type="n8n-nodes-base.set"), lambda workflow: None])
+def test_old_results_that_n8n_does_not_explain_are_not_read(w, change):
+    """The steps are five minutes older than the execution, and it names no other. What they ran with is not known, also when "Rank" looks harmless now."""
+    retried_after_a_change(w, change)
+    only = w.n8n.executions.pop("7002")
+    del only["retryOf"]
+    w.n8n.executions = {"7001": {**only, "id": "7001", "mode": "trigger"}}
+    seen = [x.verification for r in w.survey("7001") for x in r.findings]
+    assert seen and set(seen) == {UNKNOWN} and nothing_written(w, "7001")
+
+
+@pytest.mark.parametrize("gap", [timedelta(0), timedelta(seconds=30)])
+def test_every_execution_that_holds_an_old_result_is_compared(w, gap):
+    """7003 retries 7002, which retried 7001 after "Rank" was replaced. Neither the order of their start times nor one of them alone decides."""
+    retried_after_a_change(w, rank_is(type="n8n-nodes-base.set"))
+    third = json.loads(json.dumps(w.n8n.executions["7002"]))
+    third.update(id="7003", retryOf="7002", startedAt=(T0 + M(10)).isoformat(), stoppedAt=(T0 + M(10) + timedelta(seconds=5)).isoformat())
+    third["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(10) + timedelta(seconds=1)).timestamp() * 1000)
+    w.n8n.executions["7003"] = third
+    w.n8n.executions["7001"]["startedAt"] = (T0 + M(5) + gap).isoformat()
+    assert nothing_written(w, "7003")
+
+
+def test_a_lead_that_was_refused_before_the_list_is_told_also_after_a_change(w):
+    """One lead is on the list, so nothing can be mixed up. But who approves has to know that there was another one."""
+    f = Flow(("Webhook", "webhook"), ("List", "splitOut"), ("Enrich", "httpRequest"), ("Rank", "code"), ("Split leads", "filter"), ("Score lead", "set"), *((s, "httpRequest") for s in STEPS))
+    f.link("Webhook", "List", "Enrich", "Rank", "Split leads", "Score lead", *STEPS)
+    f.ran("Webhook", [{"body": {}}]).ran("List", FOUR[:2], "Webhook", pairs=[{"item": 0}] * 2).ran("Enrich", [FOUR[0], {"error": REFUSED}], "List")
+    f.ran("Rank", [{"error": REFUSED}, FOUR[0]], "Enrich").ran("Split leads", FOUR[:1], "Rank", pairs=[{"item": 1}]).ran("Score lead", FOUR[:1], "Split leads")
+    f.ran(NEW, IDS[:1], "Score lead").fails(UPD, NEW, 0).into(w)
+    first, second = json.loads(json.dumps(f.raw())), json.loads(json.dumps(f.raw()))
+    second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=5)).isoformat())
+    rank_is(type="n8n-nodes-base.set")(second["workflowData"])
+    w.n8n.executions.update({"7001": first, "7002": second})
+    told = []
+    for eid in ("7001", "7002"):
+        w.survey(eid)
+        ex = w.engine(writes=False).evidence(eid)
+        w.engine(writes=False).split(w.policy, ex)
+        told.append(ex.refused)
+    assert told[0] and told[0] == told[1]
+
+
+ALL_REQUESTS = lambda **new: lambda workflow: [n.update(new) for n in workflow["nodes"] if n["type"].endswith("httpRequest")]      # noqa: E731
+
+
+@pytest.mark.parametrize("change", [
+    ALL_REQUESTS(retryOnFail=True, maxTries=3, waitBetweenTries=5000), ALL_REQUESTS(onError="continueRegularOutput"), ALL_REQUESTS(onError="stopWorkflow"), ALL_REQUESTS(alwaysOutputData=True),
+    lambda workflow: (workflow["nodes"].append({"name": "Try it", "type": "n8n-nodes-base.manualTrigger", "parameters": {}}),
+                      workflow["connections"].update({"Try it": {"main": [[{"node": "Split leads", "type": "main", "index": 0}]]}}))],
+    ids=["Retry On Fail", "go on after an error", "the default written out", "always output", "a manual trigger"])
+def test_the_usual_repairs_do_not_stop_a_retry(w, change):
+    """Dexraflow itself advises "Retry On Fail" after a 429. It does not decide whose a result is."""
+    rank = lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)])     # noqa: E731
+    retried_after_a_change(w, change, rank, Rank={"type": "n8n-nodes-base.sort"})
+    batch = w.proposed("7002")
+    w.approved_batch("7002")
+    w.batches().apply(batch["id"])
+    assert values(w) == [str(x["qualification_score"]) for x in FOUR]
 
 
 def test_a_retry_with_the_same_workflow_or_a_harmless_change_is_still_recovered(w):

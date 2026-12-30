@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from itertools import permutations
 from typing import Any, Callable, Iterator
 
@@ -23,6 +24,7 @@ from .model import FAILED, UNKNOWN, Execution, Step, at_path, digest
 from .n8n import _ASKS, _error, _kind, _links, _parameters, _when, normalize
 
 # These say for each item which one it came from: read in n8n's source, and the first two rows seen on a real n8n.
+SAME_MOMENT = timedelta(seconds=1)       # an execution and its first step can be noted by two clocks
 _TELLS = ("set", "if", "switch", "filter", "httpRequest", "splitOut", "splitInBatches", "noOp", "wait", "sort", "limit", "removeDuplicates",
           "dateTime", "crypto", "renameKeys", "aggregate",
           "hubspot", "slack", "lemlist", "salesforce", "pipedrive", "emailSend", "respondToWebhook")
@@ -508,18 +510,17 @@ def _maybe(x: _Splitter, many: set[str], front: _Before) -> dict[str, set[int]]:
 
 
 def _nature(node: dict | None) -> tuple:
-    """What about a step decides whose its results are, and what they mean."""
+    """What about a step decides whose its results are. How often it tries, and what happens after a failure, does not."""
     if node is None:
         return ()
     p = _parameters(node)
     options = p.get("options") if isinstance(p.get("options"), dict) else {}
-    return (_kind(node), *(bool(node.get(k)) for k in ("disabled", "executeOnce", "alwaysOutputData", "retryOnFail", "continueOnFail")), node.get("onError") or "",
-            str(p.get("operation") or ""), str(p.get("resume") or ""), bool(options.get("reset")))
+    return (_kind(node), bool(node.get("disabled")), bool(node.get("executeOnce")), str(p.get("operation") or ""), str(p.get("resume") or ""), bool(options.get("reset")))
 
 
 def _changed(execution: Execution, before: list[Execution]) -> str:
-    """A step whose earlier results a retry took over, and that was changed since: "" when there is none. n8n keeps the results
-    next to the workflow of today, and read with that one they can be another lead's, in this step and in all behind it."""
+    """Why the results that this execution took over from another one cannot be read with its workflow, "" when they can. n8n keeps
+    them next to the workflow of today. When a step was changed since, they can be another lead's, in this step and in all behind it."""
     def steps(e: Execution) -> tuple[dict, dict, dict]:
         workflow = e.raw.get("workflowData") or {}
         data = e.raw.get("data")
@@ -529,16 +530,19 @@ def _changed(execution: Execution, before: list[Execution]) -> str:
             for o, nexts in enumerate(outs):
                 for b in nexts:
                     into.setdefault(b, set()).add((a, o))
-        return nodes, into, ((data.get("resultData") or {}).get("runData") or {}) if isinstance(data, dict) else {}
-    nodes, into, runs = steps(execution)
-    older = [steps(e) for e in sorted(before, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0))]
-    for name, rows in runs.items():
-        for run in rows or []:
-            made = next((x for x in older if any(r.get("startTime") == run.get("startTime") for r in x[2].get(name) or [])), None)
-            if made and (_nature(made[0].get(name)) != _nature(nodes.get(name)) or made[1].get(name) != into.get(name)):
-                return str(name)
-            if not made and not all(x[2] for x in older) and execution.started_at and (_when(run.get("startTime")) or execution.started_at) < execution.started_at:
-                return str(name)                                # it is from one that n8n shows nothing of
+        rows = ((data.get("resultData") or {}).get("runData") or {}) if isinstance(data, dict) else {}
+        return nodes, into, {str(name): {r.get("startTime") for r in runs or []} for name, runs in rows.items()}
+    nodes, into, ran = steps(execution)
+    older = [steps(e) for e in before]
+    for name, times in ran.items():
+        for at in times:
+            made = [x for x in older if at in x[2].get(name, ())]
+            for was, led, then in made:                         # a link from a step that never ran says nothing about these results
+                if _nature(was.get(name)) != _nature(nodes.get(name)) or {x for x in led.get(name, ()) if x[0] in ran or x[0] in then} != {x for x in into.get(name, ()) if x[0] in ran or x[0] in then}:
+                    return f"it is a retry, and the step {name!r}, or what leads into it, was changed after it ran"
+            late, start = (_when(at) or execution.started_at), execution.started_at
+            if not made and late and start and late < start - (SAME_MOMENT if all(x[2] for x in older) else timedelta(0)):
+                return f"the results of the step {name!r} are from another execution, which n8n does not name or shows nothing of"
     return ""
 
 
@@ -552,7 +556,11 @@ def split(execution: Execution, step: str, path: tuple[str, ...], before: list[E
         return Split(problem=f"the step {step!r}, which lists the leads, did not finish")
     if len(s.items) <= 1 and step not in execution.cut:
         try:
-            return Split(size=len(s.items), refused=_refused(_Splitter(raw, step, path)))
+            refused = _refused(_Splitter(raw, step, path))
+            for e in before if _changed(execution, before) else []:     # today's workflow may not show who was refused. The one that listed the leads does
+                if e.step(step).started_at == s.started_at and e.raw:
+                    refused = {**_refused(_Splitter(e.raw, step, path)), **refused}
+            return Split(size=len(s.items), refused=refused)
         except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
             return Split(size=len(s.items))
     if s.runs != 1 or step in execution.looped:
@@ -562,7 +570,7 @@ def split(execution: Execution, step: str, path: tuple[str, ...], before: list[E
     try:
         changed = _changed(execution, before)
         if changed:
-            return Split(size=len(s.items), problem=f"it is a retry, and the step {changed!r} was changed after it ran, or n8n no longer shows that run. So it cannot be told which of its results belongs to which lead")
+            return Split(size=len(s.items), problem=f"{changed}. So it cannot be told which of its results belongs to which lead")
         return _split(execution, _Splitter(raw, step, path))
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         return Split(size=len(s.items), problem="n8n's record of what belongs to which lead is not in a shape that is known")

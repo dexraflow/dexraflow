@@ -590,6 +590,7 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "the policy allows 200" | The execution had more leads | Raise `max_batch_size` if that is right |
 | "is in a loop" | `subject.correlation` points into a loop, where leads that did not get there would be missing | Point it at the node before the loop |
 | "before all leads got to the step" | The workflow stopped while some leads were still on their way to the list | Point `subject.correlation` at an earlier node |
+| "was changed after it ran" | n8n keeps the results of the steps that worked, and somebody changed such a step, or a link into it, before the retry. They could now be read as another lead's | Repair this batch by hand. "Retry On Fail" and "On Error" can be changed without this |
 | "once for all leads" | The missing step runs one time for the whole batch | Repair by hand |
 | "leads to the same contact", "has the same `message.about`" | Two leads cannot be told apart in HubSpot, or in Slack | Repair by hand. For messages use the email address in `about` |
 | "has another email address in HubSpot than this lead" | n8n's link may lead to another lead, or someone changed the address | Repair by hand |

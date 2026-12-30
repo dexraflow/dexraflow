@@ -143,7 +143,7 @@ class RecoveryEngine:
         if out.size > policy.max_batch_size:
             out = Split(size=out.size, problem=f"it handled {out.size} leads, and the policy allows {policy.max_batch_size} (`recovery.max_batch_size`)")
         for e in execution.earlier if out.leads else []:
-            before = split(e, step, path, [x for x in execution.earlier if x is not e and x.started_at and e.started_at and x.started_at < e.started_at])
+            before = split(e, step, path, [x for x in execution.earlier if x is not e and x.started_at and e.started_at and x.started_at <= e.started_at])
             by = {x.item: x for x in before.leads}
             for lead in out.leads:
                 if lead.item in by:

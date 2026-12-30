@@ -167,8 +167,8 @@ def _handed(runs: dict, run: dict, feeds: list[tuple[str, int]]) -> int | None:
     return max((n for n in counts if n is not None), default=None)
 
 
-def _several(workflow: dict, runs: dict) -> set[str]:
-    """The steps that work on more than one record. One that failed has no output to count, and in
+def _several(workflow: dict, runs: dict, one: bool = False) -> set[str]:
+    """The steps that work on more than one record. `one`: these are the runs of a single lead, so a loop is no sign of others. One that failed has no output to count, and in
     the first round of a loop every step has one item, so its own output does not tell."""
     links = _links(workflow)
     after = {a: {b for out in outs for b in out} for a, outs in links.items()}
@@ -189,7 +189,7 @@ def _several(workflow: dict, runs: dict) -> set[str]:
     inside = {n for n in after if n in reach(n)}                  # the nodes of a loop lead back to themselves
     entries = [_handed(runs, r, feeds.get(n, [])) for n in inside for r in (runs.get(n) or [])[:1]
                if not any(isinstance(s, dict) and s.get("previousNode") in inside for s in r.get("source") or [])]
-    out = set() if entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
+    out = set() if one or entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
     for name, rows in runs.items():
         for r in rows:
             n = _handed(runs, r, feeds.get(name, []))
@@ -251,6 +251,13 @@ def _ended_by(nodes: dict[str, dict], runs: dict, steps: dict[str, Step]) -> str
     return ""
 
 
+def _loops(node: dict, output: int, else_: int) -> int:
+    """A loop hands every item it is given on to its rounds. When it ends, or whether it starts over, is another matter."""
+    if _kind(node) != "splitInBatches" or (_parameters(node).get("options") or {}).get("reset"):
+        return else_
+    return 0 if output == (1 if (node.get("typeVersion") or 3) >= 3 else 0) else else_
+
+
 def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """The nodes that did not run although the workflow was on its way to them when it stopped.
     Three groups: those certainly wanted; those behind a request that could also have returned
@@ -280,7 +287,7 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tup
                 likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
             for i, nexts in enumerate(outputs):
                 gave = _gave(runs, name, i)
-                now = max(rank, likely if gave is None else 0 if gave else 2)
+                now = max(rank, _loops(node, i, likely) if gave is None else 0 if gave else 2)
                 for after in nexts:
                     if after not in steps and (after not in found or now < found[after][0]):
                         found[after] = now, name if now > rank else culprit
@@ -289,11 +296,11 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tup
     return {n for n, (r, _) in found.items() if r == 0}, {n: who for n, (r, who) in found.items() if r == 1}, {n: who for n, (r, who) in found.items() if r == 2}
 
 
-def normalize(raw: dict, instance: str) -> Execution:
+def normalize(raw: dict, instance: str, one: bool = False) -> Execution:
     """One execution as the public API returns it -> `Execution`. One that is not in the
     documented shape is unreadable, which is never the same as "nothing happened"."""
     try:
-        return _normalize(raw, instance)
+        return _normalize(raw, instance, one)
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         try:
             started = when(raw.get("startedAt"))
@@ -303,7 +310,7 @@ def normalize(raw: dict, instance: str) -> Execution:
                          retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None, readable=False, why_unreadable="n8n sent it in a shape that is not the documented one")
 
 
-def _normalize(raw: dict, instance: str) -> Execution:
+def _normalize(raw: dict, instance: str, one: bool) -> Execution:
     workflow = raw.get("workflowData") if isinstance(raw.get("workflowData"), dict) else {}
     nodes = [n for n in workflow.get("nodes") or [] if isinstance(n, dict) and not n.get("disabled")
              and not str(n.get("type", "")).endswith(".stickyNote")]
@@ -314,7 +321,7 @@ def _normalize(raw: dict, instance: str) -> Execution:
                    status=status, created_at=when(raw.get("createdAt")), started_at=when(raw.get("startedAt")), stopped_at=when(raw.get("stoppedAt")),
                    retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None,
                    retry_success_id=str(raw["retrySuccessId"]) if raw.get("retrySuccessId") else None,
-                   known_steps=[str(n.get("name")) for n in nodes])
+                   known_steps=[str(n.get("name")) for n in nodes], raw=raw)
     settings = workflow.get("settings") if isinstance(workflow.get("settings"), dict) else {}
     ex.unsaved = " and ".join(word for word, key in (("successful", "saveDataSuccessExecution"), ("failed", "saveDataErrorExecution")) if settings.get(key) == "none")
 
@@ -329,7 +336,7 @@ def _normalize(raw: dict, instance: str) -> Execution:
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
         ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
-        ex.several = _several(workflow, runs)
+        ex.several = _several(workflow, runs, one)
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
         for n in nodes:

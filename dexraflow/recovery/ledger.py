@@ -61,6 +61,8 @@ class Ledger:
                 create table if not exists recovery_claims (
                   record text primary key, plan_id integer not null, token text not null, pid integer not null,
                   host text not null, claimed_at text not null);
+                create table if not exists recovery_batches (
+                  id integer primary key, created_at text not null, digest text not null, data text not null);
                 create table if not exists recovery_events (
                   id integer primary key autoincrement, at text not null, plan_id integer, op_key text, event text not null, detail text not null);
             """)
@@ -141,9 +143,10 @@ class Ledger:
     def _op(r: tuple) -> dict:
         return {**json.loads(r[5]), "key": r[0], "execution": r[1], "verification": r[2], "recovery": r[3], "updated_at": r[4]}
 
-    def operations(self) -> list[dict]:
+    def operations(self, kind: str = "") -> list[dict]:
         return [self._op(r) for r in self._c.execute(
-            "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations order by updated_at desc")]
+            "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations "
+            "where instr(data, ?) order by updated_at desc", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
 
     @staticmethod
     def _held(c: sqlite3.Connection, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
@@ -170,12 +173,13 @@ class Ledger:
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
         same, keys = digest(proposal), {a["key"] for a in body["actions"]}
+        about = " or ".join(["instr(data, ?)"] * len(keys))          # found by the database: a batch has many open plans
         with self._tx() as c:
             if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
                 raise DexraflowError("DX503", "Another command recovered this while the proposal was being made",
                                      fix="Run `dexraflow recovery plan` again to see the current state.")
-            for (pid, status, same_as, data, approval, made) in c.execute("select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?)",
-                                                          (WAITING, APPROVED, APPLYING)).fetchall():
+            for (pid, status, same_as, data, approval, made) in c.execute(f"select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?) and ({about})",
+                                                                               (WAITING, APPROVED, APPLYING, *keys)).fetchall():
                 if not keys & {a["key"] for a in json.loads(data)["actions"]}:
                     continue
                 if status == APPLYING:
@@ -227,17 +231,42 @@ class Ledger:
                 self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
 
+    # -- batches ------------------------------------------------------------------
+    def add_batch(self, data: dict) -> tuple[dict, bool]:
+        """The plans made together for the leads of one execution, and whether that is new. What becomes of them is in the plans."""
+        with self._tx() as c:
+            found = c.execute("select id, data from recovery_batches order by id desc").fetchall()
+            for bid, old in found:
+                old = json.loads(old)
+                if (old["execution"], old["plans"]) == (data["execution"], data["plans"]):
+                    c.execute("update recovery_batches set data=? where id=?", (json.dumps(data), bid))
+                    return {**data, "id": bid}, False
+            bid = max([x[0] for x in found], default=0) + 1
+            c.execute("insert into recovery_batches values (?,?,?,?)", (bid, self._now(), digest(data["plans"]), json.dumps(data)))
+            self._event(c, "batch_planned", batch=bid, plans=len(data["plans"]), leads=data["leads"])
+        return {**data, "id": bid}, True
+
+    def batch(self, batch_id: int) -> dict:
+        r = self._c.execute("select id, created_at, data from recovery_batches where id=?", (batch_id,)).fetchone()
+        if not r:
+            raise DexraflowError("DX602", f"There is no batch RB-{batch_id}", fix="List them with `dexraflow recovery status`.")
+        return {**json.loads(r[2]), "id": r[0], "created_at": r[1]}
+
+    def batches(self) -> list[dict]:
+        return [self.batch(r[0]) for r in self._c.execute("select id from recovery_batches order by id desc").fetchall()]
+
     # -- tasks and messages that were there ---------------------------------------
     def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
         """This task, message or enrollment was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
         if not self.seen(op_key, words) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
             self.event(SEEN[kind], op_key=op_key, subject=digest([words]))
 
-    def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str]] | None = None) -> bool:
-        """With `chain` (kind, step, account, workflow, executions) also under the key of a renamed policy."""
-        rows = self._c.execute("select op_key, detail from recovery_events where event in (?,?,?)", tuple(SEEN.values())).fetchall()
+    def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
+        """With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
+        subject = digest([words])
+        rows = self._c.execute("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?)", (*SEEN.values(), subject)).fetchall()
         for key, detail in rows:
-            if json.loads(detail).get("subject") == digest([words]):
+            if json.loads(detail).get("subject") == subject:
                 o = {} if key == op_key or not chain else self.operation(key) or {}
                 if key == op_key or chain and (o.get("kind"), o.get("step")) == chain[:2] and self._same_chain(o, *chain[2:]):
                     return True
@@ -246,7 +275,7 @@ class Ledger:
     def enrolled(self, account: str, object_id: str, email: str, campaign: str) -> bool:
         """Was this person in this campaign at an earlier look, or may Dexraflow have added them, whichever execution that
         was about? The address counts too, for a contact that was deleted and made again. After a purge only the id is left."""
-        for o in self.operations():
+        for o in self.operations(ENROLL):
             if (o.get("kind"), o.get("account")) != (ENROLL, account) or \
                     str(o.get("object_id")) != str(object_id) and str((o.get("expected") or {}).get("email", "")).casefold() != email.casefold():
                 continue
@@ -261,7 +290,10 @@ class Ledger:
         return a.get("campaign") or (a.get("expected") or {}).get("campaign", "")
 
     @staticmethod
-    def _same_chain(o: dict, account: str, workflow_id: str, family: set[str]) -> bool:
+    def _same_chain(o: dict, account: str, workflow_id: str, family: set[str], item: str = "") -> bool:
+        """Of this execution or a retry of it, and of this lead. One noted without a lead counts for each."""
+        if item and o.get("item") and o["item"] != item:
+            return False
         return o.get("workflow_id") == workflow_id and (o.get("root_id") or o.get("execution_id")) in family and o.get("account", account) == account
 
     # -- attempts -----------------------------------------------------------------
@@ -275,12 +307,12 @@ class Ledger:
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
     def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
-                      target: tuple = (None, None)) -> list[dict]:
+                      target: tuple = (None, None), item: str = "") -> list[dict]:
         """Every attempt to create this task, add this person or send this message, for this execution or a retry of it, under any key:
         a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
         out = []
         for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (kind,)).fetchall():
-            if not self._same_chain(self.operation(key) or {}, account, workflow_id, family):
+            if not self._same_chain(self.operation(key) or {}, account, workflow_id, family, item):
                 continue
             for x in self.attempts(key):
                 a = self.attempted(x, key)          # what was sent. The policy may ask for something else by now
@@ -350,6 +382,11 @@ class Ledger:
                     if d.pop("why", None) is not None:
                         c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
                 n += 1
+            for bid, data in c.execute("select id, data from recovery_batches where created_at < ?", (before,)).fetchall():
+                d = json.loads(data)
+                if any(x.pop("why", None) for x in d["others"]):
+                    c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
+                    n += 1
             for key, data in c.execute("select key, data from recovery_operations where updated_at < ?", (before,)).fetchall():
                 d = json.loads(data)
                 if d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"):

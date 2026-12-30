@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from ..errors import mask
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
+from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
                     Change, Execution, FieldState, Finding, Message, Snapshot, Step, operation_key, place)
 from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 
@@ -132,8 +132,8 @@ def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]
     return out
 
 
-def needed_fields(policy: Policy) -> list[str]:
-    return list(dict.fromkeys([f.name for f in policy.fields] + ([OWNER_FIELD] if policy.owner or policy.task else [])
+def needed_fields(policy: Policy, one_of_many: bool = False) -> list[str]:
+    return list(dict.fromkeys((["email"] if one_of_many else []) + [f.name for f in policy.fields] + ([OWNER_FIELD] if policy.owner or policy.task else [])
                               + (["email", OPTED_OUT] if policy.enrollment else [])
                               + [k for k, _ in policy.preconditions]))
 
@@ -168,6 +168,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         f.recoverable = state == INCOMPLETE and bool(known and known.recoverable)
         if step.error:
             f.evidence.append(f"n8n: {step.name!r} failed: {step.error.message}" + (f" (HTTP {step.error.http_status})" if step.error.http_status else ""))
+        elif step.state == UNKNOWN and execution.whole and execution.whole.step(step.name).state == FAILED:
+            f.evidence.append(f"n8n: {step.name!r} failed at another lead of the batch, and n8n does not say what became of this one")
         else:
             f.evidence.append({"NOT_EXECUTED": f"n8n: {step.name!r} did not run", REPORTED_SUCCESS: f"n8n: {step.name!r} reported success"}
                               .get(step.state, f"n8n: no reliable record of {step.name!r}"))
@@ -195,7 +197,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         match = destination.find(policy.subject_key, subject, policy.subject_property)
         if match.state == "one":
             out.object_id = match.object_id
-            snapshot = destination.read(match.object_id, needed_fields(policy))
+            snapshot = destination.read(match.object_id, needed_fields(policy, bool(execution.item)))
         if match.state != "one" or snapshot is None:
             why = match.why or "HubSpot has no such contact"
             out.subject_problem = why
@@ -206,6 +208,10 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
         return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail)
+
+    if execution.item and (snapshot.fields["email"].value or "").strip().casefold() != execution.address:       # n8n's links can be wrong. This is the proof
+        out.object_id, out.subject_problem = None, "the contact that n8n's record leads to has another email address in HubSpot than this lead"
+        return all_unknown(out.subject_problem)
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -366,7 +372,7 @@ def _judge_enrollment(execution: Execution, step: Step, expected: dict[str, str]
     # A lost answer is no obstacle, because lemlist refuses a second one. A run that did add the lead is: then someone removed it.
     runs = (execution, *execution.earlier)
     chain = [e.step(step.name) for e in runs]
-    if execution.reuses_old_steps or any(c.added_lead(s) for s in chain) or any(c.lead_in(e, campaign, email) for e in runs) or any(e.retry_success_id not in (None, execution.id) for e in runs):
+    if execution.reuses_old_steps or any(c.added_lead(s) for s in chain) or any(c.lead_in(e.whole or e, campaign, email) for e in runs) or any(e.retry_success_id not in (None, execution.id) for e in runs):
         return UNKNOWN, "n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it", c.UNSUPPORTED, []
     if any(c.classify_step(s, ENROLL)[0] == c.DUPLICATE for s in chain):
         return UNKNOWN, "lemlist refused n8n's request, because the address was in use there already. A person has to look", c.DUPLICATE, []

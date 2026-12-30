@@ -1,0 +1,104 @@
+"""A made-up batch: one n8n execution about several leads, in the shape a real n8n 2.50.21 gives it."""
+import re
+from datetime import timedelta
+
+from recovery_world import ERROR_429, T0, World
+
+from dexraflow.recovery.batch import Batches
+
+STEPS = ["Create contact", "Update qualification", "Assign owner", "Create follow-up task"]
+NODES = ["Webhook", "Split leads", "Score lead", *STEPS]
+REFUSED = ERROR_429["!error"]
+TYPES = {"Webhook": "webhook", "Split leads": "splitOut", "Score lead": "set"}
+
+
+def lead(i, **more):
+    return {"email": f"lead{i}@example.com", "region": "emea", "qualification_score": 50 + i % 50, "status": "qualified", **more}
+
+
+def contact(i, lead):
+    """The contact of a lead is that of its address, whatever its place in the batch."""
+    n = re.match(r"lead(\d+)@", (lead.get("email") or "").casefold())
+    return str(1000 + int(n[1] if n else i))
+
+
+class BatchWorld(World):
+    def __init__(self, tmp_path, example="full-handoff.yaml", size=50):
+        super().__init__(tmp_path, example)
+        self.edit("max_batch_size: 1", f"max_batch_size: {size}")
+        self.edit("lead: Webhook", "lead: Split leads")
+        del self.hubspot.contacts["555"]
+        self.said = []
+
+    def batch(self, n=4, eid="7001", fails=(2,), at="Update qualification", error=REFUSED, goes_on=False, wrote=None, leads=None, started=T0, **more):
+        """`n` leads. The step `at` fails for those in `fails` (from 1). Without `goes_on` n8n stops there and names only
+        the first of them, and the requests of all others were sent all the same: `wrote` says which of those worked."""
+        leads = leads or [lead(i) for i in range(1, n + 1)]
+        wrote = [i for i in range(1, len(leads) + 1) if i not in fails] if wrote is None else wrote
+        for i, x in enumerate(leads, 1):
+            if contact(i, x) not in self.hubspot.contacts and x.get("email"):
+                self.hubspot.add_contact(contact(i, x), started + timedelta(seconds=3), email=x["email"])
+        data, items = {}, []
+
+        def run(k, name, out, source, **row):
+            data[name] = [{"startTime": int((started + timedelta(seconds=k)).timestamp() * 1000), "executionTime": 400, "executionIndex": k, "executionStatus": "success",
+                           "source": [{"previousNode": source}] if source else [], **({"data": {"main": [out]}} if out is not None else {}), **row}]
+        run(0, "Webhook", [{"json": {"body": {"leads": leads}}, "pairedItem": {"item": 0}}], None)
+        run(1, "Split leads", [{"json": x, "pairedItem": {"item": 0}} for x in leads], "Webhook")
+        run(2, "Score lead", [{"json": x, "pairedItem": {"item": i}} for i, x in enumerate(leads)], "Split leads")
+        before = "Score lead"
+        for k, step in enumerate(STEPS, 3):
+            failed = step == at and fails
+            items = [{"json": {"error": error} if failed and i in fails else {"id": contact(i, x)}, "pairedItem": {"item": i - 1}} for i, x in enumerate(leads, 1)]
+            if failed and not goes_on:
+                run(k, step, None, before, executionStatus="error", error={**error, "context": {"itemIndex": fails[0] - 1}})
+                break
+            run(k, step, items, before)
+            before = step
+        for i, x in enumerate(leads, 1):                       # every step that ran worked, but `at` only for those in `wrote`
+            self.write(i, x, [s for s in STEPS[1:] if s in data and (s != at or not fails or i in wrote)])
+        e = {"id": eid, "workflowId": "lead_qualification", "status": "success" if goes_on else "error", "finished": goes_on, "mode": "webhook", "retryOf": None, "retrySuccessId": None,
+             "startedAt": started.isoformat(), "stoppedAt": (started + timedelta(seconds=8)).isoformat(), "workflowVersionId": "v1",
+             "workflowData": {"id": "lead_qualification", "name": "Lead qualification",
+                              "nodes": [{"name": x, "type": f"n8n-nodes-base.{TYPES.get(x, 'httpRequest')}", "typeVersion": 2, "parameters": {"method": "POST"}} for x in NODES],
+                              "connections": {a: {"main": [[{"node": b, "type": "main", "index": 0}]]} for a, b in zip(NODES, NODES[1:])}},
+             "data": {"resultData": {"runData": data}}, **more}
+        self.n8n.executions[eid] = e
+        return e
+
+    def write(self, i, lead, steps):
+        """What n8n's own requests did in HubSpot for this lead."""
+        cid, at = contact(i, lead), T0 + timedelta(seconds=5)
+        if cid not in self.hubspot.contacts:
+            return
+        if "Update qualification" in steps and lead.get("status"):
+            self.hubspot.change(cid, "lead_score", str(lead["qualification_score"]), "INTEGRATION", at)
+            self.hubspot.change(cid, "qualification_status", lead["status"], "INTEGRATION", at)
+        if "Assign owner" in steps:
+            self.hubspot.change(cid, "hubspot_owner_id", "101", "INTEGRATION", at)
+        if "Create follow-up task" in steps:
+            self.hubspot.add_task(cid, "Follow up with the new lead", at=at)
+
+    def survey(self, eid="7001"):
+        return self.engine(writes=False).survey(self.policy, eid)
+
+    def batches(self, writes=True, ledger=None):
+        return Batches(self.engine(writes, ledger))
+
+    def proposed(self, eid="7001"):
+        many = self.batches(writes=False)
+        return many.propose(self.policy, many.engine.survey(self.policy, eid))[0]
+
+    def approved_batch(self, eid="7001"):
+        many, batch = self.batches(writes=False), self.proposed(eid)
+        assert batch
+        many.approve(batch["id"], "Sam Sample", many.code(batch)[0][:12])
+        return batch
+
+    def tasks_of(self, cid):
+        return [t for t in self.hubspot.tasks.values() if t["contact"] == str(cid)]
+
+    def whole(self, i):
+        """Has this lead everything, once?"""
+        cid = str(1000 + i)
+        return (self.hubspot.value(cid, "lead_score"), self.hubspot.value(cid, "hubspot_owner_id"), len(self.tasks_of(cid))) == (str(50 + i % 50), "101", 1)

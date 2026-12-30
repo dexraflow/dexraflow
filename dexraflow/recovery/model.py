@@ -68,6 +68,18 @@ def when(value: Any) -> datetime | None:
     return at
 
 
+def at_path(value: Any, path: tuple[str, ...]) -> Any:
+    """What is there, or None."""
+    for part in path:
+        if isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return value
+
+
 def canonical(data: Any) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
 
@@ -135,6 +147,14 @@ class Execution:
     why_unreadable: str = ""
     pinned: bool = False                 # a test run: some output was typed in by hand
     fetched: bool = True                 # False: the tool did not hand out the detail this time, which says nothing about the workflow
+    raw: dict = field(default_factory=dict, repr=False, compare=False)        # the tool's own record, in memory only, to tell the leads of a batch apart
+    # For one lead of an execution that handled several. The other fields are then as that lead alone saw them.
+    item: str = ""                       # which lead: a digest of the address, never the address itself
+    address: str = ""                    # in memory only
+    position: int = 0                    # its place in the batch, from 1
+    of: int = 0                          # how many leads the batch has
+    whole: "Execution | None" = field(default=None, repr=False, compare=False)
+    leads: Any = field(default=None, repr=False, compare=False)               # of the whole execution: what `items.split` made of it
 
     @property
     def baseline(self) -> datetime | None:
@@ -242,6 +262,6 @@ class Finding:
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:
     """The same business operation always gets the same key: an execution seen twice, or its
-    n8n retry, is not a second operation."""
+    n8n retry, is not a second operation. In a batch each lead has its own, wherever it stands in the list."""
     root = execution.root_id or execution.retry_of or execution.id
-    return digest([account, execution.connector, execution.instance, execution.workflow_id, root, policy_name, kind])[:24]
+    return digest([account, execution.connector, execution.instance, execution.workflow_id, root, policy_name, kind, *([execution.item] if execution.item else [])])[:24]

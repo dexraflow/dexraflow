@@ -74,6 +74,8 @@ def causes(result: Reconciliation, ledger: Ledger, since: datetime) -> dict[tupl
         cause = f.failure_class if f.verification == INCOMPLETE else (ledger.operation(f.key) or {}).get("silent") if f.recovery == RECOVERED else ""
         if cause:                   # after a repair: as it was before it
             out.setdefault((f.step, cause), ex)
+    if ex.item and any(s.state == FAILED for s in (ex.whole or ex).steps.values()):       # it failed at another lead, which is looked at too
+        return out
     return out or ({("", c.UNSUPPORTED): ex} if ex.status in ("error", "crashed") else {})
 
 

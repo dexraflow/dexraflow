@@ -1,0 +1,185 @@
+"""Several leads of one execution: one plan for each, made, decided and applied one after the other.
+
+A batch is only a list of plans. Each lead has its own evidence, plan, attempts and result, so what goes
+wrong with one stops none of the others, and a batch that was interrupted goes on with the plans that
+are still approved. It is applied by one worker, one lead at a time: no more is sent at once than for a
+single lead. A second worker leaves alone what the first one has claimed.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from ..errors import DexraflowError
+from ..util import parse_ts
+from . import classify as c
+from . import ledger as L
+from .destinations import AUTH, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE
+from .engine import RecoveryEngine, Refused
+from .model import COMPLETE, CONFLICTED, NONE, digest
+from .policy import Policy
+from .reconcile import Reconciliation
+
+# What a lead is, after looking
+FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE = "complete", "recoverable", "invalid_data", "conflict", "unknown"
+STATES = (FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE)
+FOR_ALL = (AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE, REFUSED)      # the next lead would meet the same
+IN_A_ROW = 3                    # this many leads that could not be done, one after the other, have one cause
+OK = (L.DONE, L.NOT_NEEDED)
+
+
+def state_of(result: Reconciliation) -> str:
+    if result.findings and all(f.verification == COMPLETE for f in result.findings):
+        return FINE
+    if any(f.recoverable for f in result.findings):
+        return TO_RECOVER
+    left = [f for f in result.findings if f.verification != COMPLETE]
+    if any(f.verification == CONFLICTED for f in left):
+        return CONFLICT
+    return BAD_DATA if any(f.failure_class == c.INVALID_INPUT for f in left) else UNSURE
+
+
+def counts(results: list[Reconciliation]) -> dict[str, int]:
+    found = [state_of(r) for r in results]
+    return {s: found.count(s) for s in STATES}
+
+
+class Batches:
+    def __init__(self, engine: RecoveryEngine):
+        self.engine, self.ledger = engine, engine.ledger
+
+    def propose(self, policy: Policy, results: list[Reconciliation]) -> tuple[dict | None, bool]:
+        """A plan for every lead that can be recovered: (the batch or None, whether it is new)."""
+        plans, others = [], []
+        for r in results:
+            try:
+                plan = self.engine.propose(policy, r)[0]
+                why = next((f.reason for f in r.findings if f.verification != COMPLETE), "")
+            except DexraflowError as e:             # being applied right now, or recovered a moment ago
+                if e.code != "DX503":
+                    raise
+                plan, why = None, str(e)
+            if plan:
+                plans.append(plan["id"])
+            elif state_of(r) != FINE:
+                others.append({"lead": r.execution.position, "contact": r.object_id, "state": state_of(r), "why": why})
+        if not plans:
+            return None, False
+        ex = results[0].execution
+        return self.ledger.add_batch({"execution": ex.id, "workflow": ex.workflow_id, "name": ex.workflow_name, "policy": policy.name, "leads": len(results),
+                                      "counts": counts(results), "plans": plans, "others": others})
+
+    def plans(self, batch: dict) -> list[dict]:
+        return [self.ledger.plan(n) for n in batch["plans"]]
+
+    def code(self, batch: dict) -> tuple[str, list[dict]]:
+        """The code of exactly the plans that wait for a decision, and those plans. It changes when one of them is rejected or replaced."""
+        waiting = [p for p in self.plans(batch) if p["status"] == L.WAITING]
+        return digest([batch["id"], [[p["id"], p["digest"]] for p in waiting]]), waiting
+
+    def approve(self, batch_id: int, by: str, seen: str) -> dict:
+        """Approve every plan of the batch that waits. Each keeps its own approval, for its own content."""
+        code, waiting = self.code(self.ledger.batch(batch_id))
+        if not waiting:
+            raise Refused(f"No plan of RB-{batch_id} waits for a decision", "See how it stands with `dexraflow recovery show`.")
+        if len(seen) < 12 or not code.startswith(seen):
+            raise Refused(f"The code given does not belong to RB-{batch_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.")
+        approved, refused = [], []
+        for p in waiting:
+            try:
+                self.engine.approve(p["id"], by, p["digest"])
+                approved.append(p["id"])
+            except Refused as e:
+                refused.append({"plan": p["id"], "why": str(e)})
+        self.ledger.event("batch_approved", batch=batch_id, by=by, approved=len(approved), refused=len(refused))
+        return {"approved": approved, "refused": refused}
+
+    def close(self, batch_id: int, by: str, why: str = "", cancel: bool = False) -> list[int]:
+        """Reject what waits, or cancel also what is approved. A plan that was started stays: look at that one by itself."""
+        start = (L.WAITING, L.APPROVED) if cancel else (L.WAITING,)
+        done = []
+        for p in self.plans(self.ledger.batch(batch_id)):
+            if p["status"] in start:
+                try:
+                    self.engine.reject(p["id"], by, why, cancel=cancel)
+                    done.append(p["id"])
+                except DexraflowError as e:         # another command was faster
+                    if e.code != "DX602":
+                        raise
+        return done
+
+    def check(self, batch_id: int, limit: int | None = None) -> list[dict]:
+        """What `apply` would do now, for each lead that is not finished. Writes nothing."""
+        engine, out = self.engine, []
+        engine._kept = {}
+        try:
+            for p in self.plans(self.ledger.batch(batch_id)):
+                if p["status"] in (L.APPROVED, L.APPLYING, L.WAITING) and (limit is None or len(out) < limit):
+                    _, rows, problem = engine.check_apply(p["id"])
+                    out.append({**_lead(p), "status": p["status"], "problem": problem, "actions": rows})
+        finally:
+            engine._kept = engine._recent = None
+        return out
+
+    def apply(self, batch_id: int, limit: int | None = None, tell: Callable[[dict], None] = lambda row: None) -> dict:
+        """Apply the approved plans, one lead after the other. Returns {rows, stopped, left}.
+
+        `limit` is how many leads may be started. It stops early when the reason is not the lead: a
+        refused key, a rate limit, an outage, or several leads in a row that could not be done. What
+        it did not get to stays approved until the approval ends, and the next run goes on from there."""
+        engine, rows, stopped, bad = self.engine, [], "", 0
+        batch = self.ledger.batch(batch_id)
+        todo = [p["id"] for p in self.plans(batch) if p["status"] in (L.APPROVED, L.APPLYING)]
+        if not todo:
+            return {"rows": [], "stopped": "", "left": 0}
+        self.ledger.event("batch_started", batch=batch_id, leads=len(todo))
+        engine._kept = {}
+        try:
+            for n in todo:
+                plan = self.ledger.plan(n)
+                if plan["status"] not in (L.APPROVED, L.APPLYING):
+                    continue                        # another worker, or a person, was faster
+                if plan["status"] == L.APPROVED and engine.clock() >= parse_ts(plan["approval"]["expires_at"]):
+                    engine._close(plan, L.EXPIRED, "the approval expired", NONE)
+                    row = {**_lead(plan), "status": L.EXPIRED, "why": "the approval expired before its turn came", "results": []}
+                    rows.append(row)
+                    tell(row)
+                    continue
+                if limit is not None and sum(r["status"] != L.EXPIRED for r in rows) >= limit:
+                    stopped = f"the limit of {limit} for this run is reached"
+                    break
+                engine.refused, busy = "", False
+                try:
+                    r = engine.apply(n)
+                    row = {**_lead(plan), "status": r["status"], "why": next((x["why"] for x in r["results"] if x["outcome"] not in ("recovered", "not_needed")), ""),
+                           "results": r["results"]}
+                except DexraflowError as e:
+                    busy = e.code == "DX503"
+                    row = {**_lead(plan), "status": self.ledger.plan(n)["status"], "why": str(e), "results": []}
+                    if not busy and not isinstance(e, Refused):
+                        stopped = str(e)            # it was not about this lead
+                rows.append(row)
+                tell(row)
+                bad = bad if busy else 0 if row["status"] in OK else bad + 1
+                if row["status"] not in OK and engine.refused in FOR_ALL:
+                    stopped = stopped or row["why"]
+                if bad >= IN_A_ROW:
+                    stopped = stopped or f"{IN_A_ROW} leads in a row could not be done, so the cause is probably not the lead"
+                if stopped:
+                    break
+        finally:
+            engine._kept = engine._recent = None
+        left = sum(self.ledger.plan(n)["status"] in (L.APPROVED, L.APPLYING) for n in todo)
+        self.ledger.event("batch_stopped" if stopped else "batch_finished", batch=batch_id, left=left)       # why is in the plans: it can hold a value
+        return {"rows": rows, "stopped": stopped if left else "", "left": left}
+
+
+def _lead(plan: dict) -> dict[str, Any]:
+    w = plan["body"]["workflow"]
+    return {"plan": plan["id"], "lead": w.get("lead"), "contact": plan["body"]["record"]["id"]}
+
+
+def progress(plans: list[dict]) -> dict[str, int]:
+    """How many plans are in which state, in the order of their life."""
+    every = [p["status"] for p in plans]
+    order = (L.WAITING, L.APPROVED, L.APPLYING, L.DONE, L.NOT_NEEDED, L.FAILED, L.UNRESOLVED, L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED)
+    return {s: every.count(s) for s in order if s in every}

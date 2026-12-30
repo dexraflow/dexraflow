@@ -368,9 +368,15 @@ dexraflow recovery apply RB-1                                       # go on with
   wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`
   (or as `properties.email`), and the address of no other lead of the batch. So let a Code node hand the address on.
 - **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So are a lead that
-  n8n's links show to be in the list a second time without its address, or may be there a second time because a Merge and a
-  Code node come before the list and one item has no address, two leads that lead to the same contact, and a
-  message whose `about` fits two leads, such as their company.
+  n8n's links show to be in the list a second time without its address, or may be there a second time, for example because a step
+  before the list had its address twice, two leads that lead to the same contact, and a message whose `about` fits two leads,
+  such as their company.
+- **One row without an address can hold back a whole batch.** That is so when it is not known whose row it is, and it could be a
+  second one of a lead on the list: a Code node, or a node with "Execute Once" such as one lookup of all owners, comes before the
+  list together with a Merge, or with a loop that has two ways in or two ways back. Or a second list without addresses is put
+  behind the leads. Drop such rows before the Merge.
+- **A Merge that joins two different leads into one item**, by position or by a field that they share, mixes them in the workflow
+  itself. Dexraflow goes by the address that is left in the item, and cannot see that the rest is about somebody else.
 - **What the workflow does once for all leads** is never made for each: a node with "Execute Once", what comes after an
   Aggregate or Summarize node, and a step beside the list that gets one item for all of them, or for several, such as one for each page.
   The same holds for a task, an enrollment or a message of a step in front of the list.

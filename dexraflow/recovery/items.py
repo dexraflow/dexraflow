@@ -195,6 +195,8 @@ class _Splitter:
             if not 0 <= at[1] < len(rows) or sum(map(len, _outputs(rows[at[1]]))) > 1:
                 return False
             queue += [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in rows[at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            if at[1] and _kind(self.nodes.get(at[0], {})) == "splitInBatches":       # a loop hands on what it was given when it began, whatever starts its next round
+                queue.append((at[0], at[1] - 1))
         return True
 
     def named(self, at: At) -> set[int]:
@@ -290,17 +292,20 @@ class _Splitter:
         return out or (None if self.feeds.get(node) else [])
 
     def joined(self) -> bool:
-        """Did items come together on the way to the list, in a Merge or a loop?"""
-        queue, seen = [(self.root, 0)], set()
+        """Did items come together on the way to the list: in a Merge, or in a loop that has two ways in or two ways back?"""
+        queue, seen, came = [(self.root, 0)], set(), {}
         while queue:
             at = queue.pop()
             if at in seen or not 0 <= at[1] < len(self.runs.get(at[0]) or []):
                 continue
             seen.add(at)
             sources = [s for s in self.runs[at[0]][at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
-            if len(sources) > 1 or _kind(self.nodes.get(at[0], {})) == "splitInBatches":
+            loop = self.after(at[0]) if _kind(self.nodes.get(at[0], {})) == "splitInBatches" else set()
+            ways = came.setdefault(at[0], set())                 # (step, output, whether it is a way back into the loop), over all rounds
+            ways |= {(str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), s["previousNode"] in loop) for s in sources}
+            if len(sources) > 1 or len(ways) > len({back for *_, back in ways}):
                 return True
-            queue += [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in sources]
+            queue += [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in sources] + ([(at[0], r) for r in range(len(self.runs[at[0]]))] if loop else [])
         return False
 
     def given(self, name: str, run: dict) -> tuple[list[Any], bool]:
@@ -396,6 +401,7 @@ class _Before:
         self.given: dict[tuple[str, int, int], set[int]] = {}    # output of a step -> the leads made from its items
         self.lists: dict[str, set[int]] = {}                     # step -> the leads whose item there is about others too
         self.shared: dict[str, set[int]] = {}                    # step -> the leads whose item there is that of another lead on the list as well
+        self.own: dict[str, set[int]] = {}                       # step -> the leads whose item there is about them alone, also when a list was made of it later
         self.twice: dict[str, set[int]] = {}                     # step -> the leads it worked on once more, with an item that did not get to the list
         for at, who in self.leads.items():
             self.given.setdefault(at[:3], set()).update(who)
@@ -405,6 +411,12 @@ class _Before:
                 self.lists.setdefault(at[0], set()).update(who)
             if len(who) > 1:
                 self.shared.setdefault(at[0], set()).update(who)
+            elif at in listed:
+                here = at                                        # its own address says so, or that of the one item it was made from
+                while not x.said(here) and len(up[here]) == 1 and len(kids[up[here][0]][here[:3]]) == 1:
+                    here = up[here][0]
+                if x.said(here) == {x.listed[n] for n in who} and x.named(here) == who:
+                    self.own.setdefault(at[0], set()).update(who)
         self.of = of = {}                                        # item that did not get to the list -> the leads it is about all the same
         for at, before in up.items():
             if at not in self.leads:
@@ -413,6 +425,18 @@ class _Before:
                 mine = set().union(*alone.values(), *(of.get(p, set()) for p in before))
                 of[at] = {n for n in mine if n in x.named(at) or n not in apart and not x.said(at)} if mine else mine
                 self.twice.setdefault(at[0], set()).update(of[at])
+        self.same = same = {}                                    # item -> the leads on the list whose address is in it, or in the row it was made from. A row can be there twice
+        self.other: dict[str, set[int]] = {}                     # step -> the leads whose address it had in a row that did not get to the list
+        lists: dict[tuple[At, tuple[str, int, int]], bool] = {}                   # (item, output of a step) -> did the step take a list of leads apart
+        for at, before in up.items():
+            if at[0] in many or at in x.position:
+                said = x.said(at)
+                for p in () if said else before:
+                    if (p, at[:3]) not in lists:
+                        lists[p, at[:3]] = any(x.said(c) for c in kids[p][at[:3]])
+                same[at] = {n for a in said for n in x.known.get(a, ())} if said else set().union(*(same.get(p, ()) for p in before if not lists[p, at[:3]]))
+                if at not in self.leads:
+                    self.other.setdefault(at[0], set()).update(same[at])
 
 
 def _again(x: _Splitter, many: set[str]) -> set[int]:
@@ -430,7 +454,13 @@ def _again(x: _Splitter, many: set[str]) -> set[int]:
         if all(p in sure for p in before) and (_kind(x.nodes.get(at[0], {})) == "merge" or x.made_from(at) is not None):
             sure.add(at)
     lost = {n for n, at in enumerate(x.first) if at not in sure}
-    if lost and x.joined():                                      # and behind a Merge, one that is not known can be any
+    for n, at in enumerate(x.first):                             # the row it was made from has the address of a lead that is on the list too
+        out |= way.same.get(at, set()) if not said[n] and n not in lost else set()
+    if any(not said[n] for n in lost):                           # or it can be any of those that a step in front of the list had twice
+        front = {node for node in many if x.root in x.after(node)}
+        had = Counter((at[:3], n) for at in way.up if at[0] in front and x.said(at) for n in way.same[at])
+        out |= {n for (_, n), k in had.items() if k > 1}
+    if lost and x.joined():                                      # and where ways came together, one that is not known can be any
         out |= lost if all(said[n] for n in lost) else set(range(len(said)))
     return {n for n in out if said[n]}
 
@@ -447,7 +477,7 @@ def _maybe(x: _Splitter, many: set[str], front: _Before) -> dict[str, set[int]]:
             at = queue.pop()
             said = x.said(at)
             if at in front.up or said:                           # an address of its own says whose it is
-                who |= {n for n, a in enumerate(x.listed) if a in said} if said else front.leads.get(at, set()) | front.of.get(at, set())
+                who |= {n for n, a in enumerate(x.listed) if a in said} if said else front.leads.get(at, set()) | front.of.get(at, set()) | front.same.get(at, set())
                 continue
             before = x.parents(at) if _kind(x.nodes.get(at[0], {})) == "merge" else x.made_from(at)
             if before is None and at[:2] not in seen:            # any of those that its run was given
@@ -583,7 +613,8 @@ def _split(execution: Execution, x: _Splitter) -> Split:
     maybe = _maybe(x, many, front)
     for n, a in enumerate(said):
         if not a or len(x.known[a]) > 1 or n in again:
-            out.unclear.append((n + 1, "it has no email address where `subject.correlation` points" if not a else "the batch has this lead more than once"))
+            out.unclear.append((n + 1, "it has no email address where `subject.correlation` points" if not a else
+                                "the batch has this lead more than once" if len(x.known[a]) > 1 else "the batch may have this lead a second time, without its address"))
             continue
         mine, apart = {}, set()                                  # apart: steps beside the list that n8n does not show to have been given this lead
         for node, runs in shared.items():
@@ -595,6 +626,8 @@ def _split(execution: Execution, x: _Splitter) -> Split:
                 took = {(str(s.get("previousNode")), int(s.get("previousNodeRun") or 0), int(s.get("previousNodeOutput") or 0)) for run in runs for s in run.get("source") or [] if isinstance(s, dict)}
                 apart |= set() if len(full) == 1 or any(n in front.given.get(t, ()) for t in took) else {node}
                 also = n in front.twice.get(node, ()) or n in maybe.get(node, ())
+                # It was refused, and the same lead's other row was not, or that is not looked at. What worked for it is not missing.
+                also = also or n in front.other.get(node, ()) and any((it.get("json") or {}).get("error") for _, k in full for o in k for it in o if isinstance(it, dict))
                 mine[node] = [{**full[0][0], "data": {"main": full[0][1]}}] if len(full) == 1 and not also else [{**{k: v for k, v in runs[0].items() if k not in ("data", "error", "redactedError")}, "executionStatus": "unknown"}]
         mine |= {node: by[n] for node, by in rows.items() if n in by}
         mine = {node: mine[node] for node in x.runs if node in mine}      # n8n's order. That of a set differs from one process to the next, and the plan with it
@@ -612,6 +645,7 @@ def _split(execution: Execution, x: _Splitter) -> Split:
                 lead.steps[name].state, lead.steps[name].error = UNKNOWN, None
         lead.once = once | {c for _, b in several if x.root not in x.after(b) for c in x.after(b)} - after
         lead.common = {node for node in shared if node not in many or n in front.lists.get(node, ())}
+        lead.own = {node for node in many if n in front.own.get(node, ())}
         lead.twins = {node: loose[node] for node in twice if loose.get(node) and n in placed[node]}
         lead.due -= lead.once
         lead.likely = {name: who for name, who in lead.likely.items() if name not in lead.once}

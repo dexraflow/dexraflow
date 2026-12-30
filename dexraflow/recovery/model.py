@@ -157,6 +157,7 @@ class Execution:
     position: int = 0                    # its place in the batch, from 1
     once: set[str] = field(default_factory=set)               # steps the workflow does one time for all leads together
     common: set[str] = field(default_factory=set)             # steps whose item is for several leads: a place in a list of theirs is not this lead's
+    own: set[str] = field(default_factory=set)                # those of them whose item has the address of this lead alone: only a list that was made of it later has more
     twins: dict[str, list[dict]] = field(default_factory=dict, repr=False)    # step -> items without a known lead, one of which can be a second one of this lead
     same_contact: bool = False           # another lead of the batch leads to the same contact
     same_about: bool = False             # a message could not say which of two leads it is about

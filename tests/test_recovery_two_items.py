@@ -197,7 +197,7 @@ def test_a_lead_that_is_in_the_list_again_without_its_address_is_left_to_a_perso
     f = both(None, UPD, None).fails(UPD, "Both", 6)
     del f.data[UPD][0]
     found = leads_of(f, "Both")
-    assert not found.leads and [why for _, why in found.unclear][-4:] == ["the batch has this lead more than once"] * 4
+    assert not found.leads and [why for _, why in found.unclear][-4:] == ["the batch may have this lead a second time, without its address"] * 4
 
 
 # ---------------------------------------------------------------- one item in front of the list for several leads, such as a page
@@ -397,3 +397,138 @@ def test_a_refused_lookup_beside_the_way_of_a_lead_on_the_list_is_no_missing_lea
     f.ran("Webhook", [{}]).ran("Get leads", FOUR[:n], "Webhook", pairs=[{"item": 0}] * n).ran("Lookup", [{"size": 9}] * (n - 1) + [{"error": REFUSED}], "Get leads")
     f.ran("Split leads", FOUR[:n], "Get leads").data["Split leads"][0]["source"].append({"previousNode": "Lookup", "previousNodeRun": 0, "previousNodeOutput": 0})
     assert leads_of(f, "Split leads").refused == {}
+
+
+# ---------------------------------------------------------------- one lead in two rows, each with its address
+TWICE = [*FOUR[:3], FOUR[0]]
+
+
+def two_rows(shape):
+    """The message was sent for the first row of lead 1 and refused for the second. What was made for the first has no address."""
+    no, on = [{"json": {**TWICE[i], "error": REFUSED}, "pairedItem": {"item": i}} for i in (1, 2, 3)], {"onError": "continueErrorOutput"}
+    if shape == "front":                                        # only the refused rows come to the list
+        f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), (TELL, "slack"), ("Split leads", "set"), (UPD, "httpRequest"), **GOES_ON)
+        f.link("Webhook", "Get rows", TELL).link(TELL, "Split leads", output=1).link("Split leads", UPD)
+        f.ran("Webhook", [{}]).ran("Get rows", TWICE, "Webhook", pairs=[{"item": 0}] * 4).ran(TELL, OK[:1], "Get rows").data[TELL][0]["data"]["main"].append(no)
+        return f.ran("Split leads", TWICE[1:], TELL, output=1).fails(UPD, "Split leads", 0)
+    if shape == "code":                                         # a Code step puts the refused rows back
+        f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), ("Check", "httpRequest"), ("Split leads", "code"), (TELL, "slack"), (UPD, "httpRequest"), Check={"onError": "continueRegularOutput"})
+        f.link("Webhook", "Get rows", "Check", "Split leads", TELL, UPD).ran("Webhook", [{}]).ran("Get rows", TWICE, "Webhook", pairs=[{"item": 0}] * 4)
+        f.ran("Check", [{"id": "1"}, *[{"error": REFUSED}] * 3], "Get rows").ran("Split leads", [{"id": "1"}, *TWICE[1:]], "Check")
+    else:                                                       # a Merge puts what was refused behind what worked
+        f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), ("Check", "httpRequest"), ("Split leads", "merge"), (TELL, "slack"), (UPD, "httpRequest"), Check=on)
+        f.link("Webhook", "Get rows", "Check", "Split leads", TELL, UPD).link("Check", "Split leads", output=1)
+        f.ran("Webhook", [{}]).ran("Get rows", TWICE, "Webhook", pairs=[{"item": 0}] * 4).ran("Check", [{"id": "1"}], "Get rows").data["Check"][0]["data"]["main"].append(no)
+        f.ran("Split leads", [{"id": "1"}, *TWICE[1:]], "Check", pairs=[{"item": 0}, *({"item": i, "input": 1} for i in range(3))])
+        f.data["Split leads"][0]["source"].append({"previousNode": "Check", "previousNodeRun": 0, "previousNodeOutput": 1})
+    return f.ran(TELL, OK[:1] + SAID[1:], "Split leads").fails(UPD, TELL, 1)
+
+
+@pytest.mark.parametrize("shape", ["front", "merge", "code"])
+def test_what_was_sent_for_one_row_of_a_lead_is_not_sent_for_its_other_row(tmp_path, shape):
+    _, found = tells(tmp_path, two_rows(shape), 1)
+    assert {r.execution.address: any(f.recoverable for f in r.findings if f.kind == "send_channel_message") for r in found if r.execution.address} == (
+        {f"lead{i}@example.com": i > 1 for i in ((2, 3, 1) if shape == "front" else (2, 3))})
+
+
+def test_a_row_that_was_there_twice_and_was_dropped_is_no_obstacle(tmp_path):
+    """Nothing was refused in front of the list, so each lead keeps its own item there, and its value."""
+    w = BatchWorld(tmp_path)
+    w.edit("source: Score lead", "source: Get rows")
+    f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), ("Split leads", "removeDuplicates"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Get rows", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Get rows", TWICE, "Webhook", pairs=[{"item": 0}] * 4).ran("Split leads", FOUR[:3], "Get rows").ran(NEW, IDS[:3], "Split leads").fails(UPD, NEW, 0).into(w, 3)
+    assert [r.findings[0].expected.get("lead_score") for r in w.survey() if r.findings[0].recoverable] == ["51", "52", "53"]
+
+
+def test_a_page_that_names_one_of_its_leads_does_not_make_that_lead_one_without_an_address():
+    f = Flow(("Webhook", "webhook"), ("Get pages", "httpRequest"), ("Split leads", "splitOut"), (UPD, "httpRequest")).link("Webhook", "Get pages", "Split leads", UPD)
+    f.ran("Webhook", [{}]).ran("Get pages", [{"email": "lead1@example.com"}, {"email": "lead4@example.com"}], "Webhook", pairs=[{"item": 0}] * 2)
+    f.ran("Split leads", NAMELESS, "Get pages", pairs=[{"item": 0}] * 3 + [{"item": 1}]).fails(UPD, "Split leads", 0)
+    assert [x.position for x in leads_of(f, "Split leads").leads] == [1, 3, 4]
+
+
+@pytest.mark.parametrize("second", [True, False])
+def test_a_loop_beside_the_list_holds_all_leads_also_when_one_item_started_its_next_round(tmp_path, second):
+    """Lead 1 is refused in the loop. A second way into the loop, with one item, starts the round of lead 2, and only that lead is scored."""
+    w = BatchWorld(tmp_path)
+    rows = [{"email": x["email"]} for x in FOUR[:3]] if second else [{"email": FOUR[1]["email"]}]
+    f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), ("Loop", "splitInBatches"), ("Check", "httpRequest"), ("Score lead", "set"), ("Split leads", "splitOut"), *((s, "httpRequest") for s in STEPS), Check={"onError": "continueErrorOutput"})
+    f.link("Webhook", "Get rows", "Loop").link("Webhook", "Loop").link("Webhook", "Split leads", *STEPS).link("Loop", "Check", output=1).link("Check", "Score lead", "Loop")
+    f.ran("Webhook", [{}]).ran("Get rows", rows, "Webhook", pairs=[{"item": 0}] * len(rows)).ran("Loop", rows[:1], "Get rows", on=1)
+    if second:
+        def over(i):
+            return [{"item": i, "sourceOverwrite": {"previousNode": "Get rows", "previousNodeOutput": 0, "previousNodeRun": 0}}]
+        f.ran("Check", [{"error": REFUSED}], "Loop", output=1, on=1).ran("Loop", rows[1:2], "Webhook", on=1, pairs=over(1)).ran("Check", [{"id": "9"}], "Loop", run=1, output=1)
+        f.ran("Score lead", FOUR[1:2], "Check", run=1).ran("Loop", rows[2:], "Score lead", on=1, pairs=over(2)).ran("Check", [{"error": REFUSED}], "Loop", run=2, output=1, on=1)
+    else:                                                       # the control: one item is one for all leads, as before
+        f.ran("Check", [{"id": "9"}], "Loop", output=1).ran("Score lead", FOUR[1:2], "Check").ran("Loop", rows, "Score lead", pairs=[{"item": 0}])
+    f.ran("Split leads", FOUR[:3], "Webhook", pairs=[{"item": 0}] * 3).ran(NEW, IDS[:3], "Split leads").fails(UPD, NEW, 0).into(w, 3)
+    assert [any(x.recoverable and "lead_score" in x.expected for x in r.findings) for r in w.survey()] == [not second] * 3
+
+
+# ---------------------------------------------------------------- one row without an address must not hold up a batch in which nobody is twice
+def test_a_loop_that_brings_no_item_twice_does_not_hold_up_the_others(tmp_path):
+    """A Code node before the loop, one row a round, one way back."""
+    f = Flow(("Webhook", "webhook"), ("Rows", "code"), ("Loop", "splitInBatches"), ("Enrich", "httpRequest"), ("Split leads", "set"), (TELL, "slack"), (UPD, "httpRequest"))
+    f.link("Webhook", "Rows", "Loop", "Split leads", TELL, UPD).link("Loop", "Enrich", output=1).link("Enrich", "Loop")
+    f.ran("Webhook", [{}, {}]).ran("Rows", NAMELESS, "Webhook", pairs="none")
+    for i, x in enumerate(NAMELESS):
+        f.ran("Loop", [x], *(("Enrich", i - 1) if i else ("Rows", 0)), on=1, pairs=[{"item": i, "sourceOverwrite": {"previousNode": "Rows", "previousNodeRun": 0, "previousNodeOutput": 0}}]).ran("Enrich", [x], "Loop", i, 1)
+    f.ran("Loop", NAMELESS, "Enrich", 3, pairs=[{"item": 0, "sourceOverwrite": {"previousNode": "Enrich", "previousNodeRun": i, "previousNodeOutput": 0}} for i in range(4)])
+    messages, _ = tells(tmp_path, f.ran("Split leads", NAMELESS, "Loop", 4).ran(TELL, SAID, "Split leads").fails(UPD, TELL, 0))
+    assert sum(m.recoverable for m in messages) == 3
+
+
+@pytest.mark.parametrize("through", [False, True])
+def test_a_loop_with_two_ways_back_can_have_a_lead_twice(tmp_path, through):
+    """The row and HubSpot's answer about it, which has no address, each go back into the loop. `through`: over one last step."""
+    ways = ("Enrich", "Import")
+    f = Flow(("Webhook", "webhook"), ("Rows", "code"), ("Loop", "splitInBatches"), *((w, "httpRequest") for w in ways), ("Tidy", "set"), ("Split leads", "set"), (TELL, "slack"), (UPD, "httpRequest"))
+    f.link("Webhook", "Rows", "Loop", "Split leads", TELL, UPD)
+    f.ran("Webhook", [{}, {}]).ran("Rows", FOUR, "Webhook", pairs="none").ran("Loop", FOUR, "Rows", on=1).ran("Enrich", FOUR, "Loop", 0, 1).ran("Import", IDS, "Loop", 0, 1)
+    for r, (w, rows) in enumerate(zip(ways, (FOUR, IDS))):
+        f.link("Loop", w, output=1).link(w, *(["Tidy"] if through else []), "Loop")
+        if through:
+            f.ran("Tidy", rows, w)
+        back = ("Tidy", r) if through else (w, 0)
+        f.ran("Loop", *(([*FOUR, *IDS], *back) if r else ([], *back)), pairs=[{"item": i, "sourceOverwrite": {"previousNode": "Tidy" if through else k, "previousNodeRun": n if through else 0, "previousNodeOutput": 0}} for n, k in enumerate(ways) for i in range(4)])
+    f.ran("Split leads", [*FOUR, *IDS], "Loop", 2).ran(TELL, SAID + OK, "Split leads").fails(UPD, TELL, 0)
+    messages, _ = tells(tmp_path, f, 4)
+    assert not any(m.recoverable for m in messages)
+
+
+def test_a_merge_in_a_loop_can_have_a_lead_twice(tmp_path):
+    """Each round puts HubSpot's answer behind the row it is about."""
+    f = Flow(("Webhook", "webhook"), ("Rows", "code"), ("Loop", "splitInBatches"), ("Import", "httpRequest"), ("Both", "merge"), ("Split leads", "set"), (TELL, "slack"), (UPD, "httpRequest"))
+    f.link("Webhook", "Rows", "Loop", "Split leads", TELL, UPD).link("Loop", "Import", output=1).link("Import", "Both", "Loop").link("Loop", "Both", output=1)
+    f.ran("Webhook", [{}, {}]).ran("Rows", FOUR, "Webhook", pairs="none").ran("Loop", FOUR, "Rows", on=1).ran("Import", IDS, "Loop", 0, 1)
+    f.ran("Both", [*FOUR, *IDS], "Loop", 0, 1, pairs=[{"item": i, "input": k} for k in (0, 1) for i in range(4)])
+    f.data["Both"][0]["source"].append({"previousNode": "Import", "previousNodeRun": 0, "previousNodeOutput": 0})
+    f.ran("Loop", [*FOUR, *IDS], "Both").ran("Split leads", [*FOUR, *IDS], "Loop", 1).ran(TELL, SAID + OK, "Split leads").fails(UPD, TELL, 0)
+    messages, _ = tells(tmp_path, f, 4)
+    assert not any(m.recoverable for m in messages)
+
+
+@pytest.mark.parametrize("answers", [[{"region": "emea", "owner": 7}], IDS])
+def test_what_is_only_a_doubt_is_not_said_as_a_fact(answers):
+    """One lookup for all rows, and a Merge. n8n shows the same for the owner of a region and for answers about each lead, so the row without an address can be any of them."""
+    f = Flow(("Webhook", "webhook"), ("Rows", "splitOut"), ("Get owners", "httpRequest"), ("Split leads", "merge"), Get_owners={"executeOnce": True}).link("Webhook", "Rows", "Split leads").link("Rows", "Get owners", "Split leads")
+    f.ran("Webhook", [{}]).ran("Rows", NAMELESS, "Webhook", pairs=[{"item": 0}] * 4).ran("Get owners", answers, "Rows", pairs=[{"item": 0}] * len(answers))
+    f.ran("Split leads", NAMELESS, "Rows", pairs=[[{"item": i}, {"item": i % len(answers), "input": 1}] for i in range(4)])
+    f.data["Split leads"][0]["source"].append({"previousNode": "Get owners", "previousNodeRun": 0, "previousNodeOutput": 0})
+    found = leads_of(f, "Split leads")
+    assert not found.leads and [n for n, why in found.unclear if why == "the batch may have this lead a second time, without its address"] == [1, 3, 4]
+
+
+@pytest.mark.parametrize("keeps", [True, False])
+@pytest.mark.parametrize("row, each", [({}, True), ({"contacts": [{"email": "lead2@example.com"}]}, False)])
+def test_a_message_for_one_lead_stays_its_own_when_a_later_search_found_two(tmp_path, keeps, row, each):
+    """The item that was refused has the lead's address, with "continue on fail" only the one before it. With other leads in it, it was a message about them too."""
+    rows, hits = [{**FOUR[0], **row}, *FOUR[1:]], [0, 0, 1, 2, 3]
+    f = Flow(("Webhook", "webhook"), ("Rows", "splitOut"), (TELL, "slack"), ("Search", "httpRequest"), ("Hits", "splitOut"), ("Split leads", "filter"), (UPD, "httpRequest"), **GOES_ON)
+    f.link("Webhook", "Rows", TELL).link(TELL, "Search", output=1).link("Search", "Hits", "Split leads", UPD)
+    f.ran("Webhook", [{}]).ran("Rows", rows, "Webhook", pairs=[{"item": 0}] * 4).ran(TELL, [{**(x if keeps else {}), "error": REFUSED} for x in rows], "Rows", on=1)
+    f.ran("Search", [{"results": [{}] * (2 - bool(i))} for i in range(4)], TELL, output=1).ran("Hits", [FOUR[i] for i in hits], "Search", pairs=[{"item": i} for i in hits])
+    f.ran("Split leads", FOUR, "Hits", pairs=[{"item": i} for i in (0, 2, 3, 4)]).fails(UPD, "Split leads", 0)
+    messages, _ = tells(tmp_path, f)
+    assert [m.recoverable for m in messages] == [each, True, True, True]

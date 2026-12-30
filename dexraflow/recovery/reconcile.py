@@ -263,7 +263,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
                                   ", and had it returned nothing, the workflow would have ended there without this step")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
-                        or kind in CREATES and step.name in execution.common)                 # one message for several leads was refused
+                        or kind in CREATES and step.name in execution.common - execution.own)   # one message for several leads was refused
             if together or step.name not in execution.steps and step.name not in execution.due and not maybe:
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED

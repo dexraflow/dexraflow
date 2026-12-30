@@ -33,6 +33,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every
+  caller has to go through, and the command line uses it. Every refused plan or approval (DX303) has a `reason` code. A policy can come from a
+  store of versions instead of a file. A worker can check an approval by itself, before it starts and again before every write. A batch can be stopped between two leads.
+  The history keeps who planned and applied, and how each change ended. The commands do what they did before.
 - A key given to the HubSpot, n8n, lemlist or Slack connector is now removed from errors and logs, not only one that is in the environment.
 - A lab that recovers one failed workflow in HubSpot, lemlist and Slack at once: `examples/recovery-lab/three_lab.py`.
   It ran on one test account of each: [record 6](docs/recovery/validation.md). Dexraflow itself did not change for it.

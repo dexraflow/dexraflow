@@ -198,11 +198,12 @@ class Explained:
 
 
 class DexraflowError(RuntimeError):
-    """An error with a code from the catalog. `cause` and `fix` replace the catalog's when given."""
+    """An error with a code from the catalog. `cause` and `fix` replace the catalog's when given.
+    `reason` tells a program apart what has the same code, such as an approval that expired and one for a changed plan."""
 
-    def __init__(self, code: str, what: str, cause: str | None = None, fix: str | None = None):
+    def __init__(self, code: str, what: str, cause: str | None = None, fix: str | None = None, reason: str = ""):
         super().__init__(what)
-        self.code, self.cause, self.fix = code, cause, fix
+        self.code, self.cause, self.fix, self.reason = code, cause, fix, reason
 
 
 def coded(exc: BaseException, code: str) -> BaseException:

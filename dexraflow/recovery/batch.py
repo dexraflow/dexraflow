@@ -14,7 +14,7 @@ from ..util import parse_ts
 from . import classify as c
 from . import ledger as L
 from .destinations import AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE
-from .engine import RecoveryEngine, Refused, to_look_at
+from .engine import APPROVAL_EXPIRED, NOT_WAITING, WRONG_CODE, RecoveryEngine, Refused, to_look_at
 from .model import COMPLETE, CONFLICTED, NONE, RECOVERED, digest
 from .policy import Policy
 from .reconcile import Reconciliation
@@ -49,12 +49,13 @@ class Batches:
         self.engine, self.ledger = engine, engine.ledger
         self.held: list[DexraflowError] = []        # why a lead got no new plan: an open one is in the way
 
-    def propose(self, policy: Policy, results: list[Reconciliation]) -> tuple[dict | None, bool]:
+    def propose(self, policy: Policy, results: list[Reconciliation], by: str = "") -> tuple[dict | None, bool]:
         """A plan for every lead that can be recovered: (the batch or None, whether it is new)."""
         plans, others, self.held = [], [], []
+        who: dict[str, Any] = {"by": by} if by else {}
         for r in results:
             try:
-                plan = self.engine.propose(policy, r)[0]
+                plan = self.engine.propose(policy, r, **who)[0]
                 why = next((f.reason for f in r.findings if f.verification != COMPLETE), "")
             except DexraflowError as e:             # being applied right now, or recovered a moment ago
                 if e.code != "DX503":
@@ -69,7 +70,9 @@ class Batches:
             return None, False
         ex = results[0].execution
         return self.ledger.add_batch({"execution": ex.id, "workflow": ex.workflow_id, "name": ex.workflow_name, "policy": policy.name, "leads": len(results),
-                                      "counts": counts(results), "plans": plans, "others": others, "refused_before_the_list": (ex.whole or ex).refused})
+                                      "counts": counts(results), "plans": plans, "others": others,
+                                      "complete": [{"lead": r.execution.position, "contact": r.object_id} for r in results if state_of(r) == FINE],
+                                      "refused_before_the_list": (ex.whole or ex).refused})
 
     def plans(self, batch: dict) -> list[dict]:
         return [self.ledger.plan(n) for n in batch["plans"]]
@@ -94,16 +97,16 @@ class Batches:
         """Approve every plan of the batch that waits. Each keeps its own approval, for its own content."""
         code, waiting = self.code(self.ledger.batch(batch_id))
         if not waiting:
-            raise Refused(f"No plan of RB-{batch_id} waits for a decision", "See how it stands with `dexraflow recovery show`.")
+            raise Refused(f"No plan of RB-{batch_id} waits for a decision", "See how it stands with `dexraflow recovery show`.", reason=NOT_WAITING)
         if len(seen) < 12 or not code.startswith(seen):
-            raise Refused(f"The code given does not belong to RB-{batch_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.")
+            raise Refused(f"The code given does not belong to RB-{batch_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.", reason=WRONG_CODE)
         approved, refused = [], []
         for p in waiting:
             try:
                 self.engine.approve(p["id"], by, p["digest"])
                 approved.append(p["id"])
             except Refused as e:
-                refused.append({"plan": p["id"], "why": str(e)})
+                refused.append({"plan": p["id"], "why": str(e), "reason": e.reason})
         self.ledger.event("batch_approved", batch=batch_id, by=by, approved=len(approved), refused=len(refused))
         return {"approved": approved, "refused": refused}
 
@@ -135,37 +138,43 @@ class Batches:
             engine._kept = engine._recent = None
         return out
 
-    def apply(self, batch_id: int, limit: int | None = None, tell: Callable[[dict], None] = lambda row: None) -> dict:
+    def apply(self, batch_id: int, limit: int | None = None, tell: Callable[[dict], None] = lambda row: None, by: str = "",
+              stop: Callable[[], str] = lambda: "") -> dict:
         """Apply the approved plans, one lead after the other. Returns {rows, stopped, left}.
 
         `limit` is how many leads may be started. A lead that could not be started keeps its approval, and
         comes after the others in the next run. It stops early when the reason is not the lead: a
         refused key, a rate limit, an outage, or several leads in a row that could not be done. What
-        it did not get to stays approved until the approval ends, and the next run goes on from there."""
+        it did not get to stays approved until the approval ends, and the next run goes on from there.
+
+        `stop` is asked before each lead whether to end here, and gives the reason, or "". A lead is never left half-way for it."""
         engine, rows, stopped, bad = self.engine, [], "", 0
+        who = {"by": by} if by else {}
         batch = self.ledger.batch(batch_id)
         todo = [p["id"] for p in sorted(self.plans(batch), key=self._turn) if p["status"] in (L.APPROVED, L.APPLYING)]
         if not todo:
             return {"rows": [], "stopped": "", "left": 0}
-        self.ledger.event("batch_started", batch=batch_id, leads=len(todo))
+        self.ledger.event("batch_started", batch=batch_id, leads=len(todo), **who)
         engine._kept = {}
         try:
             for n in todo:
                 plan = self.ledger.plan(n)
                 if plan["status"] not in (L.APPROVED, L.APPLYING):
                     continue                        # another worker, or a person, was faster
-                if plan["status"] == L.APPROVED and engine.clock() >= parse_ts(plan["approval"]["expires_at"]):
+                if plan["status"] == L.APPROVED and (ends := engine._ends(plan)) and engine.clock() >= ends:       # one that cannot be read is refused by `apply`
                     engine._close(plan, L.EXPIRED, "the approval expired", NONE)
-                    row = {**_lead(plan), "status": L.EXPIRED, "why": "the approval expired before its turn came", "results": []}
+                    row = {**_lead(plan), "status": L.EXPIRED, "why": "the approval expired before its turn came", "results": [], "reason": APPROVAL_EXPIRED}
                     rows.append(row)
                     tell(row)
                     continue
                 if limit is not None and sum(bool(r["results"]) for r in rows) >= limit:
                     stopped = f"the limit of {limit} for this run is reached"
                     break
+                if stopped := stop():
+                    break
                 engine.refused, busy = "", False
                 try:
-                    r = engine.apply(n)
+                    r = engine.apply(n, **who)
                     row = {**_lead(plan), "status": r["status"], "why": next((x["why"] for x in r["results"] if x["outcome"] not in ("recovered", "not_needed")), "") or to_look_at(r["results"]),
                            "results": r["results"]}
                 except DexraflowError as e:
@@ -174,7 +183,7 @@ class Batches:
                         status = self.ledger.plan(n)["status"]
                     except DexraflowError:          # the ledger is what does not answer. It may have been written
                         status = L.APPLYING
-                    row = {**_lead(plan), "status": status, "why": str(e), "results": []}
+                    row = {**_lead(plan), "status": status, "why": str(e), "results": [], **({"reason": e.reason} if e.reason else {})}
                     if not busy and not isinstance(e, Refused):
                         stopped = str(e)            # it was not about this lead
                 rows.append(row)

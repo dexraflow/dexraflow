@@ -263,6 +263,11 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             if maybe:
                 f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
                                   ", and had it returned nothing, the workflow would have ended there without this step")
+            handled = _handled(kind, step.name, covered, execution) if kind in CREATES else []
+            sure = [n for n, makes in handled if kind in makes]
+            said = _said(kind, step.name, expected, covered, execution) if kind in CREATES else ""
+            if handled and not sure:
+                f.evidence.append(f"please check: the workflow has another way after a failure, and went there, or may have: {', '.join(repr(n) for n, _ in handled[:3])}")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
                         or kind in CREATES and step.name in execution.common - execution.own)   # one message for several leads was refused
             if together or step.name not in execution.steps and step.name not in execution.due and not maybe:
@@ -271,6 +276,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.reason = f"{place(kind)} shows it is missing, but the workflow does this step once for all leads together, not for each" if together else f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
                     f"it is a retry, and what comes after the step {execution.rerouted!r} was changed after it ran" if execution.rerouted else
                     f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
+            elif said:
+                f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
+                f.reason = f"n8n's record says that another step, {said!r}, did it, and {place(kind)} does not show it now. Someone may have removed it"
+            elif sure:
+                f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
+                f.reason = (f"{place(kind)} shows it is missing, but after a failure the workflow went on to {sure[0]!r}, which can have done it in another way. "
+                            "Doing it now could make a second one, or bring back what somebody removed, so a person has to look")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"
@@ -286,6 +298,36 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
     _task_owner(out, destination)
     hold(out)
     return out
+
+
+def _handled(kind: str, step: str, covered: set[str], execution: Execution) -> list[tuple[str, frozenset[str]]]:
+    """The steps that the workflow went to for this lead only because something failed, and that did, or may have done, their work."""
+    out: dict[str, frozenset[str]] = {}
+    for e in (execution, *execution.earlier):
+        for n, makes in sorted(e.instead.get(step, {}).items()):
+            s = e.step(n)
+            if n not in covered and n in e.steps and (s.state != FAILED or c.classify_step(s, kind)[1] or s.batch):
+                out[n] = out.get(n, frozenset()) | makes
+    return list(out.items())
+
+
+def _said(kind: str, step: str, expected: dict[str, str], covered: set[str], execution: Execution) -> str:
+    """Another step, whatever its place in the workflow, with the service's own answer that it made this for the lead. For lemlist
+    `classify.lead_in` asks the same."""
+    for e in (execution, *execution.earlier):
+        for n in sorted(e.makes):
+            if n == step or n in covered or kind not in e.makes[n]:
+                continue
+            for x in [y for y in e.step(n).items for y in (y, y.get("body")) if isinstance(y, dict)]:
+                if kind == TASK:
+                    old = x.get("metadata") if isinstance(x.get("engagement"), dict) else None                 # as HubSpot's older API and n8n's own node have it
+                    values = old if isinstance(old, dict) else x.get("properties") if x.get("id") and isinstance(x.get("properties"), dict) else {}
+                    if str(values.get("subject" if values is old else "hs_task_subject") or "").strip().casefold() == expected["subject"].strip().casefold():
+                        return n
+                if kind == MESSAGE and (x.get("ts") or x.get("message_timestamp")) and x.get("channel") in (None, expected["channel"]) and isinstance(x.get("message"), dict) \
+                        and _about(_plain(str(x["message"].get("text") or "")), _plain(expected["about"])):
+                    return n
+    return ""
 
 
 def hold(out: Reconciliation) -> None:
@@ -367,7 +409,7 @@ def _judge_task(execution: Execution, expected: dict[str, str], snapshot: Snapsh
     if ambiguous:
         return UNKNOWN, ("n8n may have created the task, and HubSpot shows none on the contact. "
                          "Creating it could make a second one, so a person has to look"), c.AMBIGUOUS, []
-    return INCOMPLETE, "the contact has no such task, and n8n never got to create it", "", [Change("task", None, expected["subject"])]
+    return INCOMPLETE, "the contact has no such task, and the step of the workflow did not create it", "", [Change("task", None, expected["subject"])]
 
 
 def _judge_enrollment(execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot, outreach: OutreachDestination | None,
@@ -505,5 +547,5 @@ def _judge_message(execution: Execution, step: Step, expected: dict[str, str], c
     # Counted, because the approver has to know: one more of them after the approval stops the plan.
     # Not those Dexraflow sent about another lead of a batch: applying one lead would stop the approved plan of the next.
     near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages if not (execution.item and _of_another(m, expected, execution)))
-    return INCOMPLETE, ("the channel has no such message, and n8n never got to send it"
+    return INCOMPLETE, ("the channel has no such message, and the step of the workflow did not send it"
                         + (f". Please check: {near} other message{'s' if near > 1 else ''} there mention{'' if near > 1 else 's'} this lead" if near else "")), "", [Change("message", None, expected["message"])]

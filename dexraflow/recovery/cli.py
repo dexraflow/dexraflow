@@ -482,7 +482,7 @@ def _safe(b: dict) -> list[str]:
                 "  lemlist refuses a second enrollment by itself, and Dexraflow sends the request once."]
     if slack:
         out += ["  The Slack channel was read from the start of the execution, and has no such message. n8n's record shows",
-                "  that it was never sent. If the answer to our own request is lost, it is looked for, not sent again."]
+                "  that this step did not send it. If the answer to our own request is lost, it is looked for, not sent again."]
     out += ["  No later execution is about this contact. All of it is checked again right before writing,"]
     out += (["  and any difference stops the plan. HubSpot has no conditional write, so a change in the",
              "  moment between that last check and the write would not be seen."] if crm else

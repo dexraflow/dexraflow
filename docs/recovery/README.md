@@ -53,10 +53,10 @@ An execution that handled [several leads](#several-leads-in-one-execution) gets 
 | The contact exists, but its properties were not updated | Proposes the missing values, from the step you name |
 | A step timed out, and the write may have worked | Waits, reads HubSpot, and proposes only what is proven missing |
 | The owner was not assigned | Proposes the owner from your routing table, only on a contact without an owner |
-| The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it |
+| The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it, and [no other step](#when-the-workflow-handles-a-failure-itself) can have done it |
 | A wrong mapping wrote a wrong value | Proposes the right value, only with `correct_mapping: true`, and only when this step's own write is the newest change |
 | The lead never got into its lemlist campaign | Proposes it only when lemlist shows the person in no campaign and not opted out. [How it works](#add-a-missing-lead-to-a-lemlist-campaign) |
-| The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it. [How it works](#send-a-missing-slack-message) |
+| The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it, and [no other step](#when-the-workflow-handles-a-failure-itself) can have done it. [How it works](#send-a-missing-slack-message) |
 
 **Not supported**, and reported as such: other destinations and objects, creating contacts,
 associations, emails, several leads in one execution without `max_batch_size`, looking into sub-workflows, test runs with
@@ -460,9 +460,20 @@ workflow:
 
 - **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say.
 - What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
-- A task, a message or an enrollment that was reported as made is never made again.
+- A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
+- A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.
 - With `--every`, a run that was confirmed once is not read again.
 - Tested with simulated services only.
+
+### When the workflow handles a failure itself
+
+Many workflows go on another way after a failure: over the error output of a step, or behind an IF node. That way can make the task, or send the message, in other words than your policy has.
+Making it as well would give the lead two.
+
+- **It is left to a person** when a step on such a way ran for this lead and can have done the same: a HubSpot node for tasks, a Slack or lemlist node, a request to one of them, a sub-workflow, or a request whose address cannot be read.
+- It is left to a person too when any other step has the service's own answer that it made this, and it is not there any more. Somebody may have removed it.
+- A way that only tells somebody, or writes a row, does not stop the recovery. The plan names it.
+- A Code node on such a way is named and not taken for more: what it does cannot be read.
 
 ## Let Dexraflow find and plan by itself
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,7 +28,7 @@ import requests
 from .. import http
 from ..errors import DexraflowError, hide, mask
 from .classify import CRASHED
-from .model import FAILED, REPORTED_SUCCESS, UNKNOWN, Execution, Step, StepError, digest, when
+from .model import CREATES, ENROLL, FAILED, MESSAGE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, Step, StepError, digest, when
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 PAGE = 100              # n8n allows up to 250
@@ -184,6 +184,68 @@ def _looped(links: dict[str, list[list[str]]]) -> set[str]:
                 queue += after.get(n, ())
         return seen
     return {n for n in after if n in reach(n)}
+
+
+def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]:
+    seen, queue = set(), list(start)
+    while queue:
+        n = queue.pop()
+        if n not in seen:
+            seen.add(n)
+            queue += [x for nexts in links.get(n, []) for x in nexts]
+    return seen
+
+
+# Where a request can make it, and what its path then has. A path with an expression in it can be any.
+_MADE_AT = ((TASK, "hubapi.com", "task|engagement"), (TASK, "hubspot.com", "task|engagement|webhook"), (MESSAGE, "slack.com", "chat|services|triggers|workflows|files"), (ENROLL, "lemlist.com", "lead"))
+
+
+def _makes(node: dict) -> frozenset[str]:
+    """Which of the things that are never made twice this node can make. Where that cannot be read: all of them."""
+    kind, p, every = _kind(node), _parameters(node), frozenset(CREATES)
+    what, how = str(p.get("resource") or ""), str(p.get("operation") or "")
+    if kind == "hubspot":
+        return frozenset({TASK}) if what in ("engagement", "task") or what.startswith("=") else frozenset()
+    if kind == "slack":
+        return frozenset({MESSAGE}) if what in ("", "message") and how not in ("search", "getPermalink", "delete") or what.startswith("=") else frozenset()
+    if kind == "lemlist":
+        return frozenset({ENROLL}) if what == "lead" or what.startswith("=") else frozenset()
+    if kind == "httpRequest":
+        if _fetches(node):
+            return frozenset()
+        url = re.match(r"=?\s*https?://([^/{}\s?#]+)([/?#].*|$)", str(p.get("url") or ""), re.I | re.S)
+        if not url:
+            return every
+        name, path = url[1].rpartition("@")[2].partition(":")[0].lower(), url[2]
+        return frozenset(made for made, of, words in _MADE_AT if (name == of or name.endswith("." + of)) and re.search(rf"{words}|\{{\{{", path, re.I))
+    if kind in ("executeWorkflow", "executeCommand", "ssh"):
+        return every
+    own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
+    return every if "langchain" in own else frozenset(made for made, of in ((TASK, "hubspot"), (MESSAGE, "slack"), (ENROLL, "lemlist")) if of in own) if not kind else frozenset()
+
+
+def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], steps: dict[str, Step]) -> dict[str, dict[str, frozenset[str]]]:
+    """Where the workflow handles a failure itself. Such a way can have made the task, or sent the message, in other words than the
+    policy says. It begins at the error output of the step, or at one output of a later IF that not everything goes through."""
+    out: dict[str, dict[str, frozenset[str]]] = {}
+    for name, step in steps.items():
+        node = nodes.get(name)
+        if node is None or step.state == REPORTED_SUCCESS:
+            continue
+        ways, after = links.get(name, []), _behind(links, [x for nexts in links.get(name, []) for x in nexts])
+        only: set[str] = set()
+        if len(ways) > 1 and (node.get("onError") == "continueErrorOutput" or _kind(node) in ("httpRequest", *_WRITERS, "lemlist", *_OPAQUE)):       # these have one output of their own
+            only |= _behind(links, ways[-1]) - _behind(links, [x for nexts in ways[:-1] for x in nexts])
+        for b in after:
+            if _kind(nodes.get(b, {})) in ("if", "switch", "filter"):
+                each = [_behind(links, nexts) for nexts in links.get(b, []) if nexts]
+                only |= set().union(*each) - (set.intersection(*each) if len(each) > 1 else set())
+        found = {n: _makes(nodes[n]) for n in only if n in nodes and n != name}
+        for s in {name} | after:
+            for n, makes in found.items():
+                if n != s:
+                    out.setdefault(s, {})[n] = makes
+    return out
 
 
 def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
@@ -400,6 +462,8 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.several = _several(workflow, runs, one)
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
+        ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
+        ex.instead = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), ex.steps)
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
         for n in nodes:

@@ -97,6 +97,11 @@ class Detected:
     left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
     confirmed: set[str] = field(default_factory=set)                # successful executions of which every outcome is there, also from earlier looks
 
+    @property
+    def refused(self) -> dict[str, dict[str, int]]:
+        """For each execution, how many items were refused at which step in front of the one that lists the leads. Nobody knows more about them."""
+        return {ex.id: (ex.whole or ex).refused for r in self.results if ((ex := r.execution).whole or ex).refused}
+
 
 DECIDED, UNSETTLED, IN_USE = "decided", "unsettled", "in_use"
 PATIENCE = timedelta(hours=1)            # how long after its start an execution waits for what cannot be read, before the rest is proposed
@@ -151,6 +156,7 @@ class RecoveryService:
         at = engine.clock()
         results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success or policy.check_successful, confirmed)
         fine = {rows[0].execution.id for rows in _by_execution(results) if rows[0].execution.status == "success"
+                and not (rows[0].execution.whole or rows[0].execution).refused          # a lead that never got to the list is in no finding
                 and all(r.findings and all(f.verification == COMPLETE for f in r.findings) for r in rows)}
         fine -= set(self.ledger.unclear()) if fine else set()
         return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})

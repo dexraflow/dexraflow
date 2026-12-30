@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 import pytest
-from batch_world import BatchWorld
+from batch_world import REFUSED, BatchWorld, Flow, lead, refused_in_front
 from recovery_world import ERROR_429, LEAD, NODES, T0, World
 
 from dexraflow.recovery import ledger as L
@@ -138,3 +138,123 @@ def test_a_policy_without_the_switch_keeps_its_digest(tmp_path):
     before = w.policy.digest
     w.edit("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
     assert w.policy.digest != before
+
+
+def test_a_run_with_a_lead_that_never_got_to_the_list_is_not_confirmed(tmp_path):
+    w = BatchWorld(tmp_path)
+    w.edit("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    w.edit("lead: Split leads", "lead: Score lead")
+    refused_in_front(w, "success")
+    found = service(w).detect(w.policy)
+    assert all(f.verification == "VERIFIED_COMPLETE" for r in found.results for f in r.findings) and len(found.results) == 3
+    assert found.confirmed == set() and found.refused == {"7001": {"Enrich": 1}}
+
+
+# ------------------------------------------------------------ the workflow handled the failure itself
+LINE = ("Create contact", "Update qualification", "Assign owner", TASK_STEP := "Create follow-up task")
+HTTP = "httpRequest"
+
+
+def handled(tmp_path, kind=HTTP, parameters=None, way="error output", subject="Call this new lead today", there=False, fails=TASK_STEP):
+    """Two leads. A step refuses the second one, and the workflow goes on to another step for it. n8n calls the run successful."""
+    w = BatchWorld(tmp_path)
+    w.edit("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    leads, ids, before = [lead(1), lead(2)], [{"id": "1001"}, {"id": "1002"}], "Score lead"
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), *((s, HTTP) for s in LINE), ("Failed?", "if"), ("Fallback", kind),
+             Fallback={"parameters": parameters or {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/tasks"}},
+             **{fails.replace(" ", "_").replace("-", "_"): {"onError": "continueErrorOutput" if way == "error output" else "continueRegularOutput"}})
+    f.link("Webhook", "Split leads", "Score lead", *LINE)
+    f.ran("Webhook", [{"body": {"leads": leads}}]).ran("Split leads", leads, "Webhook", pairs=[{"item": 0}] * 2).ran("Score lead", leads, "Split leads")
+    ok = 2
+    for s in LINE:
+        if s == fails and way == "error output":
+            f.ran(s, ids[:1], before)
+            f.data[s][0]["data"]["main"].append([{"json": {"error": REFUSED}, "pairedItem": {"item": 1}}])
+            f.link(s, "Fallback", output=1)
+            ok = 1
+        elif s == fails:
+            f.ran(s, [ids[0], {"error": REFUSED}], before)
+        else:
+            f.ran(s, ids[:ok], before)
+        before = s
+    if way == "error output":
+        f.ran("Fallback", [{"id": "77001"}], fails, output=1, pairs=[{"item": 0}])
+    else:
+        f.link(TASK_STEP, "Failed?", "Fallback")
+        f.ran("Failed?", [{"error": REFUSED}], TASK_STEP, pairs=[{"item": 1}])
+        f.ran("Fallback", [{"id": "77001"}], "Failed?")
+    f.into(w, 2)
+    w.n8n.executions["7001"] = f.raw(status="success")
+    w.write(1, leads[0], list(LINE[1:]))
+    w.write(2, leads[1], list(LINE[1:LINE.index(fails)]))
+    if there:
+        w.hubspot.add_task("1002", subject, at=T0 + timedelta(seconds=6))
+    return w
+
+
+def second(w):
+    """What is said about the task of the second lead."""
+    return next(f for r in service(w).detect(w.policy).results for f in r.findings if f.kind == TASK and r.execution.position == 2)
+
+
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("way", ["error output", "a later IF"])
+def test_a_task_that_the_workflow_made_in_another_way_is_not_made_again(tmp_path, way, there):
+    """In other words than the policy has. Also when it is gone by now: somebody can have removed it."""
+    w = handled(tmp_path, way=way, there=there)
+    f = second(w)
+    assert f.verification == UNKNOWN and f.human_required and not f.recoverable and "'Fallback'" in f.reason
+    s = service(w)
+    assert not s.propose_found(w.policy, s.detect(w.policy), "Dexraflow")
+
+
+def test_the_same_task_that_the_workflow_made_in_another_way_counts(tmp_path):
+    assert second(handled(tmp_path, subject="Follow up with the new lead", there=True)).verification == "VERIFIED_COMPLETE"
+
+
+@pytest.mark.parametrize("kind, parameters", [
+    ("hubspot", {"resource": "engagement", "type": "task"}), ("hubspot", {"resource": "={{ $json.what }}"}), ("executeWorkflow", {"workflowId": "9"}), (HTTP, {"method": "POST"}),
+    (HTTP, {"method": "POST", "url": "={{ $json.url }}"}), (HTTP, {"method": "POST", "url": "=https://api.hubapi.com/{{ $json.path }}"}), (HTTP, {"method": "POST", "url": "https://api.hubapi.com/engagements/v1/engagements"})])
+def test_a_way_that_can_have_made_the_task_leaves_it_to_a_person(tmp_path, kind, parameters):
+    f = second(handled(tmp_path, kind, parameters))
+    assert f.verification == UNKNOWN and not f.recoverable
+
+
+@pytest.mark.parametrize("kind, parameters", [
+    ("slack", {"operation": "post"}), ("googleSheets", {"operation": "append"}), ("hubspot", {"resource": "contact"}), (HTTP, {"method": "GET", "url": "https://api.hubapi.com/crm/v3/objects/tasks"}),
+    (HTTP, {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/contacts/search"}), (HTTP, {"method": "POST", "url": "https://hooks.example.com/tasks"}), (HTTP, {"method": "POST", "url": "https://hubapi.com.example.com/tasks"})])
+def test_a_way_that_only_tells_somebody_does_not_stop_the_recovery_and_is_shown(tmp_path, kind, parameters):
+    f = second(handled(tmp_path, kind, parameters))
+    assert f.verification == INCOMPLETE and f.recoverable
+    assert any("another way after a failure" in e and "'Fallback'" in e for e in f.evidence)
+
+
+def test_a_failure_before_the_step_can_lead_to_another_way_too(tmp_path):
+    """The owner could not be assigned, and what comes after an error output did all the rest."""
+    f = second(handled(tmp_path, fails="Assign owner"))
+    assert f.verification == UNKNOWN and not f.recoverable
+
+
+@pytest.mark.parametrize("answer", [{"id": "77001", "properties": {"hs_task_subject": "Follow up with the new lead"}}, {"body": {"id": "77001", "properties": {"hs_task_subject": "follow up with the new lead "}}},
+                                    {"engagement": {"id": 77001}, "metadata": {"subject": "Follow up with the new lead"}}])
+@pytest.mark.parametrize("says_so", [True, False])
+def test_a_task_that_any_step_says_it_made_is_not_made_again(tmp_path, answer, says_so):
+    """The step stands on the main line, so nothing about its place says that it is another way. Its answer does."""
+    w = BatchWorld(tmp_path)
+    leads, ids, before = [lead(1), lead(2)], [{"id": "1001"}, {"id": "1002"}], "Score lead"
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), *((s, HTTP) for s in LINE), ("Also", HTTP), Also={"parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/tasks"}},
+             **{TASK_STEP.replace(" ", "_").replace("-", "_"): {"onError": "continueRegularOutput"}})
+    f.link("Webhook", "Split leads", "Score lead", *LINE, "Also")
+    f.ran("Webhook", [{"body": {"leads": leads}}]).ran("Split leads", leads, "Webhook", pairs=[{"item": 0}] * 2).ran("Score lead", leads, "Split leads")
+    for s in LINE:
+        f.ran(s, [ids[0], {"error": REFUSED}] if s == TASK_STEP else ids, before)
+        before = s
+    f.ran("Also", [{"id": "1"}, answer if says_so else {"id": "77001", "properties": {"hs_task_subject": "Call them today"}}], TASK_STEP)
+    f.into(w, 2)
+    w.edit("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    w.n8n.executions["7001"] = f.raw(status="success")
+    w.write(1, leads[0], list(LINE[1:]))
+    w.write(2, leads[1], list(LINE[1:-1]))
+    found = second(w)
+    assert found.recoverable is not says_so
+    assert not says_so or found.verification == UNKNOWN and "another step, 'Also'" in found.reason

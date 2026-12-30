@@ -142,6 +142,8 @@ class Execution:
     rerouted: str = ""                   # a step that ran before a retry, and whose results would go another way in the workflow of today: see `items.rerouted`
     cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
+    makes: dict[str, frozenset[str]] = field(default_factory=dict)                   # step -> which of CREATES it can make
+    instead: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)      # step -> the steps that the workflow goes to only after a failure there or before it -> what each can have made instead
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any

@@ -1,8 +1,44 @@
 """The scorecard, from stored history."""
 from datetime import timedelta
 
+import pytest
+
+from dexraflow import audit
+from dexraflow.capabilities import ConnectorError
 from dexraflow.scorecard import render, weekly, write_html
+from dexraflow.sources.hubspot_forms import HubSpotForms
+from dexraflow.storage import SqliteStorage
 from tests.conftest import NOW, ago
+
+
+@pytest.mark.parametrize("second_name, expected", [
+    ("Pricing", ("Demo request", "Pricing")),
+    ("Demo request", ("Demo request (f1)", "Demo request (f2)")),
+    (None, ("Demo request", "HubSpot form f2")),
+])
+def test_run_and_audit_store_the_same_hubspot_form_names(world, tmp_path, second_name, expected):
+    def form_name(form_id):
+        if form_id == "f1":
+            return "Demo request"
+        if second_name is None:
+            raise ConnectorError("Cannot read the form name")
+        return second_name
+
+    world.rules["hubspot_form_ids"] = ["f1", "f2"]
+    world.crm.form_name = form_name
+    world.crm.form_submissions = lambda form_id, since, until: [
+        {"email": f"{form_id}@example.com", "submitted_at": ago(5), "source": "HubSpot form", "values": {}}
+    ]
+    world.source = HubSpotForms()
+    world.run()
+    audit_storage = SqliteStorage(tmp_path / "audit.db")
+    audit.run_audit(world.crm, [HubSpotForms()], audit_storage, world.rules, now=NOW)
+
+    for storage in (world.storage, audit_storage):
+        assert {r["email"]: r["source"] for r in storage.list_leads()} == {
+            "f1@example.com": expected[0], "f2@example.com": expected[1]}
+        groups = weekly(storage, world.rules, NOW)["by_form"]
+        assert {g["name"]: g["requests"] for g in groups} == {name: 1 for name in expected}
 
 
 def test_scorecard_numbers_and_text(world):

@@ -102,3 +102,43 @@ class BatchWorld(World):
         """Has this lead everything, once?"""
         cid = str(1000 + i)
         return (self.hubspot.value(cid, "lead_score"), self.hubspot.value(cid, "hubspot_owner_id"), len(self.tasks_of(cid))) == (str(50 + i % 50), "101", 1)
+
+
+class Flow:
+    """An execution of any workflow, step by step, for shapes that a straight line of steps does not have."""
+    def __init__(self, *nodes, **settings):
+        self.nodes, self.links, self.data, self.k = [], {}, {}, 0
+        for name, kind in nodes:
+            more = settings.get(name.replace(" ", "_").replace("-", "_"), {})
+            self.nodes.append({"name": name, "type": f"n8n-nodes-base.{kind}", "typeVersion": 3, "parameters": {"method": "POST"} if kind == "httpRequest" else {}, **more})
+
+    def link(self, *names, output=0):
+        for a, b in zip(names, names[1:]):
+            outs = self.links.setdefault(a, {"main": []})["main"]
+            outs += [[] for _ in range(output + 1 - len(outs))]
+            outs[output].append({"node": b, "type": "main", "index": 0})
+        return self
+
+    def ran(self, name, items, source=None, run=0, output=0, pairs=None, on=0, **row):
+        """`items` were handed on over the output `on`, item i made from item i of `source`, or as `pairs` say."""
+        out = None if items is None else [{"json": x, **({} if pairs == "none" else {"pairedItem": pairs[i] if pairs else {"item": i}})} for i, x in enumerate(items)]
+        self.data.setdefault(name, []).append({
+            "startTime": int((T0 + timedelta(seconds=self.k / 100)).timestamp() * 1000), "executionTime": 4, "executionIndex": self.k, "executionStatus": "success",
+            "source": [{"previousNode": source, "previousNodeRun": run, "previousNodeOutput": output}] if source else [],
+            **({} if out is None else {"data": {"main": [[] for _ in range(on)] + [out]}}), **row})
+        self.k += 1
+        return self
+
+    def fails(self, name, source, item, run=0, output=0, error=REFUSED):
+        return self.ran(name, None, source, run, output, executionStatus="error", error={**error, "context": {"itemIndex": item}})
+
+    def raw(self, eid="7001", status="error"):
+        return {"id": eid, "workflowId": "lead_qualification", "status": status, "finished": status == "success", "mode": "webhook", "retryOf": None, "retrySuccessId": None,
+                "startedAt": T0.isoformat(), "stoppedAt": (T0 + timedelta(seconds=8)).isoformat(), "workflowVersionId": "v1",
+                "workflowData": {"id": "lead_qualification", "name": "Lead qualification", "nodes": self.nodes, "connections": self.links}, "data": {"resultData": {"runData": self.data}}}
+
+    def into(self, world, n=4):
+        for i in range(1, n + 1):
+            world.hubspot.add_contact(str(1000 + i), T0 + timedelta(seconds=3), email=f"lead{i}@example.com")
+        world.n8n.executions["7001"] = self.raw()
+        return world

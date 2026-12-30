@@ -547,11 +547,13 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
     if a.action in ("reject", "cancel"):
         done = many.close(n, by, text(a.reason or ""), cancel=a.action == "cancel")
         word = "cancelled" if a.action == "cancel" else "rejected"
-        left = sum(p["status"] == L.APPLYING for p in many.plans(batch))
-        out(json.dumps({"batch": f"RB-{n}", word: [f"RP-{x}" for x in done], "started": left}) if a.json else
+        now = many.plans(batch)
+        left, still = (sum(p["status"] == s for p in now) for s in (L.APPLYING, L.APPROVED))
+        out(json.dumps({"batch": f"RB-{n}", word: [f"RP-{x}" for x in done], "started": left, "approved": still}) if a.json else
             f"RB-{n}: {ui.plural(len(done), 'plan')} {word}. Nothing was written for {'it' if len(done) == 1 else 'them'}."
-            + (f" {ui.plural(left, 'plan')} was started before: look at it with `dexraflow recovery show RB-{n}`, and close it by its own id." if left else ""))
-        return 0
+            + (f" {ui.plural(left, 'plan')} was started before: look at it with `dexraflow recovery show RB-{n}`, and close it by its own id." if left else "")
+            + (f" {ui.plural(still, 'plan')} {'is' if still == 1 else 'are'} approved and can still be applied. To stop that: dexraflow recovery cancel RB-{n}" if still else ""))
+        return 1 if still and not done else 0
     if a.action == "approve":
         confirm = a.confirm
         if confirm is None:
@@ -608,6 +610,10 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
             out(ui.next_line(f"dexraflow recovery apply RB-{n}", f"go on with the {ui.plural(r['left'], 'lead')} left. What was sent and not verified is only read"))
         out(_scope(list(dict.fromkeys(x for p in now for x in _written(p["body"])))))
     states = {x["status"] for x in r["rows"]}
+    if not states:                                  # nothing was approved and open: how the batch stands
+        states = {p["status"] for p in now} - {L.REJECTED, L.CANCELLED}
+        if states <= {L.WAITING, *OK}:
+            return EXIT_FOUND if L.WAITING in states else 0
     by_limit = r["stopped"].startswith("the limit of")
     if states - {*OK, L.UNRESOLVED, L.APPLYING} or r["stopped"] and not by_limit:
         return 1
@@ -735,8 +741,9 @@ def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     if waiting:
         out("\n" + ui.heading("Open plans"))
         for b, theirs in batches:
-            next_ = "approve" if any(p["status"] == L.WAITING for p in theirs) else "apply"
-            out(f"  RB-{b['id']}  {_stand(theirs)}: dexraflow recovery {next_} RB-{b['id']}")
+            late = all(p["status"] == L.APPROVED and parse_ts(p["approval"]["expires_at"]) <= ledger.now() for p in theirs)
+            next_ = "show" if late else "approve" if any(p["status"] == L.WAITING for p in theirs) else "apply"
+            out(f"  RB-{b['id']}  {_stand(theirs)}{', but the approval expired' if late else ''}: dexraflow recovery {next_} RB-{b['id']}")
         for p in waiting:
             if p["id"] in taken:
                 continue

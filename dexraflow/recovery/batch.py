@@ -13,7 +13,7 @@ from ..errors import DexraflowError
 from ..util import parse_ts
 from . import classify as c
 from . import ledger as L
-from .destinations import AUTH, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE
+from .destinations import AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE
 from .engine import RecoveryEngine, Refused
 from .model import COMPLETE, CONFLICTED, NONE, digest
 from .policy import Policy
@@ -22,9 +22,10 @@ from .reconcile import Reconciliation
 # What a lead is, after looking
 FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE = "complete", "recoverable", "invalid_data", "conflict", "unknown"
 STATES = (FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE)
-FOR_ALL = (AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE, REFUSED)      # the next lead would meet the same
+FOR_ALL = (AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE)      # the next lead would meet the same
 IN_A_ROW = 3                    # this many leads that could not be done, one after the other, have one cause
 OK = (L.DONE, L.NOT_NEEDED)
+PUT_OFF = "lead_put_off"
 
 
 def state_of(result: Reconciliation) -> str:
@@ -100,7 +101,7 @@ class Batches:
         for p in self.plans(self.ledger.batch(batch_id)):
             if p["status"] in start:
                 try:
-                    self.engine.reject(p["id"], by, why, cancel=cancel)
+                    self.engine.reject(p["id"], by, why, cancel=cancel, started=False)
                     done.append(p["id"])
                 except DexraflowError as e:         # another command was faster
                     if e.code != "DX602":
@@ -112,7 +113,7 @@ class Batches:
         engine, out = self.engine, []
         engine._kept = {}
         try:
-            for p in self.plans(self.ledger.batch(batch_id)):
+            for p in sorted(self.plans(self.ledger.batch(batch_id)), key=lambda p: p["status"] == L.WAITING):        # `apply` starts with what is approved
                 if p["status"] in (L.APPROVED, L.APPLYING, L.WAITING) and (limit is None or len(out) < limit):
                     _, rows, problem = engine.check_apply(p["id"])
                     out.append({**_lead(p), "status": p["status"], "problem": problem, "actions": rows})
@@ -123,12 +124,14 @@ class Batches:
     def apply(self, batch_id: int, limit: int | None = None, tell: Callable[[dict], None] = lambda row: None) -> dict:
         """Apply the approved plans, one lead after the other. Returns {rows, stopped, left}.
 
-        `limit` is how many leads may be started. It stops early when the reason is not the lead: a
+        `limit` is how many leads may be started. A lead that could not be started keeps its approval, and
+        comes after the others in the next run. It stops early when the reason is not the lead: a
         refused key, a rate limit, an outage, or several leads in a row that could not be done. What
         it did not get to stays approved until the approval ends, and the next run goes on from there."""
         engine, rows, stopped, bad = self.engine, [], "", 0
         batch = self.ledger.batch(batch_id)
         todo = [p["id"] for p in self.plans(batch) if p["status"] in (L.APPROVED, L.APPLYING)]
+        todo.sort(key=lambda n: sum(e["event"] == PUT_OFF for e in self.ledger.events(n)))
         if not todo:
             return {"rows": [], "stopped": "", "left": 0}
         self.ledger.event("batch_started", batch=batch_id, leads=len(todo))
@@ -144,7 +147,7 @@ class Batches:
                     rows.append(row)
                     tell(row)
                     continue
-                if limit is not None and sum(r["status"] != L.EXPIRED for r in rows) >= limit:
+                if limit is not None and sum(bool(r["results"]) for r in rows) >= limit:
                     stopped = f"the limit of {limit} for this run is reached"
                     break
                 engine.refused, busy = "", False
@@ -159,7 +162,9 @@ class Batches:
                         stopped = str(e)            # it was not about this lead
                 rows.append(row)
                 tell(row)
-                bad = bad if busy else 0 if row["status"] in OK else bad + 1
+                if row["status"] in (L.APPROVED, L.APPLYING):
+                    self.ledger.event(PUT_OFF, n)
+                bad = bad if busy or row["status"] == L.NOT_NEEDED else 0 if row["status"] in OK else bad + 1
                 if row["status"] not in OK and engine.refused in FOR_ALL:
                     stopped = stopped or row["why"]
                 if bad >= IN_A_ROW:

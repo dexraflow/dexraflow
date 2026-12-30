@@ -67,7 +67,7 @@ def causes(result: Reconciliation, ledger: Ledger, since: datetime) -> dict[tupl
         return {}
     kinds = {f.step: f.kind for f in result.findings if f.kind in PLACE}
     out = {(s.name, c.classify_step(s, kinds.get(s.name, ""))[0]): e for e in sorted((ex, *(e for e in ex.earlier if e.started_at and e.started_at >= since)), key=_age)
-           for s in e.steps.values() if s.state == FAILED}
+           for s in (*(e.whole or e).steps.values(), *e.steps.values()) if s.state == FAILED}
     for f in result.findings:       # n8n called it a success, and HubSpot showed that it was not
         if f.execution_state != REPORTED_SUCCESS:
             continue

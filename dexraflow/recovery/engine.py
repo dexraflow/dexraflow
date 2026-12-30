@@ -6,6 +6,7 @@ plan a person approved. It repairs the CRM outcome. It never resumes or retries 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,11 +18,11 @@ from . import classify as c
 from . import ledger as L
 from . import policy as policies
 from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, target_of, words_of)
+from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
+                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
-from .items import Split, addresses, split
+from .items import Split, address_of, addresses, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -115,7 +116,10 @@ class RecoveryEngine:
         if self._kept is None:
             return self._evidence(execution_id)
         if execution_id not in self._kept:
-            self._kept[execution_id] = self._evidence(execution_id)
+            found = self._evidence(execution_id)
+            if not found.readable:                  # n8n may answer again for the next lead
+                return found
+            self._kept[execution_id] = found
         return self._kept[execution_id]
 
     def split(self, policy: Policy, execution: Execution) -> Split | None:
@@ -125,7 +129,8 @@ class RecoveryEngine:
         if execution.leads is not None:
             return execution.leads
         step, path = policy.sources[policy.correlation.source], policy.correlation.path
-        out = split(execution, step, path)
+        size = len(execution.step(step).items)
+        out = split(execution, step, path) if size <= policy.max_batch_size else Split(size=size)
         if out.size <= 1:
             return None
         if out.size > policy.max_batch_size:
@@ -140,15 +145,39 @@ class RecoveryEngine:
                     lead.earlier.append(e)
                 else:
                     lead.readable, lead.why_unreadable = False, f"it is a retry, and what execution {e.id} did for this lead cannot be told"
+        self._mark_the_same(policy, execution, out)
         execution.leads = out
         return out
+
+    @staticmethod
+    def _mark_the_same(policy: Policy, execution: Execution, out: Split) -> None:
+        """Two leads can lead to one contact, by a second address of it, and a message can name only their company."""
+        plain = lambda value: " ".join(str(value).split()).casefold()     # noqa: E731
+        listed = lambda ref: Counter(plain(at_path(i, ref.path)) for i in execution.step(policy.sources[ref.source]).items)     # noqa: E731
+        contacts, told = listed(policy.subject_ref), Counter()             # of all items, also those whose lead is not clear
+        around = listed(policy.message.about) if policy.message else Counter()
+        about: list[tuple[Execution, str]] = []
+        for lead in out.leads:
+            try:
+                lead.same_contact = contacts[plain(subject_of(policy, lead))] > 1
+            except Unresolved:
+                pass
+            try:
+                if policy.message:
+                    about.append((lead, plain(value_of(policy.message.about, policy, lead))))
+                    told[about[-1][1]] += 1
+            except Unresolved:
+                pass
+        for lead, words in about:
+            lead.same_about = max(told[words], around[words]) > 1
 
     def lead(self, policy: Policy, execution: Execution, item: str) -> Execution:
         """The part of the execution that is about this lead."""
         found = self.split(policy, execution) if item else None
         if not item:
             return execution
-        return next((x for x in found.leads if x.item == item), None) if found and execution.readable else None or replace(
+        mine = next((x for x in found.leads if x.item == item), None) if found and execution.readable else None
+        return mine or replace(
             execution, item=item, readable=False, why_unreadable=execution.why_unreadable or found and found.problem or "it does not show this lead any more")
 
     def _evidence(self, execution_id: str) -> Execution:
@@ -337,8 +366,8 @@ class RecoveryEngine:
                     doubt.append(e.id)
                 continue
             added = c.added_lead(step)
-            if not added and not c.may_have_added(step):
-                continue                        # it never ran, or was clearly refused
+            if not added and not c.may_have_added(step) and not (step.batch and step.state == FAILED and not step.items):
+                continue                        # it never ran, or was clearly refused. An error of several items is about one of them
             if step.state == REPORTED_SUCCESS and step.items:
                 here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
                 whom = {str(x.get("email") or "").strip().casefold() for x in here}
@@ -367,7 +396,19 @@ class RecoveryEngine:
                     return str(value_of(ref, policy, mine)).strip().casefold() == str(value_of(ref, policy, other)).strip().casefold()
             except Unresolved:
                 pass
-        return None
+        return RecoveryEngine._among(policy, mine, other)
+
+    @staticmethod
+    def _among(policy: Policy, mine: Execution, other: Execution) -> bool | None:
+        """Is this run's one lead in the list of the other run?"""
+        if policy.max_batch_size == 1 or not policy.correlation:
+            return None
+        found = addresses(other, policy.sources[policy.correlation.source], policy.correlation.path)
+        try:
+            us = address_of(value_of(policy.correlation, policy, mine))
+        except Unresolved:
+            return None
+        return us in found if us and found is not None else None
 
     @staticmethod
     def _has_lead(policy: Policy, lead: Execution, other: Execution) -> bool | None:
@@ -458,6 +499,10 @@ class RecoveryEngine:
 
     @staticmethod
     def _same_subject(policy: Policy, execution: Execution, subject: str, other: Execution) -> bool | None:
+        if policy.max_batch_size > 1:           # a contact can have several addresses
+            ref = policy.subject_ref
+            if subject.casefold() in {str(at_path(i, ref.path)).strip().casefold() for i in other.step(policy.sources[ref.source]).items}:
+                return True
         if execution.item:
             return RecoveryEngine._has_lead(policy, execution, other)
         try:
@@ -470,7 +515,7 @@ class RecoveryEngine:
                 return mine == theirs
             except Unresolved:
                 pass
-        return None
+        return RecoveryEngine._among(policy, execution, other)
 
     def detect(self, policy: Policy, lookback_hours: int, limit: int, include_success: bool = False) -> tuple[list[Reconciliation], bool]:
         """Every unfinished outcome among recent executions, and whether the list was complete."""
@@ -614,10 +659,10 @@ class RecoveryEngine:
             self.ledger.set_recovery(a["key"], APPROVED)
         return self.ledger.plan(plan_id)
 
-    def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False) -> dict:
-        """Reject a proposal, or cancel an approval that was not applied yet."""
+    def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False, started: bool = True) -> dict:
+        """Reject a proposal, or cancel an approval that was not applied yet. `started`: also close one that was interrupted."""
         plan = self.ledger.plan(plan_id)
-        if cancel and plan["status"] == L.APPLYING:
+        if cancel and started and plan["status"] == L.APPLYING:
             return self._give_up(plan, by, why)
         to, start = (L.CANCELLED, (L.WAITING, L.APPROVED)) if cancel else (L.REJECTED, (L.WAITING,))
         if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), by=by):

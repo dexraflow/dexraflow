@@ -20,7 +20,7 @@ from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.items import split
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, ENROLL, FAILED, INCOMPLETE, MESSAGE, NOT_EXECUTED, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, operation_key
 from dexraflow.recovery.n8n import normalize
-from dexraflow.testing.recovery_sim import AFTER, CRASH, Crash, Fault
+from dexraflow.testing.recovery_sim import AFTER, BEFORE, CRASH, Crash, Fault
 
 DATA = Path(__file__).parent / "data" / "n8n"
 UPD, OWN, TSK = STEPS[1:]
@@ -239,8 +239,11 @@ def test_nothing_is_written_for_a_batch_nobody_approved(w):
     w.batch(3, wrote=[])
     batch = w.proposed()
     assert w.batches().apply(batch["id"])["rows"] == [] and not w.hubspot.writes
-    with pytest.raises(Refused):
-        w.batches().approve(batch["id"], "Sam Sample", "0" * 12)
+    many = w.batches()
+    for seen in ("", many.code(batch)[0][:1], many.code(batch)[0][:11], "0" * 12):
+        with pytest.raises(Refused):
+            many.approve(batch["id"], "Sam Sample", seen)
+    assert {p["status"] for p in many.plans(batch)} == {L.WAITING}
 
 
 def test_the_same_look_gives_the_same_batch(w):
@@ -294,13 +297,25 @@ def test_a_batch_that_was_killed_goes_on_with_the_leads_that_are_left(w, path):
     assert all(w.whole(i) for i in range(1, 5))
 
 
-def test_a_lost_answer_leaves_one_lead_open_and_does_not_send_twice(w):
+def test_a_task_whose_answer_was_lost_is_found_by_its_marker(w):
     w.batch(4, wrote=[])
     batch = w.approved_batch()
     w.hubspot.faults.append(Fault("POST", "objects/tasks", AFTER))
     r = w.batches().apply(batch["id"])
     assert r["rows"][0]["status"] == L.DONE and all(w.whole(i) for i in range(1, 5))        # found by its marker
     assert len(w.hubspot.tasks) == 4
+
+
+def test_a_create_that_got_no_answer_and_is_not_found_is_never_sent_again_and_the_others_go_on(w):
+    w.batch(4, wrote=[])
+    batch = w.approved_batch()
+    w.hubspot.faults.append(Fault("POST", "objects/tasks", BEFORE))
+    r = w.batches().apply(batch["id"])
+    assert [x["status"] for x in r["rows"]] == [L.UNRESOLVED] and r["left"] == 3 and r["stopped"]
+    r = w.batches().apply(batch["id"])
+    assert [(x["lead"], x["status"]) for x in r["rows"]] == [(2, L.DONE), (3, L.DONE), (4, L.DONE)]
+    assert [len(w.tasks_of(1000 + i)) for i in range(1, 5)] == [0, 1, 1, 1] and sum(m == "POST" for m, _ in w.hubspot.writes) == 4
+    assert not {f.kind: f for f in w.survey()[0].findings}[TASK].recoverable
 
 
 @pytest.mark.parametrize("status, times", [(403, 1), (401, 1), (429, 9)])
@@ -408,6 +423,29 @@ def test_a_retry_of_a_batch_is_the_same_operation_for_each_lead(w):
     assert all(w.whole(i) for i in range(1, 5))
 
 
+@pytest.mark.parametrize("change", ["", "no detail", "no address"])
+def test_a_retry_that_fails_earlier_does_not_forget_what_the_first_run_may_have_created(w, change):
+    first = w.batch(leads=[lead(1), lead(2), {**lead(3), **({"email": ""} if change == "no address" else {})}], fails=(2,), at=TSK, wrote=[1])
+    if change == "no detail":
+        first["data"] = None
+    w.batch(3, eid="7005", fails=(2,), at=UPD, started=T0 + timedelta(minutes=2), retryOf="7001", wrote=[])
+    tasks = {r.execution.position: f for r in w.survey("7005") for f in r.findings if f.kind == TASK}
+    assert not tasks[3].recoverable and tasks[3].verification == UNKNOWN
+    assert not change or not tasks[3].changes
+
+
+def test_another_retry_of_the_same_run_counts_too(w):
+    """It comes from the list of executions, whose records are otherwise not kept."""
+    later = lambda n: {"started": T0 + timedelta(minutes=n), "retryOf": "7001"}     # noqa: E731
+    w.batch(3, fails=(1,), at=UPD, wrote=[])
+    w.batch(3, eid="7004", fails=(2,), at=TSK, wrote=[1], **later(1))
+    w.batch(3, eid="7005", fails=(2,), at=UPD, wrote=[], **later(2))
+    tasks = {r.execution.position: f for r in w.survey("7005") for f in r.findings if f.kind == TASK}
+    assert tasks[3].verification == UNKNOWN and not tasks[3].recoverable
+    listed = w.engine(writes=False).source.executions("lead_qualification", T0 - timedelta(hours=1), 50).executions
+    assert {e.id: bool(e.raw) for e in listed} == {"7001": False, "7004": True, "7005": True}
+
+
 def test_a_retry_inherits_what_the_first_run_may_have_created_lead_by_lead(w):
     w.batch(3, fails=(2,), at=TSK, wrote=[1])                    # lead 3's task may be on its way
     w.batch(3, eid="7005", fails=(2,), at=TSK, started=T0 + timedelta(minutes=2), retryOf="7001", wrote=[])
@@ -480,7 +518,7 @@ def test_the_whole_way_on_the_command_line(w):
     code, said = look(w, "plan")
     assert code == 0 and "RB-1: plans for 2 of 4 leads" in said and 'lead_score: empty -> "52"' in said and "approve RB-1" in said
     assert run(w, "approve", "RB-1", say="no")[0] == 1 and not w.hubspot.writes
-    assert run(w, "apply", "RB-1")[0] == 0 and not w.hubspot.writes
+    assert run(w, "apply", "RB-1")[0] == cli.EXIT_FOUND and not w.hubspot.writes         # they wait for a decision
     assert "2 plans approved" in run(w, "approve", "RB-1")[1]
     code, said = run(w, "apply", "RB-1", "--dry-run")
     assert code == 0 and "2 of 2 open plans would be applied" in said and not w.hubspot.writes

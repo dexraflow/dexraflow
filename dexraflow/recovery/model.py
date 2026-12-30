@@ -138,6 +138,7 @@ class Execution:
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
@@ -152,6 +153,9 @@ class Execution:
     item: str = ""                       # which lead: a digest of the address, never the address itself
     address: str = ""                    # in memory only
     position: int = 0                    # its place in the batch, from 1
+    once: set[str] = field(default_factory=set)               # steps the workflow does one time for all leads together
+    same_contact: bool = False           # another lead of the batch leads to the same contact
+    same_about: bool = False             # a message could not say which of two leads it is about
     of: int = 0                          # how many leads the batch has
     whole: "Execution | None" = field(default=None, repr=False, compare=False)
     leads: Any = field(default=None, repr=False, compare=False)               # of the whole execution: what `items.split` made of it

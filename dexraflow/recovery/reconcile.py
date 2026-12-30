@@ -213,6 +213,9 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.object_id, out.subject_problem = None, "the contact that n8n's record leads to has another email address in HubSpot than this lead"
         return all_unknown(out.subject_problem)
 
+    if execution.same_contact:
+        return all_unknown("another lead of the batch leads to the same contact, so it is not clear which values it should have")
+
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
 
@@ -230,8 +233,12 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         except Unresolved as e:
             out.findings.append(finding(kind, UNKNOWN, f"what should be there is not known: {e.why}", e.failure_class))
             continue
+        if kind == MESSAGE and execution.same_about:
+            out.findings.append(finding(kind, UNKNOWN, "another lead of the batch has the same `message.about`, so no message can say which of them it is about", c.UNSUPPORTED, expected=expected))
+            continue
         cls, ambiguous = c.classify_step(step, kind)
-        ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name), kind)[1] for e in execution.earlier)     # a retry inherits every doubt
+        ambiguous |= execution.reuses_old_steps or any(
+            c.classify_step(e.step(step.name), kind)[1] or e.step(step.name).batch and e.step(step.name).state == FAILED for e in execution.earlier)     # a retry inherits every doubt, and an error of several items is about one of them
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
         detail = ""
         try:
@@ -254,7 +261,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             if step.name not in execution.steps and step.name not in execution.due and not maybe:
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                f.reason = f"{place(kind)} shows it is missing, but the workflow does this step once for all leads together, not for each" if step.name in execution.once else f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
                     f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []

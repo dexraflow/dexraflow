@@ -165,7 +165,12 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
             "What was done is still known, so nothing is repeated.")
         return 0
     if a.action == "history":
-        rows = engine.ledger.events(plan_id(a.target) if a.target else None)
+        rb = batch_id(a.target)
+        if rb is None:
+            rows = engine.ledger.events(plan_id(a.target) if a.target else None)
+        else:
+            theirs = set(engine.ledger.batch(rb)["plans"])
+            rows = [e for e in engine.ledger.events() if e["plan"] in theirs or e.get("batch") == rb]
         out(json.dumps(rows, indent=2) if a.json else "\n".join(_event(e) for e in rows) or "Nothing has happened yet.")
         return 0
     return cmd_status(engine.ledger, a.json, out) if a.action == "status" else cmd_report(engine.ledger, a.json, out)
@@ -266,13 +271,19 @@ def _counted(found: dict[str, int]) -> str:
 
 def _batch_json(results: list) -> dict:
     ex = results[0].execution
-    return {"execution": ex.id, "workflow": ex.workflow_id, "leads": len(results), "counts": counts(results), "records": [_as_json(r) for r in results]}
+    return {"execution": ex.id, "workflow": ex.workflow_id, "leads": len(results), "counts": counts(results), "refused_before_the_list": _refused(ex), "records": [_as_json(r) for r in results]}
+
+
+def _refused(ex: Execution) -> dict[str, int]:
+    return ex.whole.leads.refused if ex.whole and ex.whole.leads else {}
 
 
 def _batch_found(results: list, out: Out) -> None:
     ex, seen = results[0].execution, _seen([f.kind for r in results for f in r.findings])
     out(ui.verdict(f"n8n execution {text(ex.id)} ({ex.status}) handled {len(results)} leads: {_counted(counts(results))}.",
-                   ui.GOOD if counts(results)[FINE] == len(results) else ui.WARN))
+                   ui.GOOD if counts(results)[FINE] == len(results) and not _refused(ex) else ui.WARN))
+    for step, n in _refused(ex).items():
+        out(f"{ui.plural(n, 'item')} {'was' if n == 1 else 'were'} refused at {text(step)!r}, in front of the step that lists the leads. Check in n8n that no lead is missing here.")
     for r in results:
         if state_of(r) != FINE:
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
@@ -472,11 +483,16 @@ def _stand(plans: list[dict]) -> str:
     return ", ".join(f"{n} {STANDS_AT[s]}" for s, n in progress(plans).items())
 
 
+def _in_part(plans: list[dict]) -> list[dict]:
+    """The plans that leave something of their lead to a person."""
+    return [p for p in plans if p["body"].get("remaining")]
+
+
 def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int, list[str]] | None = None) -> list[str]:
     """Every value that would be written, lead by lead. What holds for all of them is said once."""
     out = [ui.heading(f"RB-{batch['id']}: plans for {len(plans)} of {ui.plural(batch['leads'], 'lead')}"),
            f"  {'Workflow':<18} {text(batch['name'] or batch['workflow'])} ({text(batch['workflow'])}), n8n execution {text(batch['execution'])}",
-           f"  {'Policy':<18} {batch['policy']}", f"  {'When planned':<18} {_counted(batch['counts'])}", f"  {'Now':<18} {_stand(plans)}"]
+           f"  {'Policy':<18} {batch['policy']}", f"  {'When planned':<18} {_counted(batch['counts'])}" + (f". {part} of the plans can do only a part" if (part := len(_in_part(plans))) else ""), f"  {'Now':<18} {_stand(plans)}"]
     whole = [p for p in plans if not p["body"].get("purged")]
     if whole:
         out.append(f"  {'Account':<18} HubSpot {whole[0]['body']['record']['account']}")
@@ -610,7 +626,7 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
     r = many.apply(n, a.max_leads, (lambda row: None) if a.json else tell)
     now = many.plans(batch)
     if a.json:
-        out(json.dumps({"batch": f"RB-{n}", **r, "progress": progress(now)}, indent=2))
+        out(json.dumps({"batch": f"RB-{n}", **r, "progress": progress(now), "in_part": [f"RP-{p['id']}" for p in _in_part(now)], "without_plan": len(batch["others"])}, indent=2))
     else:
         out(ui.verdict(f"RB-{n}: {_stand(now)}." if r["rows"] or r["left"] else f"RB-{n}: nothing is approved and open. {_stand(now)}.",
                        ui.GOOD if all(p["status"] in OK for p in now) else ui.WARN))
@@ -618,6 +634,10 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
             out(f"  Stopped early: {text(r['stopped'], 600)}")
         if any(p["status"] == L.UNRESOLVED for p in now):
             out("  What is uncertain is not sent again. Please check those contacts by hand.")
+        part, never = len(_in_part([p for p in now if p["status"] in OK])), len(batch["others"])
+        if part or never:
+            out("  Left to a person: " + _and([x for x in (f"something for {part} of the leads that were recovered" if part else "",
+                                                          f"{ui.plural(never, 'lead')} without a plan" if never else "") if x]) + f". See `dexraflow recovery show RB-{n}`.")
         if r["left"]:
             out(ui.next_line(f"dexraflow recovery apply RB-{n}", f"go on with the {ui.plural(r['left'], 'lead')} left. What was sent and not verified is only read"))
         out(_scope(list(dict.fromkeys(x for p in now for x in _written(p["body"])))))
@@ -739,7 +759,7 @@ def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
             batches.append((b, theirs))
             taken |= {p["id"] for p in theirs}
     if as_json:
-        out(json.dumps({"detected": len(ops), "execution": count(ops, "execution"), "verification": count(ops, "verification"), "recovery": count(ops, "recovery"),
+        out(json.dumps({"detected": len(ops), "leads_not_told_apart": sum(map(len, ledger.unclear().values())), "execution": count(ops, "execution"), "verification": count(ops, "verification"), "recovery": count(ops, "recovery"),
                         "plans": count(plans, "status"), "open_plans": [f"RP-{p['id']}" for p in waiting],
                         "open_batches": [{"batch": f"RB-{b['id']}", "leads": b["leads"], "open": progress(x)} for b, x in batches]}, indent=2))
         return 0
@@ -748,7 +768,7 @@ def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     out(ui.heading("Recovery so far"))
     for name, n in (("Operations seen", len(ops)), ("Verified complete", sum(o["verification"] == COMPLETE for o in ops)),
                     ("Verified incomplete", sum(o["verification"] == INCOMPLETE for o in ops)), ("Unknown or conflicting", sum(o["verification"] in (UNKNOWN, "CONFLICTED") for o in ops)),
-                    ("Plans proposed", len(plans)), ("Plans approved", done("approved")), ("Writes attempted", attempted),
+                    ("Leads not told apart", sum(map(len, ledger.unclear().values()))), ("Plans proposed", len(plans)), ("Plans approved", done("approved")), ("Writes attempted", attempted),
                     ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
         out(f"  {name:<24} {n}")
     if waiting:
@@ -782,7 +802,7 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
             defects[seen] = defects.get(seen, 0) + 1
     rows = [{"workflow": w, "step": s, "cause": t, "fix": d, "seen": n} for (w, s, t, d), n in defects.items()]
     if as_json:
-        out(json.dumps({"records_repaired": repaired, "still_open": still, "workflow_defects": rows}, indent=2))
+        out(json.dumps({"records_repaired": repaired, "still_open": still, "not_told_apart": ledger.unclear(), "workflow_defects": rows}, indent=2))
         return 0
     for title, items, line in (
             ("Records repaired", repaired, lambda r: f"contact {r['contact']}: {r['what'].replace('_', ' ')} (execution {r['execution']})"),
@@ -791,5 +811,8 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
         out(ui.heading(title))
         out("\n".join(f"  {line(r)}" for r in items) or "  none")
         out("")
+        if items is still and ledger.unclear():
+            out(ui.heading("Leads that could not be told apart, so nothing is known about them"))
+            out("\n".join(f"  execution {text(k)}, lead {n}: {text(why, 200)}" for k, v in ledger.unclear().items() for n, why in v) + "\n")
     out(_scope([place(o["kind"]) for o in ops]))
     return 0

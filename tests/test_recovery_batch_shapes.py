@@ -144,7 +144,7 @@ def test_what_the_workflow_does_once_for_all_leads_is_not_done_for_each(w, after
 def test_an_execute_once_step_that_ran_says_nothing_about_the_leads_it_did_not_take(w):
     f = line(Create_follow_up_task={"executeOnce": True}).ran("Score lead", FOUR, NEW).ran(UPD, IDS, "Score lead").ran(OWN, IDS, UPD).ran(TSK, [{"id": "t1"}], OWN)
     out = split(normalize(f.raw(), "n8n.example.com"), "Split leads", ("email",))
-    assert [x.step(TSK).state for x in out.leads] == [REPORTED_SUCCESS, UNKNOWN, UNKNOWN, UNKNOWN]
+    assert [x.step(TSK).state for x in out.leads] == [UNKNOWN] * 4
 
 
 def test_always_output_data_does_not_promise_a_result_for_each_lead(w):
@@ -884,3 +884,51 @@ def test_a_refusal_one_lead_got_over_is_not_held_against_the_next(w):
     w.hubspot.change("1002", "lead_score", "7")
     r = w.batches().apply(1)
     assert [x["status"] for x in r["rows"]] == [L.DONE, L.INVALIDATED, L.DONE, L.DONE, L.DONE] and not r["left"]
+
+
+# ---------------------------------------------------------------- one result for several leads
+ANSWER = {"contact_id": "1003", "qualification_score": 53, "status": "qualified", "region": "emea"}      # what lead 3 got, without its address
+
+
+@pytest.mark.parametrize("kind, settings", [("httpRequest", {"executeOnce": True}), ("limit", {}), ("wait", {"parameters": {"resume": "webhook"}}), ("slack", {"parameters": {"operation": "sendAndWait"}})])
+@pytest.mark.parametrize("then", ["code", "httpRequest"])
+@pytest.mark.parametrize("address", [False, True])
+def test_what_one_result_for_all_leads_says_is_not_the_first_leads(w, kind, settings, then, address):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), (NEW, "httpRequest"), ("Once", kind), ("Score lead", then), *((s, "httpRequest") for s in STEPS[1:]), Once=settings)
+    f.link("Webhook", "Split leads", NEW, "Once", "Score lead", *STEPS[1:]).ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
+    f.ran("Once", [IDS[0]], NEW).ran("Score lead", [{**ANSWER, **({"email": "lead3@example.com"} if address else {})}], "Once").fails(UPD, "Score lead", 0).into(w)
+    heal(w)
+    assert values(w) == [None, None, "53" if address else None, None]
+
+
+def test_the_answer_of_an_execute_once_step_is_not_the_first_leads(w):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), (NEW, "httpRequest"), ("Score lead", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]), Score_lead={"executeOnce": True})
+    f.link("Webhook", "Split leads", NEW, "Score lead", *STEPS[1:]).ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
+    f.ran("Score lead", [ANSWER], NEW).fails(UPD, "Score lead", 0).into(w)
+    assert heal(w) is None and values(w) == [None] * 4
+
+
+def test_a_wait_whose_time_ran_out_hands_on_every_lead(w):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Ask", "wait"), *((s, "httpRequest") for s in STEPS[1:]), Ask={"parameters": {"resume": "webhook"}})
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Ask", *STEPS[1:]).ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Score lead", FOUR, "Split leads")
+    f.ran(NEW, IDS, "Score lead").ran("Ask", IDS, NEW).fails(UPD, "Ask", 2).into(w)
+    heal(w)
+    assert values(w) == ["51", "52", "53", "54"]
+
+
+@pytest.mark.parametrize("kind, settings", [("httpRequest", {"executeOnce": True}), ("limit", {})])
+def test_a_step_before_the_list_is_not_linked_through_one_result_for_all(w, kind, settings):
+    w.edit("lead: Split leads", "lead: Build list")
+    f = Flow(("Webhook", "webhook"), ("Get leads", "splitOut"), ("Score lead", "set"), ("Once", kind), ("Build list", "code"), *((s, "httpRequest") for s in STEPS), Once=settings)
+    f.link("Webhook", "Get leads", "Score lead", "Once", "Build list", *STEPS).ran("Webhook", [{}]).ran("Get leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Score lead", FOUR, "Get leads")
+    f.ran("Once", [FOUR[0]], "Score lead").ran("Build list", [{"email": x["email"]} for x in FOUR], "Once", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Build list").fails(UPD, NEW, 2).into(w)
+    assert heal(w) is None and values(w) == [None] * 4
+
+
+@pytest.mark.parametrize("more", [{"error": "budget unclear"}, {"isArtificialRecoveredEventItem": True}])
+def test_a_lead_with_a_field_that_n8n_uses_too_does_not_stop_the_others(w, more):
+    w.batch(4, goes_on=True, leads=[*FOUR[:3], lead(4, **more)])
+    w.batch(2, eid="7002", fails=(), leads=[lead(8), lead(9, **more)], started=T0 + M(5), goes_on=True)
+    assert [state_of(r) for r in w.survey()][:3] == ["complete", "recoverable", "complete"]
+    heal(w)
+    assert w.whole(2)

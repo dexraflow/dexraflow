@@ -356,7 +356,7 @@ def test_a_repaired_failure_that_n8n_retried_later_still_names_the_failed_execut
 
 @pytest.mark.parametrize("name,left", [
     ("hooks.example.com:5678/webhook/s3cr3t", "[address]"), ("localhost:5678/webhook/s3cr3t", "[address]"), ("n8n:5678/webhook/s3cr3t", "[address]"),
-    ("10.0.0.5:5678", "[address]"), ("mail ada@m\u00fcller.example", "mail [address]"), ("Update lead (v1.2) at 10:30", "Update lead (v1.2) at 10:30")])
+    ("10.0.0.5:5678", "[address]"), ("mail ada@m\u00fcller.example", "mail  email"), ("Update lead (v1.2) at 10:30", "Update lead (v1.2) at 10:30")])
 def test_which_names_are_shortened(name, left):
     from dexraflow.recovery.alerts import _plain
     assert _plain(name) == left

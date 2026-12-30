@@ -415,6 +415,9 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         if any(unicodedata.category(x) in ("So", "Sk", "Cs", "Co", "Cn") for x in say):
             bad("outcome.message.text", "must have no emoji: Slack stores them in another way, so the message could not be recognised")
         rows = included("outcome.message.include", m.get("include"), LABEL, "is not a name: use letters, digits and spaces, at most 40")
+        for k, _ in rows:
+            if k.strip(" _").casefold() == "lead":          # that line says who the message is about
+                bad(f"outcome.message.include.{k}", "is the name of the line that Dexraflow writes itself. Choose another")
         if m.get("step") and str(m["step"]).strip() in steps("owner", "task", "enrollment"):
             bad("outcome.message.step", "is a step that writes to HubSpot or lemlist. Name the n8n node that sends the Slack message")
         if m.get("step") and m.get("about"):

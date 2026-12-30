@@ -19,7 +19,7 @@ from . import ledger as L
 from . import policy as policies
 from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, place, target_of, words_of)
+                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
 from .items import Split, address_of, addresses, may_be_one, split
@@ -586,6 +586,11 @@ class RecoveryEngine:
             return [self.examine(policy, execution)]
         if found.problem:
             return [self.examine(policy, replace(execution, readable=False, why_unreadable=found.problem))]
+        self.ledger.note_unclear(execution.root_id or execution.id, found.unclear)
+        for kind in policy.kinds():         # what was noted while it could not be taken apart is replaced by what is found for each lead
+            old = self.ledger.operation(operation_key(self.destination.account_id, execution, policy.name, kind)) or {}
+            if old.get("verification") in (UNKNOWN, CONFLICTED) and old["recovery"] == NONE and not self.ledger.attempts(old["key"]):
+                self.ledger.set_recovery(old["key"], NONE, OUT_OF_SCOPE, "looked at lead by lead since")
         services, before = (self.destination, self.channel, self.outreach), self._recent
         start = execution.baseline - timedelta(seconds=1) if execution.baseline else None
         if start and (before is None or before[0] == policy.workflow_id and start < before[1]):      # a retry can be of a run from before the list of `detect`
@@ -670,10 +675,8 @@ class RecoveryEngine:
         self._same_policy(plan)
         approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"],
                     "expires_at": (now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])).isoformat()}
-        if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, by=approval["by"], digest=plan["digest"]):
+        if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, operations=APPROVED, by=approval["by"], digest=plan["digest"]):
             raise Refused(f"RP-{plan_id} was decided by someone else in the meantime")
-        for a in plan["body"]["actions"]:
-            self.ledger.set_recovery(a["key"], APPROVED)
         return self.ledger.plan(plan_id)
 
     def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False, started: bool = True) -> dict:
@@ -682,11 +685,9 @@ class RecoveryEngine:
         if cancel and started and plan["status"] == L.APPLYING:
             return self._give_up(plan, by, why)
         to, start = (L.CANCELLED, (L.WAITING, L.APPROVED)) if cancel else (L.REJECTED, (L.WAITING,))
-        if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), by=by):
+        if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), operations=NONE if cancel else REJECTED, by=by):
             raise DexraflowError("DX602", f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be {to}",
                                  fix="An approved plan can be cancelled until it is applied." if not cancel else None)
-        for a in plan["body"]["actions"]:
-            self.ledger.set_recovery(a["key"], REJECTED if not cancel else NONE)
         return self.ledger.plan(plan_id)
 
     def _give_up(self, plan: dict, by: str, why: str) -> dict:
@@ -715,10 +716,7 @@ class RecoveryEngine:
         return policy
 
     def _close(self, plan: dict, status: str, why: str, state: str) -> None:
-        if self.ledger.move(plan["id"], status, (L.WAITING, L.APPROVED), why):
-            for a in plan["body"]["actions"]:
-                if (self.ledger.operation(a["key"]) or {}).get("recovery") != RECOVERED:
-                    self.ledger.set_recovery(a["key"], state)
+        self.ledger.move(plan["id"], status, (L.WAITING, L.APPROVED), why, operations=state)
 
     # ------------------------------------------------------------ writing
     def check_apply(self, plan_id: int) -> tuple[dict, list[dict], str]:
@@ -866,18 +864,19 @@ class RecoveryEngine:
         """`there` holds what HubSpot already had when this began."""
         results: list[dict] = []
         for a in plan["body"]["actions"]:
-            self._said = ""
+            self._said = self.refused = ""
             try:
                 outcome, why, wrote = self._perform(a, plan, policy, execution, token, a["key"] in there)
             except _NotNow as e:
                 if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
-                                                                                      held=(plan["id"], token), why=str(e)):
-                    for x in plan["body"]["actions"]:
-                        self.ledger.set_recovery(x["key"], APPROVED)
+                                                                                      held=(plan["id"], token), operations=APPROVED, why=str(e)):
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}", False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
+            wrote_late = wrote and not self.ledger._held(self.ledger._c, (plan["id"], token))
+            if wrote_late:
+                raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      UNKNOWN if outcome in ("unverified", "unresolved") or why.endswith(WAS_THERE) else None, why)
             if outcome not in ("recovered", "not_needed"):
@@ -925,6 +924,7 @@ class RecoveryEngine:
             state, why = self._last_look(a, plan, policy, execution)
             if state == "unknown":
                 raise _NotNow(why)
+            self.refused = ""                               # the service answers again: what stops this lead now is its own
             if state == "done":
                 return "not_needed", why, wrote         # only refused tries came before, so someone else did it
             if state != "ready":
@@ -1049,7 +1049,7 @@ class RecoveryEngine:
                 outcome = "not_needed"
             elif not mine:
                 outcome, why = "not_attempted", "the earlier run stopped before this correction. Plan again for what is left"
-            elif state == "unknown":
+            elif state == "unknown" and not (a["kind"] in HELD and settled and self._ours(a, plan) is False):      # it can wait for ever for what a person changed
                 outcome = "unverified"
             elif state == "changed" and once and self._ours(a, plan):
                 outcome, why = "recovered", f"{NOT_ALONE[a['kind']]}: {why}"

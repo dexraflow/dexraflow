@@ -94,7 +94,8 @@ execution seen twice is therefore the same operation.
 6. **One worker per record**, by a claim row taken in an immediate SQLite transaction. A claim is
    taken over when its process is gone, or after two hours, far longer than an `apply` can last. Taking
    over is safe either way: a plan that was already being applied is only checked, and the earlier
-   worker, should it wake up, finds that it lost the claim and sends nothing more.
+   worker, should it wake up, finds that it lost the claim and starts no other write. One
+   request that it had already noted and was about to send can still go out: nothing can take that back. It is in the history.
 7. **People are reached last.** The lead is added to a campaign, and then the Slack message is sent. Each is proposed only when everything else about the contact is
    right or in the same plan, and done only after those writes were read back. A message cannot be taken
    back, so whenever it may have been sent already, a person decides. A lead that n8n did add and that is gone
@@ -112,7 +113,7 @@ What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.jso
 |---|---|
 | When one item's request fails and the step stops, the requests of all items were sent, also with batching in the HTTP node. The step keeps no output and names one item (`itemIndex`) | The named lead failed. All others are `UNKNOWN` at that step, never "not executed" |
 | With "continue on fail" the item carries `{"error": …}` and goes on; with an error output it leaves the main line | Each lead has its own result |
-| A loop has one run for each round, and stops at the round that failed | A lead whose round never came did not run |
+| A loop has one run for each round, and stops at the round that failed | A lead whose round never came did not run, and counts as wanted. Not known: whether an earlier round would have handed on nothing, which ends the loop |
 | Links between items (`pairedItem`) are right after n8n's own nodes. After a Code node that sorts they are **wrong**, and after one that filters they are missing | Links are followed only through nodes known to keep them. Behind any other, an item has to hold the lead's own address where that address stands, and nobody else's. Until one does, what follows is left to a person. From there on the lead is known again. "Referred by" does not count. A step that was given a single item needs no link |
 | A branch can start before the step that lists the leads, and end behind it | What it did is common to all leads only if nothing on the way ever had more than one item. Else it is `UNKNOWN` |
 | "Execute Once", Aggregate and Summarize make one of many | What follows is not due for each lead |

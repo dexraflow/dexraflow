@@ -29,8 +29,10 @@ WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approva
 APPLYING, DONE, NOT_NEEDED, FAILED, UNRESOLVED = "applying", "recovered", "not_needed", "failed", "unresolved"
 OPEN = (WAITING, APPROVED)
 CLAIM_HOURS = 2
+SELF = uuid.uuid4().hex          # this process: a container that starts again has the host name and the process id of the one before
 PLAN_HOURS = 24                # a proposal nobody approved goes stale
 SCHEMA = 1
+BUSY = "Check DEXRAFLOW_DB, and close what else uses it. If this was `apply`, something may have been written: run the same `apply` again. It looks first, and only reads what was sent."
 
 # attempt results
 INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
@@ -83,13 +85,18 @@ class Ledger:
             try:
                 self._c.execute("begin immediate")
             except sqlite3.Error as e:
-                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})") from e
+                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY) from e
             try:
                 yield self._c
             except BaseException:
                 self._c.execute("rollback")
                 raise
-            self._c.execute("commit")
+            try:
+                self._c.execute("commit")
+            except sqlite3.Error as e:          # a program that reads it can let a transaction begin and not end
+                if self._c.in_transaction:
+                    self._c.execute("rollback")
+                raise DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY) from e
 
     def now(self) -> datetime:
         return self._clock()
@@ -105,7 +112,7 @@ class Ledger:
         with self._tx() as c:
             self._event(c, event, plan_id, op_key, **detail)
 
-    def events(self, plan_id: int | None = None, limit: int = 200) -> list[dict]:
+    def events(self, plan_id: int | None = None, limit: int = -1) -> list[dict]:
         where, args = ("where plan_id=?", (plan_id, limit)) if plan_id is not None else ("", (limit,))
         rows = self._c.execute(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
         return [{"id": r[0], "at": r[1], "plan": r[2], "operation": r[3], "event": r[4], **json.loads(r[5])} for r in reversed(rows)]
@@ -113,6 +120,16 @@ class Ledger:
     def events_named(self, event: str) -> list[dict]:
         rows = self._c.execute("select at, detail from recovery_events where event=? order by id", (event,)).fetchall()
         return [{**json.loads(r[1]), "at": r[0]} for r in rows]
+
+    def unclear(self) -> dict[str, list]:
+        """For each execution the leads that could not be told apart at the last look: [position, why]."""
+        last = {e["execution"]: e["leads"] for e in self.events_named("leads_unclear")}
+        return {k: v for k, v in last.items() if v}
+
+    def note_unclear(self, execution_id: str, leads: list[tuple[int, str]]) -> None:
+        now = [list(x) for x in leads]
+        if self.unclear().get(execution_id, []) != now:
+            self.event("leads_unclear", execution=execution_id, leads=now)
 
     # -- operations ---------------------------------------------------------------
     def record(self, f: Finding, **identity: Any) -> dict:
@@ -218,15 +235,18 @@ class Ledger:
         return [self.plan(r[0]) for r in self._c.execute("select id from recovery_plans order by id desc").fetchall()]
 
     def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,
-             event: str = "", held: tuple[int, str] | None = None, **detail: Any) -> bool:
+             event: str = "", held: tuple[int, str] | None = None, operations: str = "", **detail: Any) -> bool:
         """Change a plan's status, but only from one of the given ones. False when another
-        process was first."""
+        process was first. `operations` is the new state of what it was to do, but for what is recovered."""
         with self._tx() as c:
             if not self._held(c, held, only_from):
                 return False
             n = c.execute(f"update recovery_plans set status=?, updated_at=?, result=coalesce(?, result), approval=coalesce(?, approval) "
                           f"where id=? and status in ({','.join('?' * len(only_from))})",
                           (to, self._now(), result, json.dumps(approval) if approval else None, plan_id, *only_from)).rowcount
+            if n and operations:                # together: between two steps another command can apply the plan
+                for a in json.loads(c.execute("select data from recovery_plans where id=?", (plan_id,)).fetchone()[0])["actions"]:
+                    c.execute("update recovery_operations set recovery_state=?, updated_at=? where key=? and recovery_state != ?", (operations, self._now(), a["key"], RECOVERED))
             if n:
                 self._event(c, event or f"plan_{to}", plan_id, **({"why": result} if result else {}), **detail)
         return bool(n)
@@ -340,12 +360,12 @@ class Ledger:
     # -- claims -------------------------------------------------------------------
     @contextmanager
     def claim(self, record: str, plan_id: int) -> Iterator[str]:
-        token, me, host = uuid.uuid4().hex, os.getpid(), socket.gethostname()
+        token, me, host = f"{SELF}.{uuid.uuid4().hex}", os.getpid(), socket.gethostname()
         with self._tx() as c:
-            row = c.execute("select plan_id, pid, host, claimed_at from recovery_claims where record=?", (record,)).fetchone()
+            row = c.execute("select plan_id, pid, host, claimed_at, token from recovery_claims where record=?", (record,)).fetchone()
             if row:
                 old = self._clock() - (parse_ts(row[3]) or self._clock()) > timedelta(hours=CLAIM_HOURS)
-                gone = row[2] == host and not _alive(row[1])
+                gone = row[2] == host and (not _alive(row[1]) or row[1] == me and not row[4].startswith(SELF))
                 if not (old or gone):
                     raise DexraflowError("DX503", f"Another process is applying RP-{row[0]} to the same record",
                                          fix="Wait for it to finish. Nothing was written by this command.")
@@ -382,9 +402,14 @@ class Ledger:
                     if d.pop("why", None) is not None:
                         c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
                 n += 1
+            for eid, detail in c.execute("select id, detail from recovery_events where event='leads_unclear' and at < ?", (before,)).fetchall():
+                d = json.loads(detail)
+                if d["leads"]:                          # long ago: no longer listed as open
+                    c.execute("update recovery_events set detail=? where id=?", (json.dumps({**d, "leads": []}), eid))
+                    n += 1
             for bid, data in c.execute("select id, data from recovery_batches where created_at < ?", (before,)).fetchall():
                 d = json.loads(data)
-                if any(x.pop("why", None) for x in d["others"]):
+                if any([x.pop("why", None) for x in d["others"]]):          # a list: all of them, not only up to the first
                     c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
                     n += 1
             for key, data in c.execute("select key, data from recovery_operations where updated_at < ?", (before,)).fetchall():

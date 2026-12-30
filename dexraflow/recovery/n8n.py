@@ -286,7 +286,7 @@ def _step(name: str, runs: list[dict]) -> Step:
     # "Continue on fail" reports success and puts the error in the output.
     failed = next((i["error"] for i in items if i.get("error")), None)
     if failed and step.state == REPORTED_SUCCESS:
-        step.state, step.error = FAILED, _error(failed)
+        step.state, step.error, step.by_item = FAILED, _error(failed), True
     return step
 
 
@@ -419,7 +419,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         return unreadable("n8n did not return the workflow it ran")
     if status == "error" and not ex.steps:
         return unreadable("n8n says it failed, but kept no record of any step")
-    if any(_PLACEHOLDER in i for s in ex.steps.values() for i in s.items):
+    if any(i == {_PLACEHOLDER: True} for s in ex.steps.values() for i in s.items):
         return unreadable("n8n crashed, and kept only placeholders for what the steps produced "
                           "(turn on `Save execution progress` in the workflow's settings)")
     start = data.get("startData") if isinstance(data.get("startData"), dict) else {}
@@ -484,6 +484,8 @@ class N8nEvidence(EvidenceSource):
             body = r.json()
         except ValueError:
             body = None
+        except RecursionError as e:                     # Python 3.10 and 3.11 stop at about 1,000 levels
+            raise EvidenceUnavailable("n8n sent an execution whose data is nested too deep to be read") from e
         if not isinstance(body, dict):
             raise EvidenceUnavailable("n8n sent an answer that is not the documented JSON. Check that N8N_API_URL ends in /api/v1")
         return body

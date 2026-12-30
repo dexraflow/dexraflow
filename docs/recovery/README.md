@@ -345,9 +345,9 @@ dexraflow recovery apply RB-1                                       # go on with
 | A lead is | When | What happens |
 |---|---|---|
 | complete | Everything is there | Nothing |
-| recoverable | Something is proven missing | It gets a plan |
-| with invalid data | A value is empty or outside the policy's limits | Listed, with the reason |
-| in conflict | Someone changed the contact, or there are duplicates | Listed. A person has to look |
+| recoverable | Something is proven missing | It gets a plan. What the plan cannot correct is under `not fixed`, and is left to a person |
+| with invalid data | A value is empty or outside the policy's limits, and nothing else can be corrected | Listed, with the reason |
+| in conflict | Someone changed the contact, or there are duplicates, and nothing else can be corrected | Listed. A person has to look |
 | not known | n8n and the services do not settle it | Listed, and never written to |
 
 - **The approval** covers exactly the plans that `approve RB-1` shows. If one is rejected or replaced in between, the code is
@@ -366,17 +366,29 @@ dexraflow recovery apply RB-1                                       # go on with
   the contact's email address in HubSpot has to be the lead's own. After a Code node that sorts or filters, n8n's links can be
   wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`
   (or as `properties.email`), and the address of no other lead of the batch. So let a Code node hand the address on.
-- **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So are two leads that lead
+- **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So is a lead that n8n's links show to be in the list a second time without its address. So are two leads that lead
   to the same contact, and a message whose `about` fits two leads, such as their company.
 - **What the workflow does once for all leads** is never made for each: a node with "Execute Once", what comes after an
   Aggregate or Summarize node, and a step beside the list that gets one item for all of them.
+- **A lead that waited for a later round of a loop** counts as "should have run". n8n starts the next round only when the round
+  before hands something on. If a filter, an If or a lookup inside the loop can hand on nothing, the loop could have ended
+  without this lead, and n8n does not record that. Look at such a plan before you approve it.
 - **Leads that never got to the list** cannot be seen there. When the workflow stopped before all of them did, for example in
   the second branch of an If in front of it, nothing of that execution is proposed.
+  Items that a step in front of the list refused are counted under the first line: check in n8n that no lead is missing.
+- **Two items of one lead in the step a value comes from**, for example behind a Merge that puts two branches one after the other: when
+  they disagree, no value is taken.
+- **Take each value from the step that lists the leads, or from one after it.** A place in a list from before it, such as
+  `source.body.leads.0.score`, would be the first lead's for everyone, and is refused.
 - **`cancel RB-1`** stops every lead that was not started yet, also while `apply` runs. `reject RB-1` is only for plans that
   still wait for a decision.
 - A task or a message that failed for a batch is proposed only for the lead that n8n names. For the others it may have been
-  made, so when it is not there a person has to look. If you can, let the step "continue on fail" in n8n, with an error
-  output: then n8n keeps a result for each lead.
+  made, so when it is not there a person has to look. If you can, set the step's "On Error" in n8n to **Continue**: then
+  n8n keeps a result for each lead, and the others go on.
+- **"Continue (using error output)"** also keeps a result for each lead, but one that fails leaves the main path there. Only
+  the step that failed is proposed for it. Whether the later steps were wanted is not known, so a person decides.
+- **A Slack message that n8n sent and that names two leads of the batch**, such as a lead and who referred it, counts only
+  for the one n8n's record names with Slack's id. For the other a person has to look.
 
 ## Get an alert when a step keeps failing
 
@@ -430,7 +442,7 @@ are still told.
 | `dexraflow recovery reject <plan>`, `cancel <plan>` | never | Turns it down, or withdraws the approval. `--reason` |
 | `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction, also the lemlist enrollment and the Slack message in it, and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
 | `show`, `approve`, `reject`, `cancel`, `apply` with `RB-1` | only `apply` | The same for all plans of a [batch](#several-leads-in-one-execution). `apply RB-1 --max-leads <n>` starts at most that many |
-| `dexraflow recovery status`, `history [<plan>]` | never | Counts and open plans, or every event |
+| `dexraflow recovery status`, `history [<plan> or <batch>]` | never | Counts and open plans, or every event |
 | `dexraflow recovery report` | never | Records repaired, what is still open, what to fix in n8n |
 | `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries, with their outcome and the reasons in their history, also those given with `--reason` |
 
@@ -438,7 +450,8 @@ All but `demo` take `--json`.
 
 **Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
 4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found, or leads of a batch still waiting.
-`apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count.
+`apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
+and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.
 
 ## What is guaranteed, and what is not
 

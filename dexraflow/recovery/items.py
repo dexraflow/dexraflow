@@ -194,7 +194,8 @@ class _Splitter:
             rows = self.runs.get(at[0]) or []
             if not 0 <= at[1] < len(rows) or sum(map(len, _outputs(rows[at[1]]))) > 1:
                 return False
-            queue += [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in rows[at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            named = [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in rows[at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            queue += named or [(a, k) for a in self.feeds.get(at[0], ()) for k in range(len(self.runs.get(a) or []))]     # after a crash n8n does not name it: any that leads there
             if at[1] and _kind(self.nodes.get(at[0], {})) == "splitInBatches":       # a loop hands on what it was given when it began, whatever starts its next round
                 queue.append((at[0], at[1] - 1))
         return True

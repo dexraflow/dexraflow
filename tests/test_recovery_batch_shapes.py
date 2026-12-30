@@ -932,3 +932,28 @@ def test_a_lead_with_a_field_that_n8n_uses_too_does_not_stop_the_others(w, more)
     assert [state_of(r) for r in w.survey()][:3] == ["complete", "recoverable", "complete"]
     heal(w)
     assert w.whole(2)
+
+
+@pytest.mark.parametrize("source", ["Read rows", None])
+def test_a_crash_in_a_step_done_once_for_all_is_not_a_failure_of_each_lead(tmp_path, source):
+    """After a crash, n8n 2.50.21 can leave out where the step got its items from."""
+    w, leads, ids = BatchWorld(tmp_path), [lead(i) for i in range(1, 5)], [{"id": str(1000 + i)} for i in range(1, 5)]
+    f = Flow(("Webhook", "webhook"), ("Read rows", "splitOut"), ("Update qualification", "httpRequest"), ("Split leads", "set"), ("Score lead", "set"), ("Create contact", "httpRequest"),
+             ("Assign owner", "httpRequest"), ("Create follow-up task", "httpRequest"), Update_qualification={"executeOnce": True, "parameters": {"method": "PATCH"}})
+    f.link("Webhook", "Read rows", "Split leads", "Score lead", "Create contact", "Assign owner", "Create follow-up task")
+    f.link("Read rows", "Update qualification")
+    f.ran("Webhook", [{"body": {"leads": leads}}])
+    f.ran("Read rows", leads, "Webhook", pairs=[{"item": 0}] * 4)
+    for step, out, before in (("Split leads", leads, "Read rows"), ("Score lead", leads, "Split leads"), ("Create contact", ids, "Score lead"),
+                              ("Assign owner", ids, "Create contact"), ("Create follow-up task", ids, "Assign owner")):
+        f.ran(step, out, before)
+    f.ran("Update qualification", None, "Read rows", executionStatus="crashed", error={"message": "Execution stopped at this node", "name": "NodeCrashedError"})
+    if source is None:
+        f.data["Update qualification"][0]["source"] = [None]
+    f.into(w)
+    w.n8n.executions["7001"] = f.raw(status="crashed")
+    for i, x in enumerate(leads, 1):
+        w.write(i, x, ["Assign owner", "Create follow-up task"])
+    update = [next(x for x in r.findings if x.kind == "update_contact_properties") for r in w.survey()]
+    assert len(update) == 4 and all(x.verification == "UNKNOWN" and not x.recoverable and ("once for all leads together" in x.reason if source else "handled several items" in x.reason) for x in update)
+    assert w.proposed() is None

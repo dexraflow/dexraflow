@@ -13,6 +13,7 @@ One object is for one run in one thread: the engine keeps notes about what it is
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -25,6 +26,7 @@ from .engine import RecoveryEngine
 from .model import COMPLETE, Execution
 from .policy import Policy
 from .reconcile import Reconciliation
+from .together import at_once
 
 STORED, LOOK, APPLY = "stored", "look", "apply"          # what a connection is for: only the ledger, only reading, or writing
 LIMITS = {"lookback_hours": (1, 336), "limit": (1, 200), "days": (1, 3650)}
@@ -292,6 +294,7 @@ def from_env(use: str) -> RecoveryEngine:
     if use == STORED:
         return RecoveryEngine(nothing, nothing, L.Ledger(db_path()))
     writes = use == APPLY
+    together = at_once if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else None        # until it was tried on real accounts
     # The settings first: without them no database is made.
     return RecoveryEngine(N8nEvidence.from_env(), HubSpotDestination.from_env(for_apply=writes), L.Ledger(db_path()),
-                          channel=SlackChannels.from_env(for_apply=writes), outreach=LemlistCampaigns.from_env(for_apply=writes))
+                          channel=SlackChannels.from_env(for_apply=writes), outreach=LemlistCampaigns.from_env(for_apply=writes), together=together)

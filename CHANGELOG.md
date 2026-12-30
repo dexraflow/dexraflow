@@ -20,6 +20,7 @@ All notable changes to this project are recorded here. The format follows
   - the follow-up task can be recovered after a retry in n8n that failed too
   - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
   - a follow-up task that was seen in HubSpot and is gone is not made again, also after the policy is renamed
+  - also when it came and went while `apply` was correcting the same lead
   - a lead whose data is fine is no longer reported as invalid data when an earlier n8n step failed
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
@@ -39,6 +40,8 @@ All notable changes to this project are recorded here. The format follows
   way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services only, and not ready for real customers.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested on simulated services only.
+- `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.
+  Off by default, and only tried in the simulation. Everything is still checked, one lead and one write at a time.
 - `dexraflow recovery detect --plan` (experimental) also proposes a plan for what can be corrected, with `--every` and
   `--notify` too. It approves and writes nothing, and leaves alone what a person has decided. Tested on simulated services only.
 - For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every

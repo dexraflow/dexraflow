@@ -68,6 +68,12 @@ jobs:
       - name: Run the tests
         run: '"$BIN/python" -m pytest -q'
 
+      - name: Run the recovery tests again, with the questions of one look sent together
+        if: matrix.python-version == '3.12'
+        env:
+          DEXRAFLOW_TEST_READS: together
+        run: '"$BIN/python" -m pytest -q tests/test_recovery*.py'
+
       - name: Run the demo with no keys, from an empty folder
         run: |
           mkdir .ci-empty-demo && cd .ci-empty-demo

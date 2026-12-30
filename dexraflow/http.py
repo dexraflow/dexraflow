@@ -17,6 +17,7 @@ import requests
 ATTEMPTS = 4
 MAX_WAIT = 60.0          # never wait longer than this for one retry, whatever the hint says
 TIMEOUT = 30             # seconds, for any call that does not set its own
+limited_at: float | None = None      # when a service last answered 429, by time.monotonic(). Who asks several things at once then stops doing so
 
 
 class Unreachable(Exception):
@@ -56,6 +57,7 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
     Returns the last response: the caller turns a remaining error status into its own error.
     Raises Unreachable when no answer came back at all.
     """
+    global limited_at
     response = None
     for attempt in range(attempts):
         last = attempt == attempts - 1
@@ -75,6 +77,8 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
             time.sleep(wait_for(attempt))
             continue
         status = response.status_code
+        if status == 429:
+            limited_at = time.monotonic()
         if status == 429 or (status >= 500 and repeatable):
             if last:
                 return response

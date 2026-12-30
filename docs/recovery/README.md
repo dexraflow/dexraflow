@@ -363,6 +363,8 @@ dexraflow recovery apply RB-1                                       # go on with
   A lead that was interrupted half-way needs a new plan for what is left: run `plan` again. `PARTLY DONE` means that some
   corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
   such as a second message, or a contact that was deleted before the next `apply` could look at it again.
+- **It can go faster, as an experiment.** `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time. It
+  was only tried in the simulation so far. See [the design](design.md#reading-together).
 - **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
   HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and

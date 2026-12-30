@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dexraflow import http
 from dexraflow.crm.hubspot import HubSpotCRM
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.engine import RecoveryEngine
@@ -14,7 +15,11 @@ from dexraflow.recovery.ledger import Ledger
 from dexraflow.recovery.lemlist import LemlistCampaigns
 from dexraflow.recovery.n8n import N8nEvidence
 from dexraflow.recovery.slack import SlackChannels
+from dexraflow.recovery.together import at_once, in_turn
 from dexraflow.testing.recovery_sim import SimHubSpot, SimLemlist, SimN8n, SimSlack
+
+# Every recovery test can also run with the questions of one look sent together: DEXRAFLOW_TEST_READS=together, or =turn for the same without threads.
+TOGETHER = {"together": at_once, "turn": in_turn}.get(os.environ.get("DEXRAFLOW_TEST_READS", ""))
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "recovery"
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
@@ -40,6 +45,7 @@ def stored(world):
 
 class World:
     def __init__(self, tmp_path, example="qualification.yaml", allowed=("4242",)):
+        self.together, http.limited_at = TOGETHER, None          # a limit that an earlier test met is not this one's
         self.now, self.slept, self.tmp = T0 + timedelta(hours=1), [], tmp_path
         self.hubspot, self.n8n = SimHubSpot(lambda: self.now), SimN8n(lambda: self.now)
         self.slack, self.channels = SimSlack(lambda: self.now), {"C0123456789"}
@@ -75,7 +81,7 @@ class World:
         return RecoveryEngine(N8nEvidence("https://n8n.example.com/api/v1", "made-up", session=self.n8n),
                               HubSpotDestination(crm, read_only=not writes), ledger or self.ledger, clock=lambda: self.now, sleep=sleep,
                               channel=SlackChannels("xoxb-made-up", self.channels if writes else set(), read_only=not writes, session=self.slack),
-                              outreach=LemlistCampaigns("made-up-key", self.campaigns if writes else set(), read_only=not writes, session=self.lemlist))
+                              outreach=LemlistCampaigns("made-up-key", self.campaigns if writes else set(), read_only=not writes, session=self.lemlist), together=self.together)
 
     def look(self, eid="7001"):
         return self.engine(writes=False).inspect(self.policy, eid).findings

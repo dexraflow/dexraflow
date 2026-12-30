@@ -19,7 +19,7 @@ import html
 import os
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -141,6 +141,9 @@ class SlackChannels(MessageDestination):
         """Raises when the channel's history is out of reach."""
         self._call("GET", "conversations.history", params={"channel": channel, "limit": 1})
 
+    def questions(self, channel: str, since: datetime) -> list[Callable[[], object]]:
+        return [lambda: self.messages(channel, since)]
+
     def messages(self, channel: str, since: datetime) -> list[Message]:
         """What was posted in the channel itself. Replies inside a thread are not in this list."""
         self.check_account()
@@ -148,7 +151,7 @@ class SlackChannels(MessageDestination):
         cursor, seen = "", set()
         while True:
             params = {"channel": channel, "oldest": f"{since.timestamp():.6f}", "limit": PAGE, "include_all_metadata": "true", **({"cursor": cursor} if cursor else {})}
-            j = self._call("GET", "conversations.history", params=params)
+            j = self._once(f"history {params}", lambda: self._call("GET", "conversations.history", params=params))      # noqa: B023  asked at once, never later
             try:
                 # A deleted message that had replies stays in the list, as "This message was deleted".
                 out += [self._message(m) for m in j["messages"] if m.get("subtype") != "tombstone"]

@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, Iterator
 
 from ..errors import DexraflowError, mask
 from ..util import parse_ts, utcnow
@@ -21,13 +22,15 @@ from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, Destin
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, expected_of, hold, marker, needed_fields, reconcile, subject_of, value_of
 from .items import Split, address_of, addresses, may_be_one, rerouted, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
+from .together import Look
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
 NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
 VERIFY_WAITS = (1.0, 3.0)      # seconds between the reads that check a write
+SLOWER = (5.0,)                # and one more when each look is faster, so that a list that lags gets as long as before
 MAX_WAIT = 30.0
 FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this,
 LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is not older than this
@@ -119,12 +122,14 @@ class RecoveryEngine:
     def __init__(self, source: EvidenceSource, destination: Destination, ledger: L.Ledger, *,
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
                  outreach: OutreachDestination | None = None, policy_store: policies.PolicyFiles | None = None,
-                 genuine: Callable[[dict], str] | None = None):
+                 genuine: Callable[[dict], str] | None = None, together: Callable[[list[Callable[[], Any]]], None] | None = None):
         """`genuine` looks at an approved plan before it is applied, and again right before each write. It says why the
         approval does not count, or "" when it does. Any other answer, or an error, writes nothing and leaves the approval as
-        it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough."""
+        it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough.
+
+        `together` sends the questions of one look at the same time (`together.at_once`). Without it they go out one after the other."""
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
-        self.outreach, self.policy_store, self.genuine = outreach, policy_store or policies.PolicyFiles(), genuine
+        self.outreach, self.policy_store, self.genuine, self.together = outreach, policy_store or policies.PolicyFiles(), genuine, together
         self._account_ok = False
         self.listed: set[str] = set()                # the executions that the last `detect` found in the list
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
@@ -310,14 +315,65 @@ class RecoveryEngine:
                                account=self.destination.account_id, object="contact", object_id=result.object_id, **({"item": execution.item} if execution.item else {}), root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
         return result
 
-    def _reconcile(self, policy: Policy, execution: Execution, skip: tuple[str, ...] = ()) -> Reconciliation:
+    def _reconcile(self, policy: Policy, execution: Execution, skip: tuple[str, ...] = (), missing: tuple[str, ...] | None = None, last: str = "") -> Reconciliation:
         """Compare with HubSpot, lemlist and Slack now, and remember what is there of a kind that is created:
-        when a later look does not list it, a person deleted it or the list lags, and neither is a reason to make it."""
-        result = reconcile(policy, execution, self.destination, self.clock(), self.channel, skip, self.outreach)
+        when a later look does not list it, a person deleted it or the list lags, and neither is a reason to make it.
+        `missing`: the kinds that are not done yet, as far as known. `last`: the kind that is about to be written."""
+        with self._one_look(policy, execution, skip, missing, last):
+            result = reconcile(policy, execution, self.destination, self.clock(), self.channel, skip, self.outreach)
         for f in result.findings:
             if f.kind in CREATES and execution.root_known and f.expected and (f.verification == COMPLETE or f.verification == CONFLICTED and f.failure_class == c.DUPLICATE):
                 self.ledger.saw(f.key, words_of(f.expected), f.kind)
         return result
+
+    @contextmanager
+    def _one_look(self, policy: Policy, execution: Execution, skip: tuple[str, ...], missing: tuple[str, ...] | None, last: str) -> Iterator[None]:
+        """Within it no question is sent twice, and those that `reconcile` will ask are sent at the same time. It decides nothing:
+        a question too many costs a request, and one too few is asked when it is needed."""
+        if self.together is None:
+            yield
+            return
+        look, services = Look(), [getattr(s, "_service", s) for s in (self.destination, self.channel, self.outreach) if s]
+        look.fields = needed_fields(policy, bool(execution.item))
+        for s in services:
+            s.look = look
+        try:
+            ahead = self._questions(policy, execution, skip, missing, last)
+            if ahead:
+                self.together(ahead)
+            yield
+        finally:
+            for s in services:
+                s.look = None
+
+    def _questions(self, policy: Policy, execution: Execution, skip: tuple[str, ...], missing: tuple[str, ...] | None, last: str) -> list[Callable[[], Any]]:
+        if execution.workflow_id != policy.workflow_id or not execution.finished or not execution.readable or execution.started_at is None:
+            return []
+        try:
+            who = subject_of(policy, execution)
+        except Unresolved:
+            return []
+        kinds = [k for k in policy.kinds() if k not in skip]
+        steps = {k: execution.step(policy.step_for(k)) for k in kinds}
+        kinds = [k for k in kinds if steps[k].name in execution.known_steps and not steps[k].batch]
+        if execution.same_contact:
+            kinds = []
+        todo = [k for k in kinds if (k in missing if missing is not None else steps[k].state != REPORTED_SUCCESS)]
+        # What a batch keeps for all its leads while it is looked at is not asked again for each.
+        kept = lambda service, name: name in getattr(service, "_names", ())     # noqa: E731
+        out = self.destination.questions(policy.subject_key, who, TASK in kinds, bool({OWNER, TASK} & {*todo}) and not kept(self.destination, "active_owners"))
+        for kind, service in ((ENROLL, self.outreach), (MESSAGE, self.channel)):
+            if kind not in kinds or service is None:
+                continue
+            try:
+                want = expected_of(kind, policy, execution)
+            except Unresolved:
+                continue
+            if kind == ENROLL:
+                out += service.questions(want["email"], want["campaign"] if ENROLL in todo and not kept(service, "campaign") else "")
+            elif last != MESSAGE and not execution.same_about and not kept(service, "messages"):      # right before a message the channel is read last
+                out += service.questions(want["channel"], execution.baseline - SKEW)
+        return out
 
     def _check_account(self) -> None:
         if not self._account_ok:
@@ -947,7 +1003,8 @@ class RecoveryEngine:
 
     def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:
         """Read the destination again, just before or just after a write."""
-        now = self._reconcile(policy, execution, HELD[HELD.index(action["kind"]) + 1:] if action["kind"] in HELD else HELD)
+        kind, order = action["kind"], [a["kind"] for a in plan["body"]["actions"]]
+        now = self._reconcile(policy, execution, HELD[HELD.index(kind) + 1:] if kind in HELD else HELD, tuple(order[order.index(kind) + (not strict):]), kind if strict else "")
         if strict and action["kind"] in HELD:       # what comes before it in the plan is done by now, and has to be there still
             other = next((f for f in now.findings if f.key != action["key"] and f.verification != COMPLETE), None)
             if other:
@@ -981,7 +1038,7 @@ class RecoveryEngine:
             if wrote_late:
                 raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY, reason=REPLACED_LATE)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
-                                     UNKNOWN if outcome in ("unverified", "unresolved") or why.endswith(WAS_THERE) else None, why)
+                                     UNKNOWN if outcome in ("unverified", "unresolved") or why.endswith((WAS_THERE, WAS_SEEN)) else None, why)
             if outcome not in ("recovered", "not_needed"):
                 break                      # the rest was approved as part of this plan, in this order
         return self._settle(plan, results, token)
@@ -1055,6 +1112,8 @@ class RecoveryEngine:
                 return "failed", f"stopped before writing: {why}", wrote
             if was_there and a["kind"] in CREATES:      # a list that lags, or a person who deleted it
                 return "failed", f"stopped before writing: {THING[a['kind']]} {WAS_THERE}", wrote
+            if a["kind"] in CREATES and self.ledger.seen(a["key"], words_of(a["expected"])):       # it came after this began, and is gone again
+                return "failed", f"stopped before writing: {THING[a['kind']]} was in {WHERE[a['kind']]} {WAS_SEEN}", wrote
             if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
                 return "failed", "the approval expired before it was written", wrote
             if doubt:
@@ -1099,7 +1158,7 @@ class RecoveryEngine:
         """Read it back. An accepted request is not yet a recovery, and without an answer the
         value may be someone else's."""
         at, once = place(a["kind"]), a["kind"] in CREATES
-        for wait in (0.0, *VERIFY_WAITS):
+        for wait in (0.0, *VERIFY_WAITS, *(SLOWER if self.together else ())):
             if wait:
                 self.sleep(wait)
             state, why = self._look(a, plan, policy, execution)

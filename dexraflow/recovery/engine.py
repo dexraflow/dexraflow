@@ -22,7 +22,7 @@ from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, F
                     OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
-from .items import Split, address_of, addresses, as_it_ran, may_be_one, split
+from .items import Split, address_of, addresses, may_be_one, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -136,18 +136,17 @@ class RecoveryEngine:
             return execution.leads
         step, path = policy.sources[policy.correlation.source], policy.correlation.path
         size = len(execution.step(step).items)
-        out = split(execution, step, path) if size <= policy.max_batch_size else Split(size=size)
+        out = split(execution, step, path, execution.earlier) if size <= policy.max_batch_size else Split(size=size)
         execution.refused = out.refused
         if out.size <= 1 and not (out.size and out.problem):
             return None
         if out.size > policy.max_batch_size:
             out = Split(size=out.size, problem=f"it handled {out.size} leads, and the policy allows {policy.max_batch_size} (`recovery.max_batch_size`)")
         for e in execution.earlier if out.leads else []:
-            before = split(e, step, path)
+            before = split(e, step, path, [x for x in execution.earlier if x is not e and x.started_at and e.started_at and x.started_at < e.started_at])
             by = {x.item: x for x in before.leads}
             for lead in out.leads:
                 if lead.item in by:
-                    as_it_ran(lead, by[lead.item], e, execution)
                     lead.earlier.append(by[lead.item])
                 elif not before.size:               # it did not get as far as the list of leads, or n8n does not show it
                     lead.earlier.append(e)

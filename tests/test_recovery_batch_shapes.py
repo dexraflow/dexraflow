@@ -971,37 +971,116 @@ def test_a_switched_off_node_hands_each_item_on_as_it_is(tmp_path):
     assert all(x.recoverable for r in w.survey() for x in r.findings) and len(w.survey()) == 4
 
 
-def retried_after_a_change(w, change, rank=None, **settings):
-    """Run 7001 fails at the update. Then somebody changes the step "Rank", and 7001 is retried with the workflow as it is now: 7002."""
+def retried_after_a_change(w, change, rank=None, fails_at=UPD, eid="7002", **settings):
+    """Run 7001 fails at the update, or already at the step after "Rank". Then somebody changes the step "Rank", and 7001 is retried with the workflow as it is now: 7002."""
     f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), (NEW, "httpRequest"), ("Rank", "code"), ("Score lead", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]), **settings)
     f.link("Webhook", "Split leads", NEW, "Rank", "Score lead", *STEPS[1:])
     f.ran("Webhook", [{"body": {"leads": FOUR}}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
     (rank or (lambda f: f.ran("Rank", [{"contact": x["id"]} for x in reversed(IDS)], NEW)))(f)        # new items in another order, which n8n links by their place
-    f.ran("Score lead", [{k: v for k, v in x.items() if k != "email"} for x in reversed(FOUR)], "Rank").fails(UPD, "Score lead", 0).into(w)
-    first = json.loads(json.dumps(f.raw()))
-    w.n8n.executions["7001"], second = first, json.loads(json.dumps(first))
-    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=2)).isoformat())
-    second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
-    change(next(n for n in second["workflowData"]["nodes"] if n["name"] == "Rank"))
-    w.n8n.executions["7002"] = second
+    scored = [{k: v for k, v in x.items() if k != "email"} for x in reversed(FOUR)]
+    if fails_at == UPD:
+        f.ran("Score lead", scored, "Rank").fails(UPD, "Score lead", 0).into(w)
+        first, second = json.loads(json.dumps(f.raw())), json.loads(json.dumps(f.raw()))
+        second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    else:
+        f.fails("Score lead", "Rank", 0).into(w)
+        first = json.loads(json.dumps(f.raw()))
+        del f.data["Score lead"]
+        f.k += 30000                                    # five minutes later
+        second = json.loads(json.dumps(f.ran("Score lead", scored, "Rank").fails(UPD, "Score lead", 0).raw()))
+    second.update(id=eid, retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=5)).isoformat())
+    change(second["workflowData"])
+    w.n8n.executions.update({"7001": first, eid: second})
 
 
-@pytest.mark.parametrize("change", [
-    lambda n: n.update(disabled=True), lambda n: n.update(type="n8n-nodes-base.set"), lambda n: n.update(type="n8n-nodes-base.httpRequest"), lambda n: n.update(notes="nothing that matters")])
-def test_a_step_that_was_changed_before_a_retry_does_not_mix_up_the_leads(w, change):
-    retried_after_a_change(w, change)
-    assert [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
-    assert [x.verification for r in w.survey("7002") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
-    batch = w.proposed("7002")
+def rank_is(**new):
+    return lambda workflow: next(n for n in workflow["nodes"] if n["name"] == "Rank").update(new)
+
+
+def nothing_written(w, eid="7002"):
+    batch = w.proposed(eid)
     if batch:
-        w.approved_batch("7002")
+        w.approved_batch(eid)
         w.batches().apply(batch["id"])
-    assert values(w) == [None] * 4
+    return values(w) == [None] * 4
+
+
+@pytest.mark.parametrize("fails_at", [UPD, "Score lead"])
+@pytest.mark.parametrize("change", [
+    rank_is(disabled=True), rank_is(type="n8n-nodes-base.set"), rank_is(type="n8n-nodes-base.httpRequest"), rank_is(name="Order"),
+    lambda workflow: workflow["connections"].update({NEW: {"main": [[{"node": "Score lead", "type": "main", "index": 0}]]}})])
+def test_a_step_that_was_changed_before_a_retry_does_not_mix_up_the_leads(w, change, fails_at):
+    """Neither in that step nor in the ones behind it, whether they ran before the retry or in it."""
+    retried_after_a_change(w, change, fails_at=fails_at)
+    seen = [x for r in w.survey("7002") for x in r.findings if x.kind == UPDATE]
+    assert seen and all(x.verification == UNKNOWN and "the step 'Rank' was changed after it ran" in x.reason for x in seen)
+    assert nothing_written(w)
+
+
+@pytest.mark.parametrize("fails_at", [UPD, "Score lead"])
+def test_without_a_change_a_script_that_reorders_the_leads_is_still_not_trusted(w, fails_at):
+    retried_after_a_change(w, rank_is(notes="nothing that matters"), fails_at=fails_at)
+    assert [x.verification for eid in ("7001", "7002") for r in w.survey(eid) for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 8
+    assert nothing_written(w)
+
+
+def test_a_change_that_was_taken_back_later_is_not_forgotten(w):
+    """7002 ran with "Rank" replaced. 7003 has the first workflow again, but what 7002 did for each lead cannot be told."""
+    retried_after_a_change(w, rank_is(type="n8n-nodes-base.set"), fails_at="Score lead")
+    third = json.loads(json.dumps(w.n8n.executions["7002"]))
+    third.update(id="7003", retryOf="7002", startedAt=(T0 + M(10)).isoformat(), stoppedAt=(T0 + M(10) + timedelta(seconds=5)).isoformat())
+    rank_is(type="n8n-nodes-base.code")(third["workflowData"])
+    third["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(10) + timedelta(seconds=1)).timestamp() * 1000)
+    w.n8n.executions["7003"] = third
+    assert not [x for r in w.survey("7003") for x in r.findings if x.recoverable] and nothing_written(w, "7003")
+
+
+def test_a_step_that_failed_and_was_repaired_before_the_retry_is_no_obstacle(w):
+    """The usual reason for a retry: the step that failed was changed. It has no old result, so nothing can be read wrongly."""
+    rank = lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)])     # noqa: E731
+    repaired = lambda workflow: next(n for n in workflow["nodes"] if n["name"] == UPD).update(retryOnFail=True, onError="continueRegularOutput")     # noqa: E731
+    retried_after_a_change(w, repaired, rank, Rank={"type": "n8n-nodes-base.sort"})
+    assert w.proposed("7002") and not nothing_written(w) and values(w) == [str(x["qualification_score"]) for x in FOUR]
+
+
+def test_what_a_retry_did_in_a_later_run_of_a_step_is_not_compared_with_the_first_execution(w):
+    """Two ways lead to "Score lead", so it runs twice: for leads 1 and 2 before the retry, for 3 and 4 in it."""
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Which", "if"), ("Score lead", "set"), *((s, "httpRequest") for s in STEPS))
+    f.link("Webhook", "Split leads", "Which", "Score lead", *STEPS).link("Which", "Score lead", output=1)
+    f.ran("Webhook", [{"body": {"leads": FOUR}}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Which", FOUR[:2], "Split leads")
+    f.data["Which"][0]["data"]["main"].append([{"json": x, "pairedItem": {"item": i}} for i, x in enumerate(FOUR) if i > 1])
+    f.ran("Score lead", FOUR[:2], "Which").ran(NEW, IDS[:2], "Score lead").fails(UPD, NEW, 0).into(w)
+    first = json.loads(json.dumps(f.raw()))
+    del f.data[UPD]
+    f.k += 30000
+    f.ran(UPD, IDS[:2], NEW).ran(OWN, IDS[:2], UPD).ran(TSK, IDS[:2], OWN).ran("Score lead", FOUR[2:], "Which", output=1).ran(NEW, IDS[2:], "Score lead", 1).fails(UPD, NEW, 0, 1)
+    second = {**json.loads(json.dumps(f.raw("7002"))), "retryOf": "7001", "mode": "retry", "startedAt": (T0 + M(5)).isoformat(), "stoppedAt": (T0 + M(5) + timedelta(seconds=5)).isoformat()}
+    w.n8n.executions.update({"7001": first, "7002": second})
+    for i in (1, 2):
+        w.write(i, FOUR[i - 1], [UPD, OWN, TSK])
+    rows = {r.execution.position: [x.recoverable for x in r.findings if x.kind == UPDATE] for r in w.survey("7002")}
+    assert rows == {1: [False], 2: [False], 3: [True], 4: [True]}
+    batch = w.proposed("7002")
+    w.approved_batch("7002")
+    w.batches().apply(batch["id"])
+    assert values(w) == [str(x["qualification_score"]) for x in FOUR]
+
+
+def test_a_switched_off_merge_hands_on_what_came_over_its_first_input(w):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Which", "if"), ("A", "set"), ("B", "set"), ("Merge", "merge"),
+             *((s, "httpRequest") for s in STEPS[1:]), Merge={"disabled": True})
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Which", "A", "Merge", *STEPS[1:]).link("Which", "B", output=1).link("B", "Merge")
+    f.ran("Webhook", [{"body": {"leads": FOUR}}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Score lead", FOUR, "Split leads").ran(NEW, IDS, "Score lead").ran("Which", IDS[:2], NEW)
+    f.data["Which"][0]["data"]["main"].append([{"json": x, "pairedItem": {"item": i}} for i, x in enumerate(IDS) if i > 1])
+    f.ran("A", IDS[:2], "Which").ran("B", IDS[2:], "Which", output=1).ran("Merge", IDS[:2], "A")
+    f.data["Merge"][0]["source"].append({"previousNode": "B", "previousNodeRun": 0, "previousNodeOutput": 0})
+    f.fails(UPD, "Merge", 0).into(w)
+    assert {r.execution.position: [x.recoverable for x in r.findings if x.kind == UPDATE] for r in w.survey()} == {1: [True], 2: [True], 3: [False], 4: [False]}
 
 
 def test_a_step_that_was_switched_off_after_it_ran_is_not_trusted_without_a_retry_either(w):
     """A run from the editor can take over old output too. A switched-off step hands on its input, and this one did not."""
-    retried_after_a_change(w, lambda n: None)
+    retried_after_a_change(w, lambda workflow: None)
     only = w.n8n.executions["7001"]
     next(n for n in only["workflowData"]["nodes"] if n["name"] == "Rank")["disabled"] = True
     assert [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
@@ -1009,7 +1088,7 @@ def test_a_step_that_was_switched_off_after_it_ran_is_not_trusted_without_a_retr
 
 def test_a_retry_with_the_same_workflow_or_a_harmless_change_is_still_recovered(w):
     rank = lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)])     # noqa: E731
-    retried_after_a_change(w, lambda n: n.update(notes="only a note"), rank, Rank={"type": "n8n-nodes-base.sort"})
+    retried_after_a_change(w, rank_is(notes="only a note"), rank, Rank={"type": "n8n-nodes-base.sort"})
     batch = w.proposed("7002")
     w.approved_batch("7002")
     w.batches().apply(batch["id"])

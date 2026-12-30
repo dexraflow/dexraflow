@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 
 from .classify import answers, may_have_added
 from .model import FAILED, UNKNOWN, Execution, Step, at_path, digest
-from .n8n import _ASKS, _error, _kind, _links, _parameters, normalize
+from .n8n import _ASKS, _error, _kind, _links, _parameters, _when, normalize
 
 # These say for each item which one it came from: read in n8n's source, and the first two rows seen on a real n8n.
 _TELLS = ("set", "if", "switch", "filter", "httpRequest", "splitOut", "splitInBatches", "noOp", "wait", "sort", "limit", "removeDuplicates",
@@ -95,6 +95,9 @@ class _Splitter:
         for a, outs in _links(workflow).items():
             for b in (b for out in outs for b in out):
                 self.feeds.setdefault(b, set()).add(a)
+        for b, rows in self.runs.items():                       # and the ways that were taken, should a retry have been given other links
+            for a in {str(s["previousNode"]) for run in rows for s in run.get("source") or [] if isinstance(s, dict) and s.get("previousNode")}:
+                self.feeds.setdefault(b, set()).add(a)
         self.first: list[At] = [(root, r, o, i) for r, run in enumerate(self.runs[root]) for o, out in enumerate(_outputs(run)) for i in range(len(out))]
         self.position = {at: n for n, at in enumerate(self.first)}
         self.listed = [address_of(at_path((self.item(at) or {}).get("json"), path)) for at in self.first]
@@ -103,6 +106,7 @@ class _Splitter:
             if a:
                 self.known.setdefault(a, set()).add(n)
         self.alone: dict[tuple[str, int], bool] = {}
+        self.handed: dict[tuple[str, int], bool] = {}
         self.who: dict[At, Any] = {}             # the leads an item is about. None: not known. Empty: it comes from before the leads were told apart
 
     def item(self, at: At) -> dict | None:
@@ -116,9 +120,15 @@ class _Splitter:
         return bool(self.handed_on(node, r) if n.get("disabled") else _kind(n) in _TELLS) and not self.for_all(node, r)
 
     def handed_on(self, node: str, r: int) -> bool:
-        """Did this run hand on each item as it was given? A switched-off node does. But it can have been switched off after it ran."""
-        given = self.sources(node, r)
-        return given is not None and [((self.item(at) or {}).get("json")) for at in given] == [it.get("json") if isinstance(it, dict) else None for out in _outputs(self.runs[node][r]) for it in out]
+        """Did this run hand on each item as it was given? A switched-off node does, with what came over its first input. But it can
+        have been switched off after it ran."""
+        if (node, r) not in self.handed:
+            first = next(iter(self.runs[node][r].get("source") or []), None)
+            way = (str(first.get("previousNode")), int(first.get("previousNodeRun") or 0), int(first.get("previousNodeOutput") or 0)) if isinstance(first, dict) else None
+            given = self.sources(node, r)
+            self.handed[node, r] = given is not None and [(self.item(at) or {}).get("json") for at in given if at[:3] == way] == [
+                it.get("json") if isinstance(it, dict) else None for out in _outputs(self.runs[node][r]) for it in out]
+        return self.handed[node, r]
 
     def for_all(self, node: str, r: int) -> bool:
         """Did this run make one result of several items? n8n links it to the first of them, whoever it is about: with
@@ -497,9 +507,44 @@ def _maybe(x: _Splitter, many: set[str], front: _Before) -> dict[str, set[int]]:
     return out
 
 
-def split(execution: Execution, step: str, path: tuple[str, ...]) -> Split:
-    """The execution as each of its leads saw it. `step` is the one that hands on one item for each
-    lead, and `path` where the lead's address is in it."""
+def _nature(node: dict | None) -> tuple:
+    """What about a step decides whose its results are, and what they mean."""
+    if node is None:
+        return ()
+    p = _parameters(node)
+    options = p.get("options") if isinstance(p.get("options"), dict) else {}
+    return (_kind(node), *(bool(node.get(k)) for k in ("disabled", "executeOnce", "alwaysOutputData", "retryOnFail", "continueOnFail")), node.get("onError") or "",
+            str(p.get("operation") or ""), str(p.get("resume") or ""), bool(options.get("reset")))
+
+
+def _changed(execution: Execution, before: list[Execution]) -> str:
+    """A step whose earlier results a retry took over, and that was changed since: "" when there is none. n8n keeps the results
+    next to the workflow of today, and read with that one they can be another lead's, in this step and in all behind it."""
+    def steps(e: Execution) -> tuple[dict, dict, dict]:
+        workflow = e.raw.get("workflowData") or {}
+        data = e.raw.get("data")
+        nodes = {str(n.get("name")): n for n in workflow.get("nodes") or [] if isinstance(n, dict)}
+        into: dict[str, set] = {}
+        for a, outs in _links(workflow).items():
+            for o, nexts in enumerate(outs):
+                for b in nexts:
+                    into.setdefault(b, set()).add((a, o))
+        return nodes, into, ((data.get("resultData") or {}).get("runData") or {}) if isinstance(data, dict) else {}
+    nodes, into, runs = steps(execution)
+    older = [steps(e) for e in sorted(before, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0))]
+    for name, rows in runs.items():
+        for run in rows or []:
+            made = next((x for x in older if any(r.get("startTime") == run.get("startTime") for r in x[2].get(name) or [])), None)
+            if made and (_nature(made[0].get(name)) != _nature(nodes.get(name)) or made[1].get(name) != into.get(name)):
+                return str(name)
+            if not made and not all(x[2] for x in older) and execution.started_at and (_when(run.get("startTime")) or execution.started_at) < execution.started_at:
+                return str(name)                                # it is from one that n8n shows nothing of
+    return ""
+
+
+def split(execution: Execution, step: str, path: tuple[str, ...], before: list[Execution] = []) -> Split:       # noqa: B006  only read
+    """The execution as each of its leads saw it. `step` is the one that hands on one item for each lead, and `path` where the
+    lead's address is in it. `before`: for a retry, the executions that ran before it."""
     raw, s = execution.raw, execution.steps.get(step)
     if not execution.readable or not raw or not s:
         return Split(problem=execution.why_unreadable or f"the step {step!r}, which lists the leads, did not run")
@@ -515,6 +560,9 @@ def split(execution: Execution, step: str, path: tuple[str, ...]) -> Split:
     if step in execution.cut:
         return Split(size=len(s.items), problem=f"it stopped before all leads got to the step {step!r}, so some would be missing. Point `subject.correlation` at an earlier step")
     try:
+        changed = _changed(execution, before)
+        if changed:
+            return Split(size=len(s.items), problem=f"it is a retry, and the step {changed!r} was changed after it ran, or n8n no longer shows that run. So it cannot be told which of its results belongs to which lead")
         return _split(execution, _Splitter(raw, step, path))
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         return Split(size=len(s.items), problem="n8n's record of what belongs to which lead is not in a shape that is known")
@@ -662,26 +710,6 @@ def _split(execution: Execution, x: _Splitter) -> Split:
         out.leads.append(lead)
     out.refused = _refused(x, front)
     return out
-
-
-def as_it_ran(lead: Execution, before: Execution, retried: Execution, whole: Execution) -> None:
-    """A retry takes over what the steps before it did, but its workflow is the one of today. Somebody can have switched off a
-    step since, or changed how it treats several leads, and then today's workflow says something wrong about whose an old item
-    is. So what was taken over counts only as the workflow told it that was there when it ran. `before` is this lead in the
-    execution `retried`, and `whole` is the retry with all its leads."""
-    for name, step in lead.steps.items():
-        first, now = retried.steps.get(name), whole.steps.get(name)
-        if not first or not now or not first.started_at or first.started_at != now.started_at:
-            continue                                            # it ran again, or it is from another execution
-        then = before.steps.get(name)
-        if not then or (then.state, then.items) != (step.state, step.items) or then.batch and not step.batch:
-            step.state, step.items, step.error, step.several = UNKNOWN, [], None, True
-            lead.several.add(name)
-        lead.common |= {name} & before.common
-        lead.once |= {name} & before.once
-        lead.own -= {name} - before.own if name in lead.common else set()
-        if name in before.twins:
-            lead.twins[name] = [*lead.twins.get(name, []), *before.twins[name]]
 
 
 def _merged(runs: list[dict]) -> dict:

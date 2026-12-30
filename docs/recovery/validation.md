@@ -564,10 +564,12 @@ It confirmed nine smaller mistakes. Eight are corrected, each with a test: what 
 step that all leads share (two), and a workflow label from before batches that was refused (one). The ninth is a documented limit: a loop that can be
 entered in two ways. The corrections change what is shown and which leads are proposed, not how something is written. They were **not** run on real services.
 
-A second independent review, of these corrections, found one serious mistake, made partly by them. When a workflow was changed between a failed run and its retry in n8n,
-the old results were read as today's workflow describes them. With a step switched off, replaced, or no longer set to "Execute Once" in the meantime, leads could get each
-other's values proposed, and an approval would have written them. Now a result that a retry took over counts only as the workflow of the first run told it, and is otherwise
-"not known". Each case has a test that fails without the correction. That n8n keeps the old results next to the changed workflow was read from its records and was not tried again on a real n8n for this.
+Two more independent reviews, of these corrections, found one serious mistake, made partly by them, and that its first repair was not enough. A retry in n8n keeps the results
+of the steps that worked, next to the workflow of today. When a step was switched off, replaced, or no longer set to "Execute Once" in between, the old results were read as
+today's workflow describes them. Leads could then get each other's values proposed, in that step and in the ones behind it, and an approval would have written them. Now such
+a retry is not taken apart at all: nothing is proposed for it, and the reason names the step that was changed. A step that failed and was repaired before the retry has no old
+result, so it is no obstacle, unless an earlier round of a loop kept one. Each case has a test that fails without the correction. That n8n keeps the old results next to the
+changed workflow was read from its records and was not tried again on a real n8n for this.
 Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
 
 Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an

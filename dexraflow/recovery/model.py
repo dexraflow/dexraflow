@@ -110,6 +110,7 @@ class Step:
     retried: bool = False                # the tool may have tried it several times and kept only the last result
     several: bool = False                # it was handed several items, or is part of a loop, whatever its own output shows
     by_item: bool = False                # FAILED only because an item it handed on has a field `error`: a request that failed, or a lead's own data
+    passes: bool = False                 # `by_item`, but the error can be the one it was given: its own answer cannot be judged
     opaque: bool = False                 # it can do several things inside, such as a sub-workflow: a failure does not say none was done
 
     @property
@@ -144,6 +145,8 @@ class Execution:
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
     makes: dict[str, frozenset[str]] = field(default_factory=dict)                   # step -> which of CREATES it can make
     instead: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)      # step -> the steps that the workflow goes to only after a failure there or before it -> what each can have made instead
+    beside: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)       # step -> other steps that ran, are not known to be another way for it, and may be -> what each can have made
+    on_error: bool = False               # it failed, and the tool then started another workflow, whose record is not read
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any

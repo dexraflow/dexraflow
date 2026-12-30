@@ -595,7 +595,7 @@ class RecoveryEngine:
             return "setting `subject.correlation` in the policy helps to tell"
         name = policy.sources[policy.correlation.source]
         if name in other.known_steps and name not in other.steps:
-            return f"it did not get to {name!r}, where `subject.correlation` points. Point it at the first step"
+            return f"it did not get to {name!r}, where `subject.correlation` points. Point it at the first step. If it began at another trigger of this workflow, a person has to look"
         if policy.max_batch_size > 1 and name in other.cut and name in other.steps:
             return f"it stopped before all leads got to the step {name!r}. Point `subject.correlation` at an earlier step"
         if execution.item and name in other.steps:

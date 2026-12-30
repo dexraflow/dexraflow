@@ -266,6 +266,10 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             handled = _handled(kind, step.name, covered, execution) if kind in CREATES else []
             sure = [n for n, makes in handled if kind in makes]
             said = _said(kind, step.name, expected, covered, execution) if kind in CREATES else ""
+            if kind in CREATES and (beside := _beside(kind, step.name, covered, execution)):
+                f.evidence.append(f"please check: {_or(beside)} ran for this lead too, and can have done the same in another way")
+            if kind in CREATES and any(e.on_error for e in (execution, *execution.earlier)):
+                f.evidence.append("please check: n8n started this workflow's error workflow after the failure, and Dexraflow does not see what that did")
             if handled and not sure:
                 f.evidence.append(f"please check: the workflow has another way after a failure, and went there, or may have: {', '.join(repr(n) for n, _ in handled[:3])}")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
@@ -305,10 +309,23 @@ def _handled(kind: str, step: str, covered: set[str], execution: Execution) -> l
     out: dict[str, frozenset[str]] = {}
     for e in (execution, *execution.earlier):
         for n, makes in sorted(e.instead.get(step, {}).items()):
-            s = e.step(n)
-            if n not in covered and n in e.steps and (s.state != FAILED or c.classify_step(s, kind)[1] or s.batch):
+            if n not in covered and _may_have_done(kind, n, e):
                 out[n] = out.get(n, frozenset()) | makes
     return list(out.items())
+
+
+def _may_have_done(kind: str, step: str, e: Execution) -> bool:
+    s = e.step(step)
+    return step in e.steps and (s.state != FAILED or c.classify_step(s, kind)[1] or s.batch or s.passes)
+
+
+def _beside(kind: str, step: str, covered: set[str], execution: Execution) -> list[str]:
+    """Other steps that ran for this lead and can have done this, of which nothing says that it was instead of this one."""
+    return sorted({n for e in (execution, *execution.earlier) for n, makes in e.beside.get(step, {}).items() if kind in makes and n not in covered and _may_have_done(kind, n, e)})
+
+
+def _or(names: list[str]) -> str:
+    return " or ".join(repr(n) for n in names[:3]) + (f" or {len(names) - 3} more" if names[3:] else "")
 
 
 def _said(kind: str, step: str, expected: dict[str, str], covered: set[str], execution: Execution) -> str:

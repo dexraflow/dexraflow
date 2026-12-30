@@ -471,11 +471,16 @@ Many workflows go on another way after a failure: over the error output of a ste
 Making it as well would give the lead two.
 
 - **It is left to a person** when a step on such a way ran for this lead and can have done the same: a HubSpot node for tasks, a Slack or lemlist node, a request to one of them, a sub-workflow, or a request whose address cannot be read.
+  An expression that only stands for the number of a contact, company, deal or ticket does no harm.
 - What counts is the way that this run took, as n8n recorded it, also through a loop, a retry, or one handler for several steps. A step in front of the failure is not another way.
 - Two tasks on purpose, with an IF node between them, look the same to Dexraflow. When the first one fails, it is left to a person.
 - It is left to a person too when any other step has the service's own answer that it made this, and it is not there any more. Somebody may have removed it.
 - A way that only tells somebody, or writes a row, does not stop the recovery. The plan names it.
-- A Code node on such a way is named and not taken for more: what it does cannot be read.
+- **Some steps are only named in the plan, with "please check".** Dexraflow cannot tell whether they did the same, so look before you approve:
+  - a step that can do the same and ran beside this one, for example a second branch that looks for the task and makes one when there is none
+  - a step that can do the same behind a Code node or a text classifier, which can let only the failed leads through
+  - a Code node on another way: what it does cannot be read
+  - the workflow's own error workflow, when n8n started it. Dexraflow does not read what it did.
 
 ## Let Dexraflow find and plan by itself
 
@@ -643,7 +648,7 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | `DX206` | n8n rejected the key | Create one with the two execution scopes |
 | `DX603`, or "no saved detail" | The execution was pruned or never saved | Turn on saving of failed executions |
 | "redacted" | The workflow's redaction policy hides values | Allow the key to see them, or repair by hand |
-| "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. An approval you gave stands until it expires |
+| "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. If the later execution began at another trigger of the same workflow, such as its own Error Trigger, that does not help: look at it, and correct the lead by hand. Put the Error Trigger into a workflow of its own to avoid it. An approval you gave stands until it expires |
 | "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
 | "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |

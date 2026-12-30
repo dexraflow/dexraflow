@@ -44,7 +44,7 @@ class Sim:
                 if name not in loops:
                     loops[name] = [(i, j, {"item": k, "sourceOverwrite": {"previousNode": source["previousNode"]}}) for k, (i, j) in enumerate(given)], []
                 else:
-                    loops[name][1].extend((i, j, {"item": k}) for k, (i, j) in enumerate(given))
+                    loops[name][1].extend((i, j, {"item": k, "sourceOverwrite": source}) for k, (i, j) in enumerate(given))
                 left, done = loops[name]
                 outs = {1: [left.pop(0)]} if left else {0: done}
             else:

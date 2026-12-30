@@ -346,6 +346,9 @@ def create(settings: Settings) -> FastAPI:
         if removed_lately(settings.journal.entries(who.tenant), said["approver"], parse_ts(said["from"])):       # the worker would not count it
             raise DexraflowError("DX303", "The role of an approver was taken from you a moment ago, and given back", fix="Wait three minutes, and approve again.", reason="approver_removed")
         proof: dict[str, Any] = {"statement": what.statement, "signature": what.signature}
+        if target.startswith("RB-") and waiting and not noted(settings.journal.entries(who.tenant), target, [ledger.plan(n) for n in found["plans"]]):
+            raise DexraflowError("DX503", f"The journal does not know {target} yet, or knows it with other plans", "A cancellation of it could then miss a plan.",
+                                 fix="Ask for a plan of this execution again, or wait for the next look. If this comes again, have the customer paused: the database may have been changed.", reason="batch_not_confirmed")
         if target.startswith("RB-"):
             proof["plans"] = [[p["id"], p["digest"]] for p in waiting]
         # The same person sending the same code again gets the same answer.
@@ -365,23 +368,30 @@ def create(settings: Settings) -> FastAPI:
             needed(key)
         found, who, why = there(desk, target_of(target)), desk.caller, text(what.why if what else "")
         ledger = desk.engine.ledger
-        if key is not None and desk.jobs.known(key):        # the answer to this very request was lost
-            return Plain(job_view(desk, desk.job(CLOSE, {"target": target, "why": why}, key)), 202)
         every = [found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]
+        if key is not None and desk.jobs.known(key):        # the answer to this very request was lost
+            job = desk.job(CLOSE, {"target": target, "why": why}, key)
+            confirmed(who, target, every)
+            return Plain(job_view(desk, job), 202)
         if any(p["status"] == L.APPLYING for p in every):   # that takes a job. Checked before anything is done
             needed(key)
         cancelled(who, every, target)           # whatever the database says about them
         mine = [p for p in every if p["status"] in OPEN]
         if not mine:
+            confirmed(who, target, every)
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
         for p in mine:
             end(desk, p, why, cancel=False)
         desk.store.note(who.label, "rejected", target)
         job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
-        if target.startswith("RB-") and not noted(settings.journal.entries(who.tenant), target, every):
+        confirmed(who, target, every)
+        return Plain(job_view(desk, job), 202) if job else show(desk, target)
+
+    def confirmed(who: Caller, target: str, plans: list[dict]) -> None:
+        """On every way out of a cancellation, also when the same request comes again: a plan that the database hides may still be open."""
+        if target.startswith("RB-") and not noted(settings.journal.entries(who.tenant), target, plans):
             raise DexraflowError("DX503", f"What is shown of {target} was cancelled, but the journal does not confirm that these are all of its plans",
                                  fix="Look at every open plan and reject it by its own number. If this comes again, have the customer paused: the database may have been changed.", reason="batch_not_confirmed")
-        return Plain(job_view(desk, job), 202) if job else show(desk, target)
 
     def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
         """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the

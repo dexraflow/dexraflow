@@ -125,7 +125,9 @@ class _One(socketserver.BaseRequestHandler):
         self.request.sendall(f"HTTP/1.1 {code} {why}\r\n\r\n".encode())
 
     def _pass(self, me: socket.socket, out: socket.socket) -> None:
-        """Both ways, until one side ends, nothing comes for a while, or it is too much."""
+        """Both ways, until one side ends, nothing comes for a while, or it is too much. When the time is over it ends in the first quiet second.
+        A service that pauses longer than that inside an answer, or a connection without such a second, can lose one answer then: a write counts
+        as one that may have arrived, and is read back."""
         back, ends, owed, last = 0, time.monotonic() + self.server.total, False, 0.0
         with selectors.DefaultSelector() as both:
             both.register(me, selectors.EVENT_READ, out)

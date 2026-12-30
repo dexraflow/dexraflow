@@ -161,7 +161,7 @@ class RecoveryService:
         fine -= set(self.ledger.unclear()) if fine else set()
         return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})
 
-    def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE) -> list[Planned]:
+    def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE, made: Callable[[Planned], None] = lambda p: None) -> list[Planned]:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.
 
         - What a person decided stays decided: an execution of which any plan was approved, rejected, cancelled or applied is left alone.
@@ -170,7 +170,7 @@ class RecoveryService:
           for good. Without such a plan, what can be read is proposed an hour after the execution began, or now when the next look, after
           `next_look`, would not list it any more.
 
-        `found.left` says which executions got no plan, and why."""
+        `found.left` says which executions got no plan, and why. `made` is told of each plan at once: the next execution may end this with an error."""
         found.planned, found.left, decided, waits = [], [], None, None
         for results in _by_execution(found.results):
             every, ex = [f for r in results for f in r.findings], results[0].execution
@@ -193,6 +193,7 @@ class RecoveryService:
                         raise
                     p = Planned(results)
                 if p.id:
+                    made(p)
                     found.planned.append(p)
                 else:
                     found.left.append((ex.id, IN_USE))

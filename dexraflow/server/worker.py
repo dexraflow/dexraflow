@@ -44,7 +44,8 @@ AT_MOST = 5 * 60                         # seconds for a look, so that one slow 
 SLOWER = 4                               # after a look that took too long the next one waits so many times longer
 ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
-LATER = (ENDING, PAUSE, CHANGED)         # the job is given back, and goes on with what counts then
+SILENT = "the database did not say whether somebody stopped it"
+LATER = (ENDING, PAUSE, CHANGED, SILENT)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
@@ -151,9 +152,11 @@ class Run:
 
     def stop(self) -> str:
         """Asked before each lead. It asks the database, so that a stop counts at once."""
-        self.lease.renew()
+        answered = self.lease.renew() or self.lease.renew()        # the second time over a new connection
         if why := self.lease.stop():
             return why
+        if not answered:
+            return SILENT
         if self.setup.ending.is_set():
             return ENDING
         if self.store.paused():
@@ -262,9 +265,7 @@ class Run:
         try:
             policy = self.store.usable_policy(r["policy"])
             found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, confirmed=before)
-            planned = [] if policy.mode != "approval_required" else self.service.propose_found(policy, found, "Dexraflow")
-            for p in planned:
-                self.note_batch(p)
+            planned = [] if policy.mode != "approval_required" else self.service.propose_found(policy, found, "Dexraflow", made=self.note_batch)
         except Exception as e:                  # noqa: BLE001  silence must not look like "all is well", and the next look must come
             if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, Interrupted):
                 raise

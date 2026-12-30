@@ -1437,3 +1437,103 @@ def test_a_server_that_says_nonsense_about_the_customer_gets_an_error_and_no_sig
     except DexraflowError as e:
         assert e.code == "DX601" and not said
     assert not c.approvals()
+
+
+# ---------------------------------------------------------------- what a further look found
+
+@pytest.mark.parametrize("shown", ["applying", "awaiting_approval", "recovered", "rejected"])
+def test_the_warning_about_a_batch_comes_again_and_whatever_became_of_the_plans_shown(w, shown):
+    c, _ = batch(w, 2)
+    as_worker(w, c, "update recovery_batches set id=7 where id=1")
+    first, hidden = sorted(p["id"] for p in c.ledger().plans())
+    assert c.approver.approve(f"RP-{hidden}").status_code == 200
+    without(w, c, f"RP-{hidden}")
+    as_worker(w, c, "update recovery_plans set status=? where id=?", (shown, first))
+    for _ in range(2):                           # the client sends it again by itself when an answer is lost
+        r = c.approver.call("POST", "/v1/recovery/batches/RB-7/reject", {"why": "stop"}, idempotency_key="the-same-key-01")
+        assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"
+
+
+def test_a_key_that_was_used_for_another_request_is_still_refused(w):
+    c, target = batch(w, 2)
+    as_worker(w, c, "update recovery_plans set status='applying'")
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "a"}, idempotency_key="the-same-key-01").status_code == 202
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "a"}, idempotency_key="the-same-key-01").status_code == 202
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "b"}, idempotency_key="the-same-key-01").status_code == 422
+
+
+@pytest.mark.parametrize("fails", [1, 2])
+def test_a_stop_counts_when_the_connection_of_the_lease_breaks_in_that_moment(w, monkeypatch, fails):
+    from dexraflow.server.jobs import Jobs
+    c, target = batch(w, 4)
+    c.approver.approve(target)
+    left, renew = [], Jobs.renew
+
+    def breaks(self, *a):
+        if left:
+            left.pop()
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return renew(self, *a)
+    monkeypatch.setattr(Jobs, "renew", breaks)
+
+    def stop():
+        (n,), = w.pg.sql("select id from jobs where kind='apply'")
+        assert c.operator.call("POST", f"/v1/jobs/{n}/cancel").status_code == 200
+        left.extend([1] * fails)
+    at_the_write(c, 1, stop)
+    job = c.apply(target)
+    w.work()
+    assert len(contacts(c)) == 1 and c.operator.call("GET", f"/v1/jobs/{job['id']}").json()["status"] == "cancelled"
+
+
+def test_a_database_that_is_silent_for_a_moment_loses_no_lead(w, monkeypatch):
+    from dexraflow.server.jobs import Jobs
+    c, target = batch(w, 3)
+    c.approver.approve(target)
+    left, renew = [1, 1, 1], Jobs.renew
+
+    def breaks(self, *a):
+        if left:
+            left.pop()
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return renew(self, *a)
+    monkeypatch.setattr(Jobs, "renew", breaks)
+    c.apply(target)
+    w.work()
+    assert [p["status"] for p in c.ledger().plans()] == ["recovered"] * 3
+
+
+def look_again(w):
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind='detect'")
+    w.work()
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["at the next execution", "before the note"])
+def test_a_look_that_breaks_off_leaves_no_batch_without_a_note(w, monkeypatch, noted):
+    from dexraflow.recovery.service import RecoveryService
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2))
+    propose = RecoveryService._propose if not noted else RecoveryService.propose_found
+    name = propose.__name__
+
+    def breaks(self, *a, **k):
+        propose(self, *a, **k)
+        raise DexraflowError("DX502", "The server's ledger is not available")
+    with monkeypatch.context() as m:
+        m.setattr(RecoveryService, name, breaks)
+        w.work()
+    r = c.approver.approve("RB-1")
+    if noted:
+        assert r.status_code == 200
+    else:
+        assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"
+        look_again(w)
+        assert c.approver.approve("RB-1").status_code == 200
+    assert c.approver.call("POST", "/v1/recovery/batches/RB-1/reject", {"why": "no"}).status_code == 200
+
+
+def test_a_batch_that_the_database_changed_cannot_be_approved(w):
+    c, target = batch(w, 3)
+    without(w, c, c.approver.call("GET", f"/v1/recovery/batches/{target}").json()["waiting"][0])
+    r = c.approver.approve(target)
+    assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"

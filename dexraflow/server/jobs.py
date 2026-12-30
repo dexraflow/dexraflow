@@ -190,15 +190,17 @@ class Lease:
             if self.lost:
                 return
 
-    def renew(self) -> None:
+    def renew(self) -> bool:
+        """Did the database answer? Without an answer nobody knows whether somebody asked for a stop."""
         before = time.monotonic()
         try:
             said = self.jobs.renew(self.job, self.number)
         except (psycopg2.Error, DexraflowError):         # the next try may work. If it does not, no further lead is begun
             self.lost = self.lost or time.monotonic() - self.seen > SILENT_SECONDS
-            return
+            return False
         self.seen = before
         self.lost, self.asked = said is None, said or self.asked
+        return True
 
     def stop(self) -> str:
         """For `Batches.apply`: a reason to end before the next lead, or ""."""

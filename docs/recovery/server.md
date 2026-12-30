@@ -97,7 +97,8 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 - It does not promise "exactly once", and has no undo. [The limits of the engine](README.md) hold here too.
 - The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted. When the file was put back or replaced, every part of the server that had read it refuses until it is started again. A part that starts afterwards cannot know.
 - HubSpot is connected with the token of a private app. A login with HubSpot is missing.
-- A cancellation that arrives after the last look into the journal, while the request leaves, comes too late for that one change. These are milliseconds, or up to 15 seconds when a new connection to the service has to be made and the network is slow. The next change is not sent.
+- A cancellation that arrives after the last look into the journal, while the request leaves, comes too late for that one change. These are milliseconds, or up to 15 seconds when a new connection to the service has to be made and the network is slow. The next change is not sent. Without the way out (`--local`, and Dexraflow on the command line) it can be longer: the time to look up the service's name comes on top and has no limit of Dexraflow's, and each further address of the service can add 5 seconds.
+- `batch_not_confirmed` when a batch is approved: the worker has not noted it in the journal yet, for example because it was ended in that moment. The next look notes it, or ask for a plan of the execution again.
 - When a batch is rejected and the answer is `batch_not_confirmed`, what was shown is cancelled, but the journal does not confirm that these are all of its plans. Look at every open plan, and pause the customer if it comes again.
 - Whoever loses the role of an approver and gets it back can approve again two minutes later.
 - The address of the database names one host. Several are refused.

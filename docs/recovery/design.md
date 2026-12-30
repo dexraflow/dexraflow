@@ -170,8 +170,8 @@ HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none
   note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
   nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds,
   or when more than 20 seconds went by between the last look and the request, whatever the reason: a slow disk, a slow database, or a computer that slept. The last is true for the command line too.
-  A new connection for a write may take 5 seconds for each of its three steps, so the oldest look that a request can rest on is 35 seconds old. A worker compares its clock with the database's before each job, and takes none when they are more than 30 seconds apart.
-- **Whoever waited longest is next**, among the customers and among the jobs of one customer. One whose job could not be done lets the others go first for a minute.
+  A new connection for a write may take 5 seconds for each of its three steps, so the oldest look that a request can rest on is 35 seconds old. That holds with the way out; without it, looking up the name and further addresses come on top. A worker compares its clock with the database's before each job, and takes none when they are more than 30 seconds apart.
+- **Whoever waited longest is next**, among the customers and among the jobs of one customer. A customer whose batch is running counts as just served, so their other jobs come after those of the others until it ends. One whose job could not be done lets the others go first for a minute.
 - **One job of a customer applies plans at a time, and one looks for failures.** So a batch has one stop, one limit and one pace, and a customer whose services are slow holds one worker, not all.
 
 ### The API and the worker

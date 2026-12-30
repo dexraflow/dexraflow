@@ -125,7 +125,7 @@ def test_a_write_whose_connection_takes_too_long_is_never_sent(service, through)
 
 @pytest.mark.parametrize("asked, waits", [(b"slow", 0), (b"fast", 1.3)])
 def test_the_way_out_ends_only_when_nothing_is_on_its_way(asked, waits):
-    """A request that comes in when the time is over is answered, or not passed on at all. Never passed on with its answer thrown away."""
+    """A request that comes in when the time is over is answered, or not passed on at all."""
     got, up = [], socket.create_server(("127.0.0.1", 0))
 
     def serve():

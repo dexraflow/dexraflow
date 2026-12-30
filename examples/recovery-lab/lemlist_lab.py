@@ -77,11 +77,15 @@ class Simulated(SimLemlist):
         if m and method == "GET":
             return FakeResponse(200, {"seq_1": {"_id": "seq_1", "steps": []}} if m[2] == "sequences" else [{"_id": x["_id"], "contactId": x["contactId"]} for x in self.leads])
         if m and method == "DELETE":
-            lead = next(x for x in self.leads if x["_id"] == m[3])
-            if (kw.get("params") or {}).get("action") == "remove":
+            leave = (kw.get("params") or {}).get("action") == "remove"
+            lead = next((x for x in self.leads if m[3] == (x["_id"] if leave else x["variables"]["email"])), None)
+            if not lead:
+                return FakeResponse(404, {"error": "An email is required to unsub a lead"})
+            if leave:
                 self.leads.remove(lead)
-            else:
-                self.unsubscribed.add(lead["variables"]["email"])
+            else:                               # as on the real one: the contact's `unsubscribed` stays false
+                self.unsubscribed.add(m[3])
+                self.contacts[m[3]]["fields"]["unsubEmail"] = True
             return FakeResponse(200, {"_id": lead["_id"]})
         return super().answer(method, path, kw)
 
@@ -104,7 +108,7 @@ class OneCampaign:
         here = f"/campaigns/{self.campaign}"
         with self.lock:
             if method == "GET":
-                who = re.fullmatch(r"/(?:leads|contacts|v2/unsubscribes/variables)/(.+)", path)
+                who = re.fullmatch(r"/(?:leads|v2/unsubscribes/variables)/(.+)", path) or path == "/contacts" and (path, str(kw["params"]["idsOrEmails"]))
                 must(path in ("/team", here, f"{here}/settings", f"{here}/sequences", f"{here}/leads/") or who and (OURS.fullmatch(who[1]) or who[1].lower() == "example.com"),
                      "the lab only reads its own campaign and leads")
             elif method == "POST":
@@ -115,7 +119,7 @@ class OneCampaign:
                 self.emails.add(body["email"])
                 self.keep()                     # before the request: the list has to survive a lost answer
             else:
-                must(method == "DELETE" and path.removeprefix(f"{here}/leads/") in self.made, "the lab only removes its own leads")
+                must(method == "DELETE" and path.removeprefix(f"{here}/leads/") in {*self.made, *self.made.values()}, "the lab only removes its own leads")
             time.sleep(max(0, self.last + self.pause - time.monotonic()))
             self.last = time.monotonic()
             r = self.base.request(method, url, **kw)
@@ -343,7 +347,7 @@ def removed(lab: LemlistLab) -> tuple:
     lead = x.one(posts=0, ours=False)
     lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead['_id']}", params={"action": "remove"})
     for _ in range(12):
-        contact = lab.call("GET", f"/contacts/{quote(x.email, safe='')}", none=True)
+        contact = (lab.call("GET", "/contacts", none=True, params={"idsOrEmails": x.email}) or [None])[0]
         if not lab.raw(x.email) and not (contact or {}).get("campaigns"):
             break
         time.sleep(5 if lab.real_lemlist else 0)
@@ -365,9 +369,10 @@ def capitals(lab: LemlistLab) -> tuple:
 def opted_out(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l10")
     lead = lab.add(x.email)
-    lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}")                       # without action=remove lemlist unsubscribes the person
+    lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{quote(x.email, safe='')}")   # by the address, and without action=remove, lemlist unsubscribes the person
     left = lab.raw(x.email)
-    lab.facts["an_unsubscribed_lead_stays_in_the_campaign"] = bool(left)
+    contact = lab.call("GET", "/contacts", params={"idsOrEmails": x.email})[0]
+    lab.facts |= {"an_unsubscribed_lead_stays_in_the_campaign": bool(left), "contact_after_an_opt_out": {"unsubscribed": contact["unsubscribed"], "unsubEmail": contact["fields"].get("unsubEmail")}}
     if left:
         lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
     for _ in range(12):

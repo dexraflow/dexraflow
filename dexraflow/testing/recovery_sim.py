@@ -52,7 +52,7 @@ class _Server:
                 if fault.then:
                     fault.then()
                 return FakeResponse(fault.kind, {"status": "error", "message": f"simulated {fault.kind}"}, fault.headers)
-            if isinstance(fault.kind, dict) and not fault.late:
+            if isinstance(fault.kind, (dict, list)) and not fault.late:
                 return FakeResponse(200, fault.kind)
         answer = self.answer(method, path, kw)
         if fault:
@@ -62,7 +62,7 @@ class _Server:
                 raise requests.ReadTimeout("simulated: the answer was lost")
             if fault.kind == CRASH:
                 raise Crash()
-            if isinstance(fault.kind, dict):
+            if isinstance(fault.kind, (dict, list)):
                 return FakeResponse(200, fault.kind)
         return answer
 
@@ -249,11 +249,12 @@ class SimLemlist(_Server):
             rows = [{**x, "campaign": {"id": x["campaign"], **{k: self.campaigns[x["campaign"]][k] for k in ("name", "status")}}}
                     for x in self.leads if x["variables"]["email"] == m[1] and self.shows(x)]
             return FakeResponse(200, rows) if rows else FakeResponse(404, text="Lead not found")
-        m = re.fullmatch(r"/contacts/(.+)", path)
-        if m:
-            c = self.contacts.get(m[1])
-            return FakeResponse(200, {**c, "campaigns": [{"campaignId": x["campaign"], "leadId": x["_id"]} for x in self.leads if x["contactId"] == c["_id"]]}) if c else \
+        if path == "/contacts" and params.get("idsOrEmails"):
+            c = self.contacts.get(params["idsOrEmails"])
+            return FakeResponse(200, [{**c, "campaigns": [{"campaignId": x["campaign"], "leadId": x["_id"]} for x in self.leads if x["contactId"] == c["_id"]]}]) if c else \
                 FakeResponse(404, {"error": "Contact not found"})
+        if path.startswith("/contacts/"):                   # it does not decode the address, so an encoded @ is no address
+            return FakeResponse(400, {"error": "Match error: Failed Match.Where validation in field [0]"})
         m = re.fullmatch(r"/v2/unsubscribes/variables/(.+)", path)
         if m:
             return FakeResponse(200, {"value": m[1], "source": "user"}) if m[1] in self.unsubscribed else FakeResponse(404, text="Variable not found")

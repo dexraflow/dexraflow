@@ -526,6 +526,25 @@ def test_an_address_that_opted_out_is_never_added(w):
     left_alone(w, "unsubscribed in lemlist", state=CONFLICTED)
 
 
+def test_an_opt_out_from_email_only_is_an_opt_out(w):
+    """A real lemlist leaves `unsubscribed` false then, and says it in the contact's fields."""
+    ran(w)
+    w.lemlist.add(CAMPAIGN, ADA)
+    w.lemlist.remove(ADA)
+    w.lemlist.contacts[ADA]["fields"]["unsubEmail"] = True
+    left_alone(w, "unsubscribed in lemlist", state=CONFLICTED)
+
+
+@pytest.mark.parametrize("email", ["ada+news@example.com", "ada#1@example.com", "ada%1@example.com", "ada&b=c@example.com"])
+def test_an_address_with_a_special_character_is_asked_for_as_it_is(w, email):
+    """Encoded in the address of the page, lemlist would look for another one and say that nobody is there."""
+    from dexraflow.recovery.lemlist import LemlistCampaigns
+    w.lemlist.add(CAMPAIGN, email)
+    w.lemlist.contacts[email]["fields"]["unsubEmail"] = True
+    asked = LemlistCampaigns("made-up", session=w.lemlist)
+    assert asked.standing(email) == ("the contact is unsubscribed in lemlist", True) and len(asked.enrollments(email)) == 1
+
+
 def test_hubspot_without_the_opt_out_property_is_not_taken_as_consent(w):
     ran(w)
     w.hubspot.defined.discard("hs_email_optout")
@@ -803,8 +822,8 @@ def test_a_lead_that_is_listed_a_second_later_is_recognised(both, fault, contact
         elif sent and both.now < sent[0] + timedelta(seconds=1):
             if "/leads/" in path:
                 r = type(r)(404, text="Lead not found")
-            elif "/contacts/" in path and contact_lags:
-                r = type(r)(200, {**r.json(), "campaigns": []})
+            elif path.endswith("/contacts") and contact_lags and r.status_code == 200:
+                r = type(r)(200, [{**r.json()[0], "campaigns": []}])
         return r
     both.lemlist.answer = answer
     if fault:
@@ -887,11 +906,21 @@ def test_a_dry_run_and_every_look_only_read(w):
 
 
 # ---------------------------------------------------------------- answers that cannot be used
+ONE = {"_id": "ctc_1", "email": ADA, "unsubscribed": False, "campaigns": [], "fields": {}}
+
+
+def test_the_contact_used_in_these_tests_is_a_good_one(w):
+    ran(w)
+    w.lemlist.faults.append(Fault("GET", "/contacts", [ONE], times=99))
+    assert look(w).recoverable
+
+
 @pytest.mark.parametrize("path,answer", [
-    ("/leads/", 500), ("/leads/", {}), ("/leads/", {"error": "x"}), ("/contacts/", 500), ("/contacts/", {"error": "x"}),
-    ("/contacts/", {"_id": "ctc_1", "campaigns": []}), ("/contacts/", {"_id": "ctc_1", "unsubscribed": None, "campaigns": []}), ("/contacts/", {"_id": "ctc_1", "unsubscribed": False}),
-    ("/contacts/", {"_id": "ctc_1", "unsubscribed": False, "campaigns": None}), ("/unsubscribes/", 503), (f"/campaigns/{CAMPAIGN}", 404),
-    (f"/campaigns/{CAMPAIGN}", {"_id": "cam_other", "status": "running"}), (f"/campaigns/{CAMPAIGN}", {"_id": CAMPAIGN}), ("/settings", 500), ("/leads/", 404), ("/contacts/", 404), ("/unsubscribes/", 404)])
+    ("/leads/", 500), ("/leads/", {}), ("/leads/", {"error": "x"}), ("/contacts", 500), ("/contacts", {"error": "x"}), ("/contacts", []), ("/contacts", ["x"]),
+    ("/contacts", [{**ONE, "unsubscribed": None}]), ("/contacts", [{**ONE, "campaigns": None}]), ("/contacts", [{**ONE, "fields": "x"}]), ("/contacts", [{**ONE, "_id": ""}]),
+    ("/contacts", [{**ONE, "email": "bob@example.com"}]), ("/contacts", [{k: v for k, v in ONE.items() if k != "email"}]), ("/contacts", [{k: v for k, v in ONE.items() if k != "unsubscribed"}]),
+    ("/contacts", [{k: v for k, v in ONE.items() if k != "campaigns"}]), ("/unsubscribes/", 503), (f"/campaigns/{CAMPAIGN}", 404),
+    (f"/campaigns/{CAMPAIGN}", {"_id": "cam_other", "status": "running"}), (f"/campaigns/{CAMPAIGN}", {"_id": CAMPAIGN}), ("/settings", 500), ("/leads/", 404), ("/contacts", 404), ("/unsubscribes/", 404)])
 def test_an_answer_that_is_not_the_documented_one_never_counts_as_nobody(w, path, answer):
     ran(w)
     w.lemlist.faults.append(Fault("GET", path, answer, times=99))
@@ -899,7 +928,7 @@ def test_an_answer_that_is_not_the_documented_one_never_counts_as_nobody(w, path
     assert [a["kind"] for a in w.planned()["body"]["actions"]] == [UPDATE]                 # the record can still be repaired
 
 
-@pytest.mark.parametrize("path", ["/leads/", "/contacts/", "/unsubscribes/", f"/campaigns/{CAMPAIGN}", "/settings"])
+@pytest.mark.parametrize("path", ["/leads/", "/contacts", "/unsubscribes/", f"/campaigns/{CAMPAIGN}", "/settings"])
 def test_an_empty_answer_never_counts_as_nobody(w, path):
     from dexraflow.testing.fake_http import FakeResponse
     ran(w)

@@ -9,7 +9,7 @@ Vendor documentation, checked 2026-12-30:
   https://developer.lemlist.com/api-reference/getting-started/rate-limits
   https://developer.lemlist.com/api-reference/endpoints/leads/create-lead-in-campaign
   https://developer.lemlist.com/api-reference/endpoints/leads/get-lead-by-email
-  https://developer.lemlist.com/api-reference/endpoints/contacts/get-contact
+  https://developer.lemlist.com/api-reference/endpoints/contacts/get-many-contacts
   https://developer.lemlist.com/api-reference/endpoints/unsubscribes/get-unsubscribed-variable
   https://developer.lemlist.com/api-reference/endpoints/campaigns/get-campaign-settings
 
@@ -100,12 +100,17 @@ class LemlistCampaigns(OutreachDestination):
                 raise DestinationError(INVALID, "lemlist did not say which team the API key belongs to")
 
     # -- reads ------------------------------------------------------------------
-    def _contact(self, email: str) -> dict:
-        found = self._call("GET", f"/contacts/{_at(email)}", missing="Contact not found")
+    def _contacts(self, email: str) -> list[dict]:
+        """Asked for in the query, not as /contacts/{email}: that page takes %40 literally, so it can say "not
+        found" about somebody who is there. Seen on a real account on 2026-12-30."""
+        found = self._call("GET", "/contacts", missing="Contact not found", params={"idsOrEmails": email})
         if found is None:
-            return {}
-        if not isinstance(found, dict) or not found.get("_id") or not isinstance(found.get("unsubscribed"), bool) or not isinstance(found.get("campaigns"), list):
+            return []
+        if not isinstance(found, list) or not found or not all(isinstance(x, dict) and x.get("_id") and isinstance(x.get("unsubscribed"), bool)
+                                                               and isinstance(x.get("campaigns"), list) and isinstance(x.get("fields") or {}, dict) for x in found):
             raise DestinationError(INVALID, "lemlist sent a contact without the fields that say whether and where it may be written to")
+        if any(str(x.get("email") or "").strip().casefold() != email.casefold() for x in found):
+            raise DestinationError(INVALID, "lemlist answered with a contact that has another address")
         return found
 
     @staticmethod
@@ -126,7 +131,7 @@ class LemlistCampaigns(OutreachDestination):
                 if str(about.get("email") or email).strip().casefold() != email.casefold():
                     raise DestinationError(INVALID, "lemlist answered with a lead that has another address")
                 out[str(x["_id"])] = Enrollment(str(x["_id"]), str(x["campaign"]["id"]), mask(str(x["campaign"].get("name") or ""), emails=True), str(about.get(MARK) or ""))
-            listed = {str(x["campaignId"]) for spelled in self._spellings(email) for x in self._contact(spelled).get("campaigns", [])}
+            listed = {str(x["campaignId"]) for spelled in self._spellings(email) for c in self._contacts(spelled) for x in c["campaigns"]}
         except (AttributeError, KeyError, TypeError) as e:
             raise DestinationError(INVALID, "lemlist sent a list of leads that cannot be read") from e
         if listed - {x.campaign for x in out.values()}:          # one of the two lags, or a lead was removed
@@ -134,14 +139,15 @@ class LemlistCampaigns(OutreachDestination):
         return list(out.values())
 
     def standing(self, email: str) -> tuple[str, bool]:
-        contacts = [self._contact(x) for x in self._spellings(email)]
-        if any(x.get("unsubscribed") for x in contacts):
+        contacts = [x for spelled in self._spellings(email) for x in self._contacts(spelled)]
+        # Who opts out of email only gets `unsubEmail`, and `unsubscribed` stays false. Seen on the real account too.
+        if any(x["unsubscribed"] or (x.get("fields") or {}).get("unsubEmail") for x in contacts):
             return "the contact is unsubscribed in lemlist", True
         for value, what in ((email, "the address"), (email.rpartition("@")[2], "the address's domain")):
             for spelled in self._spellings(value):
                 if self._call("GET", f"/v2/unsubscribes/variables/{_at(spelled)}", missing="Variable not found") is not None:
-                    return f"{what} is on lemlist's unsubscribe list", any(contacts)
-        return "", any(contacts)
+                    return f"{what} is on lemlist's unsubscribe list", bool(contacts)
+        return "", bool(contacts)
 
     def campaign(self, campaign_id: str) -> Campaign:
         found = self._call("GET", f"/campaigns/{_at(campaign_id)}", missing="Campaign not found")

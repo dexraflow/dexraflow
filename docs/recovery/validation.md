@@ -25,6 +25,7 @@
 | Slack's own refusals of Dexraflow, rate limits, long channels, other apps' message formats | 2 | Simulated Slack |
 | Adding a missing lead to a lemlist campaign, and finding it again | **3** | One trial team, one draft campaign without steps, one day. HubSpot was simulated |
 | lemlist campaigns that are running, that launch leads by themselves, or another campaign with the same lead | 2 | Simulated lemlist |
+| One recovery in HubSpot, lemlist and Slack | **3** | The three test accounts of the rows above, nine made-up leads, one run |
 | Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot
@@ -143,8 +144,7 @@ Limits of this record:
 - Lost answers, the crash and the 429 of the update were injected by the lab. Slack itself refused only the
   made-up token, and never limited a request.
 - The messages of t03, t04 and t09 went through the lab's relay, not through n8n's Slack node.
-- HubSpot and Slack have not been tried together on real accounts.
-- `apply` was called through the engine, not the command line.
+- HubSpot was simulated, and `apply` was called through the engine, not the command line. Record 6 has both for real.
 
 ## Record 5: leads on a real lemlist
 
@@ -195,8 +195,44 @@ Limits of this record:
   key and the leads that were there already. No scenario failed because of a rate limit. Repeated requests were not counted.
 - An unsubscribe link in an email was not tried.
 - The four leads that Dexraflow did not add came from the lab or its relay, not from n8n's lemlist node.
-- HubSpot, lemlist and Slack have not been tried together on real accounts.
-- `apply` was called through the engine, not the command line.
+- HubSpot was simulated, and `apply` was called through the engine, not the command line. Record 6 has both for real.
+
+## Record 6: HubSpot, lemlist and Slack in one recovery
+
+- Date: 2026-12-30 (UTC). Code: `v0.4.0-51-gd1cad52`, run by [the lab for all three](../../examples/recovery-lab/).
+- n8n 2.50.21 (real), one HubSpot developer test account, one lemlist team with one draft campaign without steps, one
+  private Slack test channel (all real).
+- Each scenario is one failed workflow and one policy for contact, owner, task, lead and message.
+- Made: 9 contacts, 8 tasks, 7 leads, 7 messages, all about made-up people at `example.com`. No email was sent.
+- How it was checked: after each scenario the job title, company, owner, task with its note, lead and message with
+  their values were compared with what was approved. lemlist and Slack were read without Dexraflow's code.
+  Afterwards a separate script read all three services once more, also HubSpot without Dexraflow's code: the same
+  numbers, nothing twice, and no activity in the campaign.
+- Machine-readable: [all three real](validation/2026-12-30-n8n-2.50.21-hubspot-lemlist-slack.json). Without full ids.
+
+| # | Scenario | Result | What happened |
+|---|---|---|---|
+| a01 | Everything is missing, on the command line | pass | `plan`, `approve` and `apply` wrote all five, each once. A second `apply` wrote nothing |
+| a02 | Only the lead and the message are missing | pass | One write in lemlist, one in Slack, none in HubSpot |
+| a03 | lemlist's answer to Dexraflow is lost | pass | The lead was found by its mark. Only then the message was sent |
+| a04 | Crash between lemlist and Slack | pass | The next `apply` only read. A new plan had only the message |
+| a05 | lemlist refuses the lead | pass | HubSpot was repaired, **nobody was told**. A new plan added the lead, then the message |
+| a06 | A person changed the contact after the approval | pass | Refused. Nothing written in any of the three |
+| a07 | The contact has another email address in HubSpot | pass | Contact, owner and task repaired. No lead and no message |
+| a08 | Four workers at once, the address in capitals | pass | One did the work, three were refused. Each change once |
+| a09 | All of it arrived, only the last answer was lost | pass | All five found, nothing proposed |
+
+In a01 one empty guard, for the account, the campaign or the channel, was enough to refuse the whole plan before the
+first write. All five changes, with the reading before and after each, took 39 seconds there.
+
+Limits of this record:
+
+- One run on one day, with one policy and one kind of workflow, on test accounts.
+- Lost answers, the crash, the 429 of n8n's step and lemlist's refusal (403) were injected by the lab.
+- n8n's requests went through the lab's relay, not through its HubSpot, lemlist and Slack nodes.
+- Only a01 used the command line and Dexraflow's normal waits. In the others the lab let Dexraflow wait five times as
+  long for a change to show up, so those say nothing about how often the normal waits are too short.
+- A contact that opted out in HubSpot was not tried on the real account.
 
 ## Compared with n8n's own retry
 

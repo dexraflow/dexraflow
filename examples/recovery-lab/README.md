@@ -106,10 +106,10 @@ It removes nothing. What it made is in three files next to the results: `.cleanu
 
 - If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It
   refuses contacts that are not the lab's, or that something has changed.
-- The two workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
+- The workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
 - With a real account, the ids of all contacts and tasks it made are in a `.cleanup.json` file next to
   the results, one for each run. Contacts are noted as they are made, so the list is there even if a run
-  breaks off. Without that file nothing starts.
+  breaks off, with the address each was asked for. Without that file nothing starts.
   In HubSpot, filter contacts by last name "Test data" and delete them with their tasks. The lab
   deletes nothing in HubSpot.
 

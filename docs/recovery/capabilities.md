@@ -83,7 +83,7 @@ attempt that is stored before the request, and the read-back do not depend on n8
 | Step | Has to exist first |
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
-| 2. Several tools | HubSpot, Slack and lemlist were each tried on a real account, but not together |
+| 2. Several tools | Done on test accounts of HubSpot, lemlist and Slack, also in one recovery. One campaign and one channel per policy |
 | 3. Batches | One operation per item, with a key that identifies it, and partial results |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

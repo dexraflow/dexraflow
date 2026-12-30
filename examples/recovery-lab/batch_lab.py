@@ -9,7 +9,8 @@ changed by a person, one opted out, and so on. Dexraflow runs on the command lin
 counted.py. At the end batch_check.py, which uses none of this code, reads what the services hold.
 
 With --real it writes to one HubSpot test account, one Slack channel and one lemlist campaign: at most one contact, task,
-lead and message for each lead. The safeguards of the other labs apply. It removes only the leads of those who opt out.
+lead and message for each lead. The safeguards of the other labs apply. Who opts out is put on lemlist's unsubscribe list.
+It removes nothing.
 """
 from __future__ import annotations
 
@@ -36,11 +37,12 @@ import requests
 import dexraflow
 from dexraflow.crm.hubspot import API
 from lab import COMPANY, STEPS, SUBJECT, TITLE, only_a_test_account
-from lemlist_lab import ADD, LemlistLab, must, only_an_allowed_campaign
+from lemlist_lab import ADD, LIST, LemlistLab, must, only_an_allowed_campaign
 from slack_lab import TELL, TEXT, SlackLab, only_an_allowed_channel
 from three_lab import EVERYTHING
 
 HERE, FRONT = Path(__file__).resolve().parent, 5692
+LONGEST = 1800                                      # seconds until a write at which the process is to be killed has to have come
 BY_HAND = "Changed by hand"
 EVERY = ("qualify", "owner", "task", "add", "tell")
 REFUSED = dict.fromkeys(EVERY, 429)
@@ -128,19 +130,20 @@ class BatchLab(SlackLab, LemlistLab):
         random.Random(a.size).shuffle(kinds)
         self.batch, twice = [], ""
         for n, kind in enumerate(kinds, 1):
-            lead = self.lead(f"n{n:03}", **({"company": "Not on the list"} if kind == "value not allowed" else {}))
+            # Values of its own for each lead, so that one that went to another lead is seen
+            lead = self.lead(f"n{n:03}", title=f"{TITLE} {n:03}", region=f"emea-{n:03}", **({"company": "Not on the list"} if kind == "value not allowed" else {}))
             if kind == "address twice":
                 lead["email"] = twice = twice or lead["email"]
             self.faults |= {(lead["email"], step): fault for step, fault in table[kind][0].items()}
             self.batch.append({"lead": n, "kind": kind, **lead})
         self.emails = self.leads_of_the_run = {x["email"] for x in self.batch}
-        self.lemlist.most, self.slack.most = a.size + 5, a.size + 5         # those who opt out are added once, and leave again
+        self.lemlist.most, self.slack.most = a.size, a.size
         if not self.real:
             self.lemlist.base.ignores_capitals = True
             self.front = Front(self.base, self.slack.base, self.lemlist.base)
         folder = self.tmp / "batch"
         folder.mkdir()
-        self.path, self.db, self.log = folder / "policy.yaml", folder / "ledger.db", a.out.with_name(f"{a.out.name}.{self.run}.requests.jsonl")
+        self.path, self.db, self.log = folder / "policy.yaml", folder / "ledger.db", a.out.resolve().with_name(f"{a.out.name}.{self.run}.requests.jsonl")      # whole: counted.py runs in another folder
         self.making, self.phases, self.stopped = threading.Lock(), [], {}
 
     def of(self, *kinds: str) -> list[dict]:
@@ -150,6 +153,23 @@ class BatchLab(SlackLab, LemlistLab):
     def contact(self, email: str) -> str:
         with self.making:                           # the same address can be asked for twice at once
             return super().contact(email)
+
+    def add(self, email: str) -> str:
+        region = next(x["region"] for x in self.batch if x["email"] == email)
+        return self.ask_lemlist("POST", f"/campaigns/{self.campaign}/leads/", params={"deduplicate": "true"}, json={"email": email, "region": region})["_id"]
+
+    def adopt(self) -> None:
+        """Note what Dexraflow made, as its process does not go through the lab's sessions."""
+        try:
+            for email in sorted(self.emails):
+                if ids := [x["_id"] for x in self.enrolled(email) if x["campaign"]["id"] == self.campaign]:
+                    self.lemlist.made |= dict.fromkeys(ids, email)
+                    self.lemlist.emails.add(email)
+            self.lemlist.keep()
+            self.slack.made = sorted({*self.slack.made, *(m["ts"] for m in self.messages() if f"dxlab-{self.run}-" in json.dumps(m))})
+            self.slack.keep()
+        except Exception as e:  # noqa: BLE001  the rest of the report is worth keeping
+            print(f"The lists of leads and messages may lack some that Dexraflow made: {tidy(self, f'{type(e).__name__}: {e}')}", flush=True)
 
     def step(self, name: str, b: dict) -> tuple[int, dict] | None:
         fault = self.faults.get((b["lead"]["email"], name))
@@ -171,11 +191,8 @@ class BatchLab(SlackLab, LemlistLab):
         return len(there)
 
     def opt_out(self, email: str) -> None:
-        """As in lemlist_lab.py: add the person, let them opt out, and take the lead away."""
-        lead = self.add(email)
-        self.ask_lemlist("DELETE", f"/campaigns/{self.campaign}/leads/{quote(email, safe='')}")
-        if self.enrolled(email):
-            self.ask_lemlist("DELETE", f"/campaigns/{self.campaign}/leads/{lead}", params={"action": "remove"})
+        """They are on lemlist's unsubscribe list before the workflow runs. Nothing is made or removed for that."""
+        self.ask_lemlist("POST", f"{LIST}{quote(email, safe='')}")
 
     def by_hand(self, *kinds: str) -> None:
         for x in self.of(*kinds):
@@ -194,12 +211,12 @@ class BatchLab(SlackLab, LemlistLab):
         p = subprocess.Popen([sys.executable, str(HERE / "counted.py"), "recovery", *words, "--json"], cwd=self.path.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         killed: dict = {}
         if hold:
-            while p.poll() is None and not killed:
+            while p.poll() is None and not killed and time.time() - began < LONGEST:
                 time.sleep(0.05)
                 killed = next((x for x in self.noted(start) if x["event"] == "held"), {})
-            if killed:
-                os.kill(p.pid, signal.SIGKILL)
+            p.kill()                                # also when that write never came: it would wait for ever
         out, err = p.communicate(timeout=3600)
+        must(self.log.exists(), f"no request was noted in {self.log.name}, so nothing can be counted: {err[-600:]}")
         rows = self.noted(start)
         self.phases.append({"what": " ".join(w for w in words if not w.startswith(("/", "--"))).split(" ")[0] + (" --dry-run" if "--dry-run" in words else ""), "exit code": p.returncode,
                             "seconds": round(time.time() - began, 1), **measured(rows), **({"killed": f"{killed['kind']}, {hold.split(':')[2]}"} if killed else {})})
@@ -339,6 +356,7 @@ def main() -> int:
         lab.workflow("batch", batch=True, steps=(*STEPS, (ADD, "add"), (TELL, "tell")), go_on=lab.shape == "goes on")
         text = EVERYTHING.format(workflow=lab.workflows["batch"], owner=lab.owner, company=COMPANY, add=ADD, campaign=lab.campaign, tell=TELL, channel=lab.channel, text=TEXT)
         lab.path.write_text(text.replace("lead: Webhook", "lead: Score lead").replace("lead.body.email", "lead.email").replace("expiry_minutes: 10", "expiry_minutes: 240")
+                            .replace(f'emea: "{lab.owner}"', ", ".join(f'{x["region"]}: "{lab.owner}"' for x in lab.batch))
                             .replace("max_attempts", f"max_batch_size: {a.size}\n  max_attempts"), encoding="utf-8")
         for x in lab.of("opted out"):
             lab.opt_out(x["email"])
@@ -360,9 +378,10 @@ def main() -> int:
         server.server_close()
         lab.switch_off()
         lab.count()
-    manifest.write_text(json.dumps({"run": lab.run, "shape": lab.shape, "since": f"{lab.began.timestamp() - 120:.6f}", "campaign": lab.campaign, "channel": lab.channel, "owner": lab.owner, "title": TITLE, "company": COMPANY,
+        lab.adopt()
+    manifest.write_text(json.dumps({"run": lab.run, "shape": lab.shape, "since": f"{lab.began.timestamp() - 120:.6f}", "campaign": lab.campaign, "channel": lab.channel, "owner": lab.owner, "company": COMPANY,
                                     "by hand": BY_HAND, "subject": SUBJECT, "text": TEXT, "stopped": lab.stopped, "said": getattr(lab, "said", {}),
-                                    "leads": [{"lead": x["lead"], "kind": x["kind"], "email": x["email"], "contact": lab.contacts.get(x["email"], "")} for x in lab.batch]}, indent=1), encoding="utf-8")
+                                    "leads": [{"lead": x["lead"], "kind": x["kind"], "email": x["email"], "title": x["title"], "region": x["region"], "contact": lab.contacts.get(x["email"], "")} for x in lab.batch]}, indent=1), encoding="utf-8")
     seen = a.out.with_name(f"{a.out.name}.{lab.run}.check.json")
     keys = {"HUBSPOT_ACCESS_TOKEN": lab.token, "SLACK_BOT_TOKEN": lab.bot, "LEMLIST_API_KEY": lab.key}
     looked = subprocess.run([sys.executable, str(HERE / "batch_check.py"), str(manifest), "--out", str(seen), *([] if a.real else ["--simulated", f"http://127.0.0.1:{FRONT}"])], env={**os.environ, **keys}, check=False, stderr=subprocess.PIPE, text=True)

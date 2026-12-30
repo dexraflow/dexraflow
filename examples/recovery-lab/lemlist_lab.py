@@ -39,6 +39,7 @@ from dexraflow.testing.recovery_sim import Crash, SimLemlist
 from lab import COMPANY, STEPS, TITLE, Case, Lab, refused
 
 ADD, LIMIT, OURS = "Add to campaign", 12, re.compile(r"dxlab-\d+-[a-z]\d+@example\.com", re.I)
+LIST = "/v2/unsubscribes/variables/"
 
 POLICY = """policy: dxlab_enrollment
 version: 1
@@ -87,6 +88,9 @@ class Simulated(SimLemlist):
                 self.unsubscribed.add(m[3])
                 self.contacts[m[3]]["fields"]["unsubEmail"] = True
             return FakeResponse(200, {"_id": lead["_id"]})
+        if method == "POST" and (m := re.fullmatch(r"/api/v2/unsubscribes/variables/(.+)", path)):
+            self.unsubscribed.add(m[1])
+            return FakeResponse(200, {"_id": "uns_1", "value": m[1], "source": "api"})
         return super().answer(method, path, kw)
 
 
@@ -111,6 +115,10 @@ class OneCampaign:
                 who = re.fullmatch(r"/(?:leads|v2/unsubscribes/variables)/(.+)", path) or path == "/contacts" and (path, str(kw["params"]["idsOrEmails"]))
                 must(path in ("/team", here, f"{here}/settings", f"{here}/sequences", f"{here}/leads/") or who and (OURS.fullmatch(who[1]) or who[1].lower() == "example.com"),
                      "the lab only reads its own campaign and leads")
+            elif method == "POST" and path.startswith(LIST):
+                must(self.open and OURS.fullmatch(path.removeprefix(LIST)), "the lab only puts its own made-up addresses on the unsubscribe list")
+                self.emails.add(path.removeprefix(LIST))
+                self.keep()
             elif method == "POST":
                 must(self.open, "the campaign was not checked yet")
                 must(path == f"{here}/leads/" and OURS.fullmatch(str(body.get("email"))), "the lab only adds its own made-up leads to its own campaign")
@@ -123,7 +131,7 @@ class OneCampaign:
             time.sleep(max(0, self.last + self.pause - time.monotonic()))
             self.last = time.monotonic()
             r = self.base.request(method, url, **kw)
-            if method == "POST" and r.status_code == 200:
+            if method == "POST" and not path.startswith(LIST) and r.status_code == 200:
                 self.made[str(r.json()["_id"])] = body["email"]
                 self.keep()
         return r

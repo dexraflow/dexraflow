@@ -135,12 +135,12 @@ def look(m: dict, lead: dict, hub: dict, leads: list[dict], messages: list[dict]
     marked = [(x.get("metadata") or {}).get("event_type") == "dexraflow_recovery" for x in messages]
     by_us = ["Dexraflow recovery " in (t.get("hs_task_body") or "") for t in hub["tasks"]]
     good = {"tasks": all(t["hs_task_subject"] == m["subject"] and t["hubspot_owner_id"] == m["owner"] for t in hub["tasks"]),
-            "leads": all(x["campaign"]["id"] == m["campaign"] and x["variables"].get("region") == "emea" for x in leads),
-            "messages": all(people_see(x["text"]).startswith(f"{m['text']}\nLead: {lead['email']}\nRegion: emea" if d else f"{m['text']}: {lead['email']}") for x, d in zip(messages, marked))}
+            "leads": all(x["campaign"]["id"] == m["campaign"] and x["variables"].get("region") == lead["region"] for x in leads),
+            "messages": all(people_see(x["text"]).startswith(f"{m['text']}\nLead: {lead['email']}\nRegion: {lead['region']}" if d else f"{m['text']}: {lead['email']}") for x, d in zip(messages, marked))}
 
     def one(n: int, by: list[bool], right: bool) -> str:
         return NOBODY if not n else f"{n} times" if n > 1 else "wrong content" if not right else DEXRAFLOW if by[0] else WORKFLOW
-    return {"fields": NOBODY if fields == (None, None) else "right" if fields == (m["title"], m["company"]) else "person" if fields[0] == m["by hand"] and not fields[1] else "wrong content",
+    return {"fields": NOBODY if fields == (None, None) else "right" if fields == (lead["title"], m["company"]) else "person" if fields[0] == m["by hand"] and not fields[1] else "wrong content",
             "owner": NOBODY if not hub["owner"] else "right" if hub["owner"] == m["owner"] else "wrong content",
             "task": one(len(by_us), by_us, good["tasks"]), "lead": one(len(ours), ours, good["leads"]), "message": one(len(marked), marked, good["messages"])}
 

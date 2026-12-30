@@ -100,6 +100,7 @@ class Campaign:
     name: str
     status: str                      # running, paused, draft, ended, archived or errors
     launches: bool | None = None     # does it start on new leads without a person? None: it did not say
+    only: tuple[str, ...] = ()       # it starts only on leads whose email has one of these statuses. Empty: on every lead
 
 
 class OutreachDestination(ABC):
@@ -116,8 +117,8 @@ class OutreachDestination(ABC):
         """Every campaign this address is in. Raises when that cannot be told for sure."""
 
     @abstractmethod
-    def opted_out(self, email: str) -> str:
-        """Why this address must not be written to, or ""."""
+    def standing(self, email: str) -> tuple[str, bool]:
+        """Why this address must not be written to, or "", and whether the service knows the person already."""
 
     @abstractmethod
     def campaign(self, campaign_id: str) -> Campaign: ...

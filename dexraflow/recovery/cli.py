@@ -211,7 +211,7 @@ def _found(result: Any) -> list[str]:
     rows = []
     for f in result.findings:
         word, tone = MARK[f.verification]
-        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
+        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
         if f.wait_until:
@@ -371,7 +371,7 @@ def proposal(p: dict) -> list[str]:
             out.append("  and a last line that says Dexraflow sent it, with the id by which it is found again")
         for x in a["changes"] if a["kind"] not in CREATES else []:
             out.append(f"  {x['field']}: {shown(str(x['before'])) if x['before'] else 'empty'} -> {shown(x['after'])}")
-        out += [f"  {'Why it is needed':<18} {text(a['explanation'], 400)}.", f"  {'What went wrong':<18} {cls.title}. {text('; '.join(a['evidence']), 260)}",
+        out += [f"  {'Why it is needed':<18} {text(a['explanation'], 600)}.", f"  {'What went wrong':<18} {cls.title}. {'; '.join(text(x, 400) for x in a['evidence'])}",
                 f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
     slack, lemlist, crm = bool(b.get("channel")), bool(b.get("outreach")), any(a["kind"] not in PLACE for a in b["actions"])
     out += ["", ui.heading("Why this is considered safe")]
@@ -463,8 +463,8 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
         if as_json:
             out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "dry_run": True, "write_permission_checked": False, "would_write": any(r["state"] == "ready" for r in rows) and ok, "problem": problem, "actions": rows}, indent=2))
         else:
-            out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 260)}."), ui.GOOD if ok else ui.WARN))
-            out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 260)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
+            out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 600)}."), ui.GOOD if ok else ui.WARN))
+            out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 600)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
         return 0 if ok else EXIT_UNSURE
     r = engine.apply(n)
     if as_json:
@@ -472,13 +472,13 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
     else:
         body = engine.ledger.plan(n)["body"]
         good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
-        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {' and '.join(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
+        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {_and(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
                                      L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") or body.get("outreach") else "Please check the contact") + " by hand.",
                                      L.APPLYING: "sent, but not verified yet."}[r["status"]], ui.GOOD if good else ui.WARN if unsure else ui.BAD))
         if r.get("note"):
             out(f"  {r['note']}")
         for x in r["results"]:
-            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}" + (f". {x['place']} said: {text(x['detail'], 300)}" if x.get("detail") else ""))
+            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 600)}" + (f". {x['place']} said: {text(x['detail'], 300)}" if x.get("detail") else ""))
         if r["status"] == L.APPLYING:
             out(ui.next_line(f"dexraflow recovery apply RP-{n}", "only reads: it checks what the first one did"))
             out(f"  If it can never be checked, look at {_where(body)} and close the plan: dexraflow recovery cancel RP-{n}")

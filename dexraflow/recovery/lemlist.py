@@ -72,9 +72,12 @@ class LemlistCampaigns(OutreachDestination):
             raise DestinationError(RATE_LIMITED, "lemlist is limiting requests", code="DX401", wait=http.retry_after(r))
         if r.status_code == 200:
             try:
-                return r.json()
+                answer = r.json()
             except ValueError as e:
                 raise DestinationError(INVALID, "lemlist sent an answer that is not the documented JSON", write) from e
+            if answer is None:                  # None is how the documented "there is none" is told to the caller
+                raise DestinationError(INVALID, "lemlist sent an empty answer", write)
+            return answer
         said = str(getattr(r, "text", "") or "")[:500]
         if r.status_code == 404 and missing and missing.casefold() in said.casefold():
             return None
@@ -101,51 +104,64 @@ class LemlistCampaigns(OutreachDestination):
         found = self._call("GET", f"/contacts/{_at(email)}", missing="Contact not found")
         if found is None:
             return {}
-        if not isinstance(found, dict) or not found.get("_id") or not isinstance(found.get("unsubscribed", False), bool):
-            raise DestinationError(INVALID, "lemlist sent a contact that cannot be read")
+        if not isinstance(found, dict) or not found.get("_id") or not isinstance(found.get("unsubscribed"), bool) or not isinstance(found.get("campaigns"), list):
+            raise DestinationError(INVALID, "lemlist sent a contact without the fields that say whether and where it may be written to")
         return found
 
+    @staticmethod
+    def _spellings(value: str) -> list[str]:
+        """lemlist does not say whether its lookups ignore capitals, so both forms are looked up."""
+        return list(dict.fromkeys((value, value.lower())))
+
     def enrollments(self, email: str) -> list[Enrollment]:
-        rows = self._call("GET", f"/leads/{_at(email)}", missing="Lead not found", params={"version": "v2"})
-        if not isinstance(rows, (list, type(None))):
-            raise DestinationError(INVALID, "lemlist sent a list of leads that cannot be read")
-        out = []
+        rows, out = [], {}
+        for spelled in self._spellings(email):
+            found = self._call("GET", f"/leads/{_at(spelled)}", missing="Lead not found", params={"version": "v2"})
+            if not isinstance(found, (list, type(None))):
+                raise DestinationError(INVALID, "lemlist sent a list of leads that cannot be read")
+            rows += found or []
         try:
-            for x in rows or ():
+            for x in rows:
                 about = x.get("variables") or {}
                 if str(about.get("email") or email).strip().casefold() != email.casefold():
                     raise DestinationError(INVALID, "lemlist answered with a lead that has another address")
-                out.append(Enrollment(str(x["_id"]), str(x["campaign"]["id"]), str(x["campaign"].get("name") or ""), str(about.get(MARK) or "")))
-            listed = {str(x["campaignId"]) for x in self._contact(email).get("campaigns") or []}
+                out[str(x["_id"])] = Enrollment(str(x["_id"]), str(x["campaign"]["id"]), mask(str(x["campaign"].get("name") or ""), emails=True), str(about.get(MARK) or ""))
+            listed = {str(x["campaignId"]) for spelled in self._spellings(email) for x in self._contact(spelled).get("campaigns", [])}
         except (AttributeError, KeyError, TypeError) as e:
             raise DestinationError(INVALID, "lemlist sent a list of leads that cannot be read") from e
-        if listed - {x.campaign for x in out}:          # one of the two lags, or a lead was removed
+        if listed - {x.campaign for x in out.values()}:          # one of the two lags, or a lead was removed
             raise DestinationError(UNAVAILABLE, "its list of leads and the contact do not agree on which campaigns this person is in", code="DX501")
-        return out
+        return list(out.values())
 
-    def opted_out(self, email: str) -> str:
-        if self._contact(email).get("unsubscribed"):
-            return "the contact is unsubscribed in lemlist"
+    def standing(self, email: str) -> tuple[str, bool]:
+        contacts = [self._contact(x) for x in self._spellings(email)]
+        if any(x.get("unsubscribed") for x in contacts):
+            return "the contact is unsubscribed in lemlist", True
         for value, what in ((email, "the address"), (email.rpartition("@")[2], "the address's domain")):
-            found = self._call("GET", f"/v2/unsubscribes/variables/{_at(value)}", missing="Variable not found")
-            if found is not None:
-                return f"{what} is on lemlist's unsubscribe list"
-        return ""
+            for spelled in self._spellings(value):
+                if self._call("GET", f"/v2/unsubscribes/variables/{_at(spelled)}", missing="Variable not found") is not None:
+                    return f"{what} is on lemlist's unsubscribe list", any(contacts)
+        return "", any(contacts)
 
     def campaign(self, campaign_id: str) -> Campaign:
-        found = self._call("GET", f"/campaigns/{_at(campaign_id)}")
+        found = self._call("GET", f"/campaigns/{_at(campaign_id)}", missing="Campaign not found")
+        if found is None:
+            raise DestinationError(NOT_FOUND, "lemlist has no campaign with this id that the key can see", code="DX602")
         if not isinstance(found, dict) or str(found.get("_id")) != campaign_id or not isinstance(found.get("status"), str):
             raise DestinationError(INVALID, "lemlist sent a campaign that cannot be read")
+        only: Any = ()
         try:
             settings = self._call("GET", f"/campaigns/{_at(campaign_id)}/settings")
-            launches = settings["automation"]["autoReview"]
+            launches, only = settings["automation"]["autoReview"], settings["automation"].get("autoReviewConditions")
         except DestinationError as e:
             if e.kind != PERMISSION:                    # smaller plans do not have this page
                 raise
             launches = None
         except (KeyError, TypeError):
             launches = None
-        return Campaign(campaign_id, str(found.get("name") or ""), found["status"], launches if isinstance(launches, bool) else None)
+        # An address that nobody verified has the status "unverified", and Dexraflow does not ask for a verification: that costs credits.
+        only = tuple(sorted(str(x)[:30] for x in only)) if launches is True and isinstance(only, list) and "unverified" not in only else ()
+        return Campaign(campaign_id, mask(str(found.get("name") or ""), emails=True), found["status"], launches if isinstance(launches, bool) else None, only)
 
     # -- the one write ------------------------------------------------------------
     def check_writable(self, action: str, campaign_id: str) -> None:
@@ -156,6 +172,7 @@ class LemlistCampaigns(OutreachDestination):
 
     def enroll(self, campaign_id: str, email: str, values: dict[str, str], key: str) -> str:
         self.check_writable("enroll_in_campaign", campaign_id)
+        # The address goes out as the workflow spelled it, so that n8n's own late request meets the same lead.
         # fillEmptyOnly: what lemlist already knows about the person is never replaced. No enrichment is asked for: it costs credits.
         lead = self._call("POST", f"/campaigns/{_at(campaign_id)}/leads/", write=True, params={"deduplicate": "true", "updateStrategy": "fillEmptyOnly"},
                           json={**values, "email": email, MARK: key})

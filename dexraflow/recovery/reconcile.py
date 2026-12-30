@@ -360,29 +360,41 @@ def _judge_enrollment(execution: Execution, step: Step, expected: dict[str, str]
         said = step.items[0] if len(step.items) == 1 else {}
         if said.get("campaignId") not in (None, campaign):
             return UNKNOWN, f"n8n added the lead to the campaign {str(said['campaignId'])[:40]}, which is not the one in the policy", c.UNSUPPORTED, []
-    # A lost answer is no obstacle, because lemlist refuses a second one. A run that did add the lead is: then someone removed it.
-    if execution.reuses_old_steps or any(e.step(step.name).state == REPORTED_SUCCESS or c.classify_step(e.step(step.name), ENROLL)[0] == c.DUPLICATE or
-                                         e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier)):
-        return UNKNOWN, "n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it", c.UNSUPPORTED, []
     if there:                               # two campaigns would write to the same person at the same time
         names = ", ".join(sorted({e.campaign_name[:60] or e.campaign for e in there}))
-        return UNKNOWN, f"the lead is already in another lemlist campaign: {names}. A person has to decide", c.UNSUPPORTED, []
+        return CONFLICTED, f"the lead is already in another lemlist campaign: {names}. A person has to decide", c.UNSUPPORTED, []
+    # A lost answer is no obstacle, because lemlist refuses a second one. A run that did add the lead is: then someone removed it.
+    runs = (execution, *execution.earlier)
+    chain = [e.step(step.name) for e in runs]
+    if execution.reuses_old_steps or any(c.added_lead(s) for s in chain) or any(c.lead_in(e, campaign, email) for e in runs) or any(e.retry_success_id not in (None, execution.id) for e in runs):
+        return UNKNOWN, "n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it", c.UNSUPPORTED, []
+    if any(c.classify_step(s, ENROLL)[0] == c.DUPLICATE for s in chain):
+        return UNKNOWN, "lemlist refused n8n's request, because the address was in use there already. A person has to look", c.DUPLICATE, []
     has, out = snapshot.fields["email"], snapshot.fields[OPTED_OUT]
     if (has.value or "").strip().casefold() != email.casefold():
-        return UNKNOWN, "the contact has another email address in HubSpot than the one the workflow used", c.UNSUPPORTED, []
+        return CONFLICTED, "the contact has another email address in HubSpot than the one the workflow used", c.UNSUPPORTED, []
     if not out.defined:
         return UNKNOWN, "HubSpot does not show whether the contact opted out of email", c.UNSUPPORTED, []
-    why = "the contact has opted out of email in HubSpot" if (out.value or "").strip().lower() not in ("", "false") else outreach.opted_out(email)
-    if why:
-        return UNKNOWN, f"{why}, so the lead is not added", c.UNSUPPORTED, []
-    now = outreach.campaign(campaign)
+    why, known = outreach.standing(email)
+    if (out.value or "").strip().lower() not in ("", "false"):
+        why = "the contact has opted out of email in HubSpot"
+    if why:                                 # clearly read, so this is not "unknown": an approved plan ends here
+        return CONFLICTED, f"{why}, so the lead is not added", c.UNSUPPORTED, []
+    try:
+        now = outreach.campaign(campaign)
+    except DestinationError as e:
+        if e.code != "DX602":               # another 404 says nothing about the campaign
+            raise
+        return UNKNOWN, f"{e}. Check the id {campaign} in the policy", c.INVALID_INPUT, []
     if now.status not in GOES_ON:
-        return UNKNOWN, f"the lemlist campaign is not going on (its status is {now.status[:20]})", c.UNSUPPORTED, []
+        return CONFLICTED, f"the lemlist campaign is not going on (its status is {now.status[:20]})", c.UNSUPPORTED, []
     # All of this is part of what is approved: a campaign that is started or set to launch by itself afterwards stops the plan.
-    starts = {True: "launches new leads by itself, so emails to this person can start at once", False: "keeps a new lead for review, until someone launches it in lemlist",
+    only = f" when their email status is {' or '.join(now.only)}. Any other lead waits for a review. Emails" if now.only else ", so emails"
+    starts = {True: f"launches new leads by itself{only} to this person can start at once", False: "keeps a new lead for review, until someone launches it in lemlist",
               None: "may launch new leads by itself: lemlist did not say. Expect emails to this person to start at once"}[now.launches]
-    late = ". n8n got no clear answer when it tried, so someone may have removed the lead since: please check" if ambiguous else ""
-    return INCOMPLETE, f"the lead is in no lemlist campaign. The campaign {now.name[:80]!r} has the status {now.status}, and {starts}{late}", "", [Change("campaign", None, campaign)]
+    doubt = (". n8n got no clear answer when it tried" if ambiguous else "") + (
+        ". lemlist knows this person already, so please check that nobody removed them from the campaign on purpose" if known else "")
+    return INCOMPLETE, f"the lead is in no lemlist campaign. The campaign {now.name[:80]!r} has the status {now.status}, and {starts}{doubt}", "", [Change("campaign", None, campaign)]
 
 
 def _plain(text: str) -> str:

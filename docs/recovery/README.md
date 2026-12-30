@@ -172,11 +172,13 @@ that one person, after the same approval.
 | The lead is in the campaign | Nothing |
 | In no campaign, and the step failed or never ran | Proposes it. After a lost answer only when the settle time is over, with a note to check |
 | n8n's record says the lead was added, or that it was in the campaign, and it is not there now | A person has to look. Someone may have removed it |
+| Another run of the last 30 days that n8n still has added the same lead, or Dexraflow once saw or added it, and it is not there now | A person has to look, for the same reason |
+| lemlist told n8n that the address is in use in another campaign or contact | A person has to look |
 | In another campaign | A person has to decide |
 | Opted out in HubSpot, unsubscribed in lemlist, or its address or domain is on lemlist's unsubscribe list | Never added |
 | Another email address in HubSpot than in the workflow | A person has to look |
-| The campaign has ended, is archived or has errors | Not proposed |
-| lemlist refused the address or the campaign | Not proposed again |
+| The campaign has ended, is archived or has errors, or the key sees no campaign with this id | Not proposed |
+| lemlist refused n8n's request because of the address or the campaign | Not proposed. When it refuses Dexraflow's own request, you can plan and approve it again, up to `max_attempts` |
 | lemlist cannot be read completely | Nothing is proposed for the lead. The contact can still be repaired |
 | The contact cannot be repaired | The lead waits: nobody is written to on wrong data |
 | The execution is more than 30 days old | Not proposed |
@@ -189,7 +191,15 @@ that one person, after the same approval.
   arrives late, there is one enrollment.
 - The lead carries a variable `dexraflowRecovery`, by which it is found again. A request whose answer was
   lost is looked up, and never sent again.
-- Values that lemlist already has for the person are kept. A value that looks like a template is not sent.
+- Values that lemlist already has for the person are kept, and empty ones are filled. A value whose name starts
+  with `company` also goes to the company's record, which its other leads share. A value that looks like a template
+  is not sent.
+- When lemlist knows the person already, the plan asks you to check that nobody removed them from the campaign on
+  purpose. It asks the same when it is not known whether some run of the last 30 days added this lead.
+- For someone Dexraflow added before, lemlist can keep the older `dexraflowRecovery`. If then an answer is lost too,
+  Dexraflow says that it cannot tell who added the lead. It does not send again.
+- The address is looked up as the workflow wrote it and in small letters. Whether lemlist itself ignores capitals
+  is not known yet.
 - It can only be undone in part: remove the lead in lemlist. An email that was sent stays sent.
 
 ## Send a missing Slack message
@@ -405,6 +415,9 @@ Not guaranteed:
 - **Who made a change, among integrations.** When an answer was lost, "recovered" is only said if
   HubSpot shows the change as made by an integration after the attempt (a task: with Dexraflow's
   mark in its note). That rules out a person, not another integration writing the same value.
+- **A lead that was removed on purpose.** Dexraflow looks for one in its own records and in the runs n8n still
+  has. n8n deletes finished runs after 14 days by default, and Dexraflow cannot tell that they are missing. After
+  `recovery purge` a contact that was deleted and made again is not recognised either.
 - **Busy workflows.** To rule out a newer value, every later execution of the workflow is read, up to
   1000. A failure with more than that after it is left to a person, so look soon.
 - **HubSpot's values are right.** The value comes from the n8n step you name in the policy.

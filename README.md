@@ -338,8 +338,8 @@ your account id to `ALLOWED_WRITE_PORTALS`, to let it fix things. A new check is
 - **No lead or contact data to any AI model.** Only `ask` calls a model, and it sends rules,
   the schema, reps' display names and scorecard totals.
 - **No telemetry.** Nothing is sent anywhere except the calls you configure: HubSpot, your Slack
-  webhook, your heartbeat URL, the AI provider when you use `ask`, your n8n when you use `recovery`,
-  and Salesforce or another connector when you set one up.
+  webhook, your heartbeat URL, the AI provider when you use `ask`, your n8n when you use `recovery`
+  (and lemlist or a Slack channel when its policy names one), and Salesforce or another connector when you set one up.
 - **Secrets only in .env.** They are masked in errors, in `--debug` output and in the log file.
 
 The HubSpot key needs these scopes (from the code's own checks and calls):
@@ -352,7 +352,8 @@ The HubSpot key needs these scopes (from the code's own checks and calls):
 | Writes: create a contact, assign an owner, create a task (only when a rule is on) | `crm.objects.contacts.write` |
 
 Dexraflow can create a contact, assign an owner and create a task. An approved recovery can also
-set contact properties. The only thing it deletes in your CRM is a HubSpot reminder task that
+set contact properties and, when its policy says so, add a lead to a lemlist campaign, which can start
+emails to that person, and send one Slack message. The only thing it deletes in your CRM is a HubSpot reminder task that
 Dexraflow created itself, when you undo it and nobody has started it. It never deletes records
 permanently, edits workflows, property definitions or settings. To report a vulnerability,
 follow [SECURITY.md](SECURITY.md); please do not open a public issue.

@@ -388,6 +388,7 @@ def check_lemlist(f: Facts, http: Any) -> None:
     from .config import allowed_write_campaigns
     from .recovery.destinations import DestinationError
     from .recovery.lemlist import LemlistCampaigns
+    from .recovery.reconcile import GOES_ON
     key, campaigns = os.environ.get("LEMLIST_API_KEY") or "", sorted(allowed_write_campaigns())
     if not key.strip():
         if campaigns:
@@ -409,7 +410,11 @@ def check_lemlist(f: Facts, http: Any) -> None:
         except DestinationError as e:
             _line(f, WARN, what, f"cannot be read: {e}.", e.code)
             continue
-        starts = {True: "It launches new leads by itself", False: "New leads wait there for a review", None: "lemlist did not say whether new leads launch by themselves"}[now.launches]
+        if now.status not in GOES_ON:
+            _line(f, WARN, what, f"can be read, but its status is {now.status[:20]}, so a recovery adds nobody there.", "DX602")
+            continue
+        only = f" when their email status is {' or '.join(now.only)}" if now.only else ""
+        starts = {True: f"It launches new leads by itself{only}", False: "New leads wait there for a review", None: "lemlist did not say whether new leads launch by themselves"}[now.launches]
         _line(f, PASS, what, f"can be read (status {now.status[:20]}), and a recovery may add a lead there. {starts}. Nothing was added.")
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .model import ENROLL, FAILED, MESSAGE, NOT_EXECUTED, PLACE, REPORTED_SUCCESS, Step
+from .model import ENROLL, FAILED, MESSAGE, NOT_EXECUTED, PLACE, REPORTED_SUCCESS, Execution, Step
 
 TRANSIENT, RATE_LIMIT, AMBIGUOUS, AUTHENTICATION, PERMISSION, INVALID_INPUT = (
     "temporary_api_failure", "rate_limiting", "ambiguous_timeout", "authentication_failure", "permission_failure", "invalid_input")
@@ -72,12 +72,13 @@ SLACK_REFUSED = {
     **dict.fromkeys(("is_archived", "no_text", "msg_too_long", "invalid_blocks", "invalid_blocks_format", "invalid_arguments"), INVALID_INPUT),
 }
 # What n8n 2.50.21's Slack node says: the bare word, or in its version 1 the whole answer. It drops the HTTP
-# status, so a 429, 401 or 403 is only told by the sentence n8n uses for it.
+# status, so a 429, 401 or 403 is only told by the sentence n8n uses for it. So does any node of n8n that is set to continue on fail.
 _SLACK = re.compile(r'Slack error response: (?:"?|\{.*?"error":")([a-z_]+)"')
-_SLACK_STATUS = {"The service is receiving too many requests from you": RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
+_SAYS_STATUS = {"The service is receiving too many requests from you": RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
                  "Forbidden - perhaps check your credentials?": PERMISSION}
 # lemlist: 409 since 2026-12-01, 400 with the same words before
-_IN_CAMPAIGN = re.compile(r"already in (?:the|other|another) campaign|LEAD_ALREADY_IN", re.I)
+_IN_CAMPAIGN = re.compile(r"already in the campaign|LEAD_ALREADY_IN_CAMPAIGN", re.I)
+_TAKEN = re.compile(r"already in (?:other|another) campaign|LEAD_ALREADY_IN_OTHER|already belongs to another contact", re.I)
 _SLACK_SCOPE = re.compile(r"Slack credential is missing required|Slack operation requires a user token", re.I)
 
 
@@ -91,19 +92,48 @@ def defect(cls: str, kind: str) -> str:
         return "Check the campaign's id and the address and values the step sends"
     if kind == ENROLL and cls == PERMISSION:
         return "Check that the lemlist user whose key n8n uses may create contacts and companies"
+    if kind == ENROLL and cls == DUPLICATE:
+        return "Find out which campaign or contact has the address already, and let the step expect that"
     if kind == ENROLL and cls == AMBIGUOUS:
         return "A retry on this node is safe: lemlist refuses a lead that is in the campaign already"
     return CLASSES[cls].defect.replace("the HubSpot credential", f"the {PLACE[kind]} credential") if kind in PLACE else CLASSES[cls].defect
 
 
-def _slack_reason(step: Step, kind: str) -> str | None:
-    """Why Slack did not post, when that is certain. Only the policy says that a step talks to Slack."""
-    if kind != MESSAGE or step.state != FAILED or not step.error or step.error.http_status is not None:
+def added_lead(step: Step) -> bool:
+    """n8n's record says that this step added the lead, or that lemlist had it in the campaign."""
+    return step.state == REPORTED_SUCCESS or step.state == FAILED and bool(step.error and _IN_CAMPAIGN.search(step.error.message))
+
+
+def lead_in(execution: Execution, campaign: str, email: str) -> bool:
+    """Did any step of this execution hand on lemlist's own answer that this lead is in the campaign? Under
+    whatever name, and also when another item of the step failed. The lead's id tells it from data that only
+    names a campaign and an address."""
+    return any(str(x.get("_id", "")).startswith("lea_") and x.get("campaignId") == campaign and not x.get("error")
+               and str(x.get("email", "")).strip().casefold() == email.strip().casefold() for s in execution.steps.values() for x in s.items)
+
+
+def may_have_added(step: Step) -> bool:
+    """Not a clear yes, but no clear no either."""
+    if step.state == NOT_EXECUTED:
+        return False
+    said = [str(x["error"].get("message", "") if isinstance(x["error"], dict) else x["error"]) for x in step.items if x.get("error")]
+    return step.state != FAILED or classify_step(step, ENROLL)[1] or any(_IN_CAMPAIGN.search(x) or _LOST_TEXT.search(x) for x in said)
+
+
+def _refusal(step: Step, kind: str) -> str | None:
+    """Why Slack or lemlist did not do it, when that is certain. Only the policy says which of them a step talks to."""
+    if kind not in PLACE or step.state != FAILED or not step.error:
         return None
     said = step.error.message.strip()
+    if kind == ENROLL and (_IN_CAMPAIGN.search(said) or _TAKEN.search(said)):
+        return DUPLICATE
+    if step.error.http_status is not None:
+        return None
+    status = next((cls for words, cls in _SAYS_STATUS.items() if said.startswith(words)), None)
+    if kind == ENROLL:
+        return status
     if _SLACK_SCOPE.search(said):
         return PERMISSION
-    status = next((cls for words, cls in _SLACK_STATUS.items() if said.startswith(words)), None)
     found = _SLACK.search(said)
     return status or SLACK_REFUSED.get(found[1] if found else said)         # an HTTP Request node hands on the bare word
 
@@ -112,7 +142,7 @@ def classify_step(step: Step, kind: str = "") -> tuple[str, bool]:
     """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
     With Retry On Fail n8n keeps only the last try, so an earlier one may have worked. A sub-workflow
     or a script can have done its work before the part that failed."""
-    refused = _slack_reason(step, kind) or (DUPLICATE if kind == ENROLL and step.state == FAILED and step.error and _IN_CAMPAIGN.search(step.error.message) else None)
+    refused = _refusal(step, kind)
     cls, ambiguous = (refused, False) if refused else _classify(step)
     return cls, ambiguous or (step.state == FAILED and (step.retried or step.opaque))
 

@@ -229,7 +229,7 @@ class SimLemlist(_Server):
         contact = self.contacts.setdefault(email, {"_id": f"ctc_{next(self._ids)}", "email": email, "unsubscribed": False, "fields": {}})
         contact["fields"] = {**variables, **contact["fields"]}
         lead = {"_id": f"lea_{next(self._ids)}", "contactId": contact["_id"], "createdAt": self.clock().isoformat(), "state": "scanned", "status": "review",
-                "campaign": campaign, "variables": {"email": email, **variables}}
+                "campaign": campaign, "variables": {**variables, **contact["fields"], "email": email}}         # it takes what the contact kept
         self.leads.append(lead)
         return lead
 

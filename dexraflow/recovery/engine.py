@@ -19,9 +19,10 @@ from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, Destin
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, expected_of, hold, marker, reconcile, subject_of, value_of
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
+EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
 NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
 VERIFY_WAITS = (1.0, 3.0)      # seconds between the reads that check a write
 MAX_WAIT = 30.0
@@ -33,7 +34,7 @@ NOT_OURS = "nothing shows that Dexraflow wrote it"
 WAS_THERE = "was there when this began, and is not listed now. Someone may have deleted it"
 WAS_SEEN = "at an earlier look, and is not listed now. Someone may have deleted it, so Dexraflow does not make it again"
 REPLACED = "was closed or taken over while this command was suspended, so it stopped"
-MAY_ARRIVE = "someone else made it, and Dexraflow's may still be on its way. Run this again after the settle time"
+MAY_ARRIVE = "it is there, but nothing shows that Dexraflow made it, and its request may still be on its way. Run this again after the settle time"
 NOT_ALONE = {TASK: "Dexraflow's task is in HubSpot, but please look at the contact", ENROLL: "Dexraflow added the lead to the campaign, but please look there",
              MESSAGE: "Dexraflow's message is in the channel, but please look there"}
 THING, WHERE = {TASK: "the task", ENROLL: "the lead", MESSAGE: "the message"}, {TASK: "HubSpot", ENROLL: "the campaign", MESSAGE: "the channel"}
@@ -47,7 +48,8 @@ EFFECTS = {
     OWNER: ("The new owner can get a HubSpot notification. HubSpot workflows that watch the owner can start.",
             "Yes, by hand: clear the owner. Dexraflow does not undo it."),
     TASK: ("The owner sees a new task and can get a reminder.", "Yes, by hand: delete the task."),
-    ENROLL: ("lemlist can start to email this person: now, or when someone launches the lead there. It makes a contact with these values if it has none.",
+    ENROLL: ("lemlist can start to email this person: now, or when someone launches the lead there. It makes a contact with these values, or fills "
+             "the empty fields of the one it has. A value whose name starts with company also goes to the company's record, which its other leads share.",
              "Only in part: remove the lead from the campaign in lemlist. An email that was sent stays sent."),
     MESSAGE: ("Everyone in the channel sees the message and can get a notification.",
               "No. An admin can delete the message in Slack, but people may have read it."),
@@ -82,6 +84,7 @@ class RecoveryEngine:
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
         self._looked, self._said = clock(), ""      # when n8n was last asked for later executions; HubSpot's words about a refusal
         self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`
+        self._history: tuple[str, datetime, Listing] | None = None                      # the runs of the last month, for a lead
         self._begun: dict[str, tuple[datetime | None, str | None]] = {}                  # when an execution started, and what it retries
 
     # ------------------------------------------------------------ looking
@@ -164,7 +167,7 @@ class RecoveryEngine:
                 stop = self._already_tried(f, policy, execution)
                 if stop is None:
                     newer = newer or self._newer(policy, execution)
-                    stop = newer if newer[0] else None
+                    stop = newer if newer[0] else self._enrolled_before(f, policy, execution, result.object_id) if f.kind == ENROLL else None
                 if stop:
                     f.verification, f.reason, f.failure_class = stop
                     f.recoverable, f.human_required, f.changes = False, c.CLASSES[f.failure_class].human, []
@@ -238,6 +241,51 @@ class RecoveryEngine:
                 return UNKNOWN, "an earlier write by Dexraflow may still be on its way. Look again after the settle time", c.TRANSIENT
         if len(tried) >= policy.max_attempts:
             return UNKNOWN, f"the policy allows {policy.max_attempts} attempt(s), and they are used up", c.UNSUPPORTED
+        return None
+
+    def _enrolled_before(self, f: Finding, policy: Policy, execution: Execution, object_id: str) -> tuple[str, str, str] | None:
+        """Another run about the same person can have added the lead. If the lead is gone since, a person removed it."""
+        gone = "and the lead is not in the campaign now. Someone may have removed it"
+        if self.ledger.enrolled(self.destination.account_id, object_id, f.expected["email"], f.expected["campaign"]):
+            return UNKNOWN, f"Dexraflow saw this lead in the campaign before, or may have added it, {gone}", c.UNSUPPORTED
+        now = self.clock()
+        if not self._history or self._history[0] != policy.workflow_id or now - self._history[1] > LISTED:
+            try:
+                self._history = policy.workflow_id, now, self.source.executions(policy.workflow_id, now - EARLIER, NEWER_LIMIT, detail=True)
+            except EvidenceUnavailable as e:
+                return UNKNOWN, f"earlier executions could not be checked for this lead: {e}", c.TRANSIENT
+        found, family, us = self._history[2], {execution.id, *(e.id for e in execution.earlier)}, f.expected["email"].casefold()
+        unsure = not found.complete
+        for e in found.executions:
+            if e.id in family:
+                continue
+            there = UNKNOWN, f"execution {e.id} added this lead, {gone}", c.UNSUPPORTED
+            if not e.readable:
+                unsure = True
+                continue
+            if c.lead_in(e, f.expected["campaign"], us):
+                return there
+            step = e.step(f.step)
+            added = c.added_lead(step)
+            if f.step in e.steps and f.step not in e.known_steps or not added and not c.may_have_added(step):
+                continue                        # the step was switched off, never ran, or was clearly refused
+            if step.state == REPORTED_SUCCESS and step.items:
+                here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
+                whom = {str(x.get("email") or "").strip().casefold() for x in here}
+                if us in whom:
+                    return there
+                if "" not in whom:              # other people, or another campaign
+                    continue
+            try:
+                about_us = expected_of(ENROLL, policy, e)["email"].casefold() == us
+            except Unresolved:
+                unsure = True
+                continue
+            if about_us and added and (step.state == REPORTED_SUCCESS or not step.batch):       # else it can be another item's
+                return there
+            unsure |= about_us
+        if unsure:
+            f.evidence.append("please check: for some runs of the last 30 days it is not known whether they added this lead before")
         return None
 
     def _newer(self, policy: Policy, execution: Execution) -> tuple[str, str, str]:
@@ -603,6 +651,9 @@ class RecoveryEngine:
             return "changed", "the execution now points to another record"
         if f.verification == COMPLETE:
             return "done", f.reason
+        before = fresh.findings[:fresh.findings.index(f)]
+        if f.verification == UNKNOWN and f.kind in HELD and any(x.verification == CONFLICTED for x in before):
+            return "changed", f.reason             # it waits for something that was clearly read, and that a person changed
         if f.verification == UNKNOWN:              # not known is not "changed": the approval stands
             return "unknown", f.reason
         if not f.recoverable:
@@ -617,7 +668,12 @@ class RecoveryEngine:
 
     def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:
         """Read the destination again, just before or just after a write."""
-        return self._compare(action, plan, self._reconcile(policy, execution, HELD[HELD.index(action["kind"]) + 1:] if action["kind"] in HELD else HELD), strict)
+        now = self._reconcile(policy, execution, HELD[HELD.index(action["kind"]) + 1:] if action["kind"] in HELD else HELD)
+        if strict and action["kind"] in HELD:       # what comes before it in the plan is done by now, and has to be there still
+            other = next((f for f in now.findings if f.key != action["key"] and f.verification != COMPLETE), None)
+            if other:
+                return "changed" if other.verification == CONFLICTED else "unknown", f"this is not right any more: {other.label}. {other.reason}"
+        return self._compare(action, plan, now, strict)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):
@@ -718,6 +774,7 @@ class RecoveryEngine:
                     return (*self._verify(a, plan, policy, execution, sure=False), True)
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=said)
                 if e.kind == EXISTS:                    # n8n's request, or a person, was faster. Ours changed nothing
+                    self.ledger.saw(a["key"], words_of(a["expected"]), a["kind"])
                     return "not_needed", f"{place(a['kind'])} said that {said}", True
                 if e.kind in (RATE_LIMITED, UNAVAILABLE) and tried + 1 < policy.max_attempts:
                     self.sleep(min(MAX_WAIT, e.wait if e.wait is not None else 2.0 ** (tried + 1)))
@@ -737,7 +794,7 @@ class RecoveryEngine:
             ours = sure or self._ours(a, plan) if state == "done" else False
             if ours:
                 return "recovered", f"read back from {at}"
-            if state == "changed":
+            if state == "changed" and a["kind"] != ENROLL:     # lemlist can show the new contact before it lists the lead
                 break
         if state == "changed" and once and self._ours(a, plan):
             return "recovered", f"{NOT_ALONE[a['kind']]}: {why}"

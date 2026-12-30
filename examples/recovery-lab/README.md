@@ -136,6 +136,20 @@ Three programs keep an eye on each other:
 
 It removes nothing. The three files that name what it made are the same as for `three_lab.py`.
 
+## The same batch through a server
+
+`server_lab.py` sends the batch through a Dexraflow server on this computer: a PostgreSQL that you name, the API and a worker as
+processes of their own, the Python SDK, and an approver who signs with an SSH key. It takes the options of `batch_lab.py`.
+
+```bash
+pip install -e '.[server]'
+DEXRAFLOW_OWNER_DSN="host=localhost user=postgres dbname=lab" python examples/recovery-lab/server_lab.py --size 10 --find
+```
+
+The worker finds the run by itself. Before the recovery the lab tries what must write nothing: no approval, an operator who approves, another
+customer, an approval that ran out, and one that was taken back. Then it kills the worker right after a task was made, and another worker goes on.
+Only the login is made up. Nothing listens outside of this computer. With 10 leads it takes about 8 minutes, most of it waiting.
+
 ## Afterwards
 
 - If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It

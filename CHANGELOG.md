@@ -50,7 +50,8 @@ All notable changes to this project are recorded here. The format follows
 - `examples/recovery-lab`: an opt-in script that runs the recovery engine against your own test n8n,
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
-  ten passed in a real test channel.
+  ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads. It has run only with a
+  simulated lemlist so far.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

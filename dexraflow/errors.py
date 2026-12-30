@@ -82,7 +82,7 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
               "Invite the app to the channel, and give it chat:write and groups:history (channels:history for a public channel). Then run `dexraflow doctor`."),
     "DX305": (PERMISSIONS, "lemlist does not allow this",
               "The user the key belongs to is blocked or may not create contacts, or the lemlist plan does not include it.",
-              "Ask an admin of the lemlist team to give that user the permission, or create the key as an admin."),
+              "Ask an admin of the lemlist team to give that user the permission, or create the key as an admin. If the plan is the reason, the team needs one with API access."),
     "DX401": (RATE_LIMIT, "The service is limiting requests",
               "Too many requests were made in a short time, by Dexraflow or by other tools on the same account.",
               "Nothing is needed: the skipped items are picked up on the next run. If it happens every run, run less often or lower `lookback_days`."),

@@ -43,10 +43,11 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 
 - **Setup:** <https://app.lemlist.com>. Its 14-day trial needs no card and
   includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-trial-what-s-included-and-how-it-works>).
+- **Plan:** outside the trial, lemlist answers every request with 402 below its Email Pro plan. Seen on 2026-12-30.
 - **Key:** Settings, Integrations, into `LEMLIST_API_KEY`. It has no scopes, so use a team made for this. The
   campaign's id goes into `ALLOWED_WRITE_CAMPAIGNS`.
 - **Nothing may be sent:** no connected mailbox, a campaign without steps, and leads left in review.
-- **Records:** one lead, with an address you own.
+- **Records:** up to 12 made-up leads at `example.com`, added by [the lab](../../examples/recovery-lab/).
 - **Check:** `dexraflow doctor` reads the campaign and adds nobody.
 - **Remove it** with `action=remove`. Without that, lemlist unsubscribes the address.
 - **Scenarios:** 4 and 5.

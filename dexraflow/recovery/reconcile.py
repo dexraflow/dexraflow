@@ -57,7 +57,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
     if name not in execution.known_steps:
         raise Unresolved(f"this version of the workflow has no step named {name!r}", c.UNSUPPORTED)
     if step.state != REPORTED_SUCCESS:
-        raise Unresolved(f"the step {name!r}, which holds {ref.text()}, did not finish")
+        raise Unresolved(f"the step {name!r}, which holds {ref.text()}, did not finish", c.UNSUPPORTED)
     if step.batch:
         raise Unresolved(f"the step {name!r} handled several items, so Dexraflow cannot tell which belongs to which record", c.UNSUPPORTED)
     if not step.items:

@@ -20,6 +20,7 @@ from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.items import split
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, ENROLL, FAILED, INCOMPLETE, MESSAGE, NOT_EXECUTED, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, operation_key
 from dexraflow.recovery.n8n import normalize
+from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import AFTER, BEFORE, CRASH, Crash, Fault
 
 DATA = Path(__file__).parent / "data" / "n8n"
@@ -580,3 +581,62 @@ def test_no_address_is_kept_and_a_purge_takes_the_reasons_too(w):
     code, said = run(w, "show", "RB-1")
     assert code == 0 and "removed by `recovery purge`" in said
     assert not any(f.verification == CONFLICTED for r in w.survey()[:3] for f in r.findings) and not w.proposed()
+
+
+# ---------------------------------------------------------------- what the person who approves has to be told
+def test_the_steps_that_stay_undone_are_named_for_a_batch_as_for_one_lead(tmp_path):
+    w = BatchWorld(tmp_path, "qualification.yaml")
+    w.batch(3, fails=(2, 3), wrote=[1])
+    owner, task = "n8n step Assign owner: did not finish, and the policy does not cover it", "n8n step Create follow-up task: did not finish"
+    said = look(w, "plan")[1]
+    assert "Not fixed by these plans" in said and f"{owner} (leads 2, 3)." in said and task in said
+    said = run(w, "approve", "RB-1")[1]
+    assert f"{owner} (leads 2, 3)." in said and task in said
+    assert f"{owner} (leads 1, 2, 3)." in look(w, "inspect")[1]
+    assert run(w, "apply", "RB-1")[0] == 0
+    code, said = look(w, "inspect")
+    assert code == 0 and "3 complete" in said and owner in said and task in said        # what the policy covers is done, these are not
+
+
+def test_a_batch_without_undone_steps_says_nothing_about_them(w):
+    w.batch(3, wrote=[])
+    assert "does not cover it" not in look(w, "plan")[1] + look(w, "inspect")[1]
+
+
+@pytest.mark.parametrize("status, words", [("canceled", "stopped by hand before it ended"), ("crashed", "cut off by a crash of n8n"), ("error", None)])
+def test_the_approver_is_told_how_the_execution_of_a_batch_ended(w, status, words):
+    w.batch(3, wrote=[], status=status)
+    for said in (look(w, "plan")[1], run(w, "approve", "RB-1")[1], run(w, "show", "RB-1")[1]):
+        assert f"n8n execution 7001, which was {words}" in said if words else "which was" not in said
+
+
+def test_leads_whose_data_is_fine_are_not_called_invalid_when_a_step_failed(w):
+    w.batch(3, at="Create contact", wrote=[])
+    assert counts(w.survey()) == {"complete": 0, "recoverable": 0, "invalid_data": 0, "conflict": 0, "unknown": 3}
+    said = look(w, "inspect")[1]
+    assert "3 not known" in said and "'Create contact', which holds contact.id, did not finish" in said and "invalid" not in said
+
+
+def test_a_conflict_without_a_contact_is_called_one_and_says_its_cause(tmp_path):
+    w = BatchWorld(tmp_path)
+    w.batch(3, wrote=[])
+    w.hubspot.answer, real = (lambda method, path, kw: FakeResponse(403, {"category": "MISSING_SCOPES"}) if "/contacts/" in path else real(method, path, kw)), w.hubspot.answer
+    assert "cause: insufficient permissions" in look(w, "inspect")[1]
+    results = w.survey()
+    for f in results[1].findings:
+        f.verification, f.reason, f.failure_class = CONFLICTED, "more than one contact has this id", c.DUPLICATE
+    results[1].object_id = None
+    lines = []
+    cli._batch_found(results, lines.append)
+    said = "\n".join(lines)
+    assert "CONFLICT  more than one contact has this id." in said and "1 in conflict" in said
+
+
+def test_the_hint_to_leave_a_lead_out_names_a_plan_that_can_be_rejected(w):
+    w.batch(3, wrote=[])
+    look(w, "plan")
+    run(w, "reject", "RP-1002")
+    assert run(w, "approve", "RB-1")[0] == 0
+    said = look(w, "plan")[1]
+    assert "reject RP-1004)" in said
+    assert run(w, "reject", "RP-1004")[0] == 0

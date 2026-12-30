@@ -13,7 +13,7 @@ import re
 import sys
 import time
 from datetime import timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .. import ui
 from ..config import db_path
@@ -225,11 +225,12 @@ def show_evidence(ex: Execution, as_json: bool, out: Out) -> int:
 MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN)}
 
 
-def _found(result: Any) -> list[str]:
+def _found(result: Any, once: bool = False) -> list[str]:
+    """What was found for each change. `once`: the reason is the same for all of them, so it is said without their names."""
     rows = []
-    for f in result.findings:
+    for f in result.findings[:1] if once else result.findings:
         word, tone = MARK[f.verification]
-        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
+        rows.append(f"  {ui.status(word.upper(), tone)}  {'' if once else f.label + ': '}{text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
         if f.wait_until:
@@ -295,7 +296,9 @@ def _batch_found(results: list, out: Out) -> None:
         if state_of(r) != FINE:
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
             whys = {f.reason for f in r.findings}           # one reason for all of it is said once
-            out(f"  {ui.status('UNKNOWN', ui.WARN)}  {text(whys.pop(), 600)}." if len(whys) == 1 and not r.object_id else "\n".join(_found(r)))
+            out("\n".join(_found(r, once=len(whys) == 1 and not r.object_id)))
+    if undone := _undone((r.execution.position, r.not_covered) for r in results):
+        out("\n" + "\n".join(undone))
     out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
 
 
@@ -497,6 +500,15 @@ def _stand(plans: list[dict]) -> str:
     return ", ".join(f"{n} {STANDS_AT[s]}" for s, n in progress(plans).items())
 
 
+def _undone(leads: Iterable[tuple[Any, list[str]]]) -> list[str]:
+    """The steps that did not finish and that no rule covers, each once, with the leads it is about."""
+    steps: dict[str, list[str]] = {}
+    for lead, names in leads:
+        for name in names:
+            steps.setdefault(name, []).append(str(lead))
+    return [f"  n8n step {text(name)}: did not finish, and the policy does not cover it (lead{'s' if len(who) > 1 else ''} {text(', '.join(who), 200)})." for name, who in steps.items()]
+
+
 def _in_part(plans: list[dict]) -> list[dict]:
     """The plans that leave something of their lead to a person."""
     return [p for p in plans if p["body"].get("remaining")]
@@ -504,11 +516,12 @@ def _in_part(plans: list[dict]) -> list[dict]:
 
 def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int, list[str]] | None = None) -> list[str]:
     """Every value that would be written, lead by lead. What holds for all of them is said once."""
+    whole = [p for p in plans if not p["body"].get("purged")]
+    ended = whole[0]["body"]["workflow"].get("status") if whole else ""
     out = [ui.heading(f"RB-{batch['id']}: plans for {len(plans)} of {ui.plural(batch['leads'], 'lead')}"),
-           f"  {'Workflow':<18} {text(batch['name'] or batch['workflow'])} ({text(batch['workflow'])}), n8n execution {text(batch['execution'])}",
+           f"  {'Workflow':<18} {text(batch['name'] or batch['workflow'])} ({text(batch['workflow'])}), n8n execution {text(batch['execution'])}" + (f", which was {ENDED[ended]}" if ended in ENDED else ""),
            f"  {'Policy':<18} {batch['policy']}", f"  {'When planned':<18} {_counted(batch['counts'])}" + (f". {part} of the plans can do only a part" if (part := len(_in_part(plans))) else ""), f"  {'Now':<18} {_stand(plans)}",
            *(f"  {x}" for x in _not_listed(batch.get("refused_before_the_list", {})))]
-    whole = [p for p in plans if not p["body"].get("purged")]
     if whole:
         out.append(f"  {'Account':<18} HubSpot {whole[0]['body']['record']['account']}")
     for p in plans:
@@ -526,6 +539,8 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
     if batch["others"]:
         out += ["", ui.heading("Not recovered, and why")]
         out += [f"  lead {x['lead']}" + (f", contact {x['contact']}" if x["contact"] else "") + f", {COUNTED[x['state']]}: {text(x.get('why') or 'see `recovery report`', 400)}" for x in batch["others"]]
+    if undone := _undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"]) for p in whole):
+        out += ["", ui.heading("Not fixed by these plans"), *undone]
     kinds = {a["kind"]: a for p in whole for a in p["body"]["actions"]}
     if kinds:
         out += ["", ui.heading("What each kind of change can set off")]
@@ -561,8 +576,8 @@ def cmd_plan_batch(engine: Any, policy: Any, results: list, as_json: bool, out: 
         out("The policy is read_only, so these plans cannot be approved. Nothing was written.")
         return 0
     out("Nothing was written. This is a proposal" + ("." if new else ", the same one as before."))
-    if any(p["status"] == L.WAITING for p in plans):
-        out(ui.next_line(f"dexraflow recovery approve RB-{batch['id']}", f"review and decide. To leave one lead out first: dexraflow recovery reject RP-{plans[0]['id']}"))
+    if waiting := [p["id"] for p in plans if p["status"] == L.WAITING]:
+        out(ui.next_line(f"dexraflow recovery approve RB-{batch['id']}", f"review and decide. To leave one lead out first: dexraflow recovery reject RP-{waiting[0]}"))
     if notify and new:
         from ..notify import get_notifier
         sent = get_notifier().send(f"Dexraflow has a batch of {ui.plural(len(plans), 'recovery plan')} waiting for approval: RB-{batch['id']} (n8n execution {batch['execution']}, "

@@ -108,7 +108,9 @@ class Lab:
         self.admin = {"X-N8N-API-KEY": os.environ["N8N_ADMIN_KEY"]}
         self.faults: dict[tuple[str, str], Any] = {}
         self.contacts: dict[str, str] = {}
+        self.asked: set[str] = set()            # addresses a contact was asked for, whether or not an answer came
         self.tasks: list[str] = []
+        self.credential = ""                    # a made-up one in n8n, when a lab needs it
         self.lock, self.cleanup = threading.Lock(), a.out.with_name(f"{a.out.name}.{self.run}.cleanup.json")
         self.tmp, self.workflows = Path(tempfile.mkdtemp(prefix="dxlab-")), {}
         self.real = a.hubspot == "real"
@@ -146,6 +148,9 @@ class Lab:
     # -- the relay: what the steps of the workflow call ---------------------------
     def step(self, name: str, b: dict) -> tuple[int, dict] | None:
         lead, fault = b["lead"], self.faults.get((b["lead"]["email"], name))
+        ours = re.fullmatch(rf"dxlab-{self.leads}-\w+@example\.com", str(lead["email"]), re.I)
+        if not ours or name != "contact" and str(b.get("contact")) != self.contacts.get(lead["email"]):
+            return 400, {"message": "not a lead of this lab"}               # another program found the relay
         if isinstance(fault, int):
             return fault, {"status": "error", "message": f"injected by the lab: {fault}"}
         if fault == "lost before":
@@ -173,7 +178,9 @@ class Lab:
         if email not in self.contacts:
             if self.reused:
                 raise HubSpotError("the lab was told to make no new contact")
+            self.asked.add(email)
             if self.real:
+                self.note()                     # before the request: its answer can be lost
                 made = self.relay_crm.write("POST", f"{API}/crm/v3/objects/contacts", action="lab", json={
                     "properties": {"email": email, "firstname": "Dexraflow", "lastname": "Test data"}})
                 self.contacts[email] = str(made["id"])
@@ -183,14 +190,20 @@ class Lab:
         return self.contacts[email]
 
     def note(self) -> None:
-        """What to remove afterwards. Ids only, in a file of its own."""
+        """What to remove afterwards, in a file of its own: ids, and the made-up addresses."""
         with self.lock:
             self.cleanup.write_text(json.dumps(
-                {"account": self.portal, "contacts": sorted(self.contacts.values()), "tasks": sorted(set(self.tasks))}, indent=1), encoding="utf-8")
+                {"account": self.portal, "contacts": sorted(self.contacts.values()), "tasks": sorted(set(self.tasks)), "emails": sorted(self.asked)}, indent=1), encoding="utf-8")
 
     def count(self) -> None:
         """Find every task on the lab's contacts, whoever made it: the workflow, n8n's retry or Dexraflow."""
         d, unread = HubSpotDestination(self.crm(Tap(self.base)), read_only=True), []
+        for email in sorted(self.asked - set(self.contacts)):                # made perhaps, but no answer came
+            try:
+                if found := d.find("email", email).object_id:
+                    self.contacts[email] = found
+            except DestinationError as e:
+                unread.append(f"{email} ({e})")
         for contact in list(self.contacts.values()):
             try:
                 self.tasks += [t.id for t in d.tasks(contact)]
@@ -228,6 +241,7 @@ class Lab:
                 except ConnectionError:
                     print(f"n8n did not wait for the answer of {self.path}", flush=True)
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Relay)
+        server.daemon_threads = False           # server_close waits for a request that is still under way
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
@@ -286,6 +300,17 @@ class Lab:
             body = e["data"]["resultData"]["runData"]["Webhook"][0]["data"]["main"][0][0]["json"]["body"]
             out.setdefault(body.get("email", "batch"), []).append(e)
         return out
+
+    def switch_off(self) -> None:
+        """The lab's own workflows: off, so that nothing can start them. Its made-up credential: gone."""
+        jobs = [(f"Workflow {w} could not be switched off", "post", f"workflows/{w}/deactivate", {"json": {}}) for w in self.workflows.values()]
+        if self.credential:
+            jobs.append(("The made-up credential could not be deleted", "delete", f"credentials/{self.credential}", {}))
+        for what, method, path, more in jobs:
+            try:
+                requests.request(method, f"{self.n8n}/{path}", headers=self.admin, timeout=30, **more).raise_for_status()
+            except requests.RequestException as e:
+                print(f"{what}, so do that in n8n: {type(e).__name__}", flush=True)
 
     # -- Dexraflow ----------------------------------------------------------------
     def case(self, tag: str, name: str = "handoff") -> "Case":
@@ -518,6 +543,17 @@ def compare(lab: Lab) -> list[dict]:
     return out
 
 
+def only_a_test_account(p: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    """Stop before the first write unless HubSpot itself says that this is a test account."""
+    if not a.account or a.account not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_PORTALS", "").split(",")}:
+        p.error("--account must name the test account, and it must be in ALLOWED_WRITE_PORTALS")
+    if not a.owner:
+        p.error("--owner must name the owner of the test contacts")
+    r = requests.get(f"{API}/account-info/v3/details", headers={"Authorization": f"Bearer {os.environ['HUBSPOT_ACCESS_TOKEN']}"}, timeout=30).json()
+    if str(r.get("portalId")) != a.account or r.get("accountType") not in ("DEVELOPER_TEST", "SANDBOX"):
+        p.error("the key does not belong to that account, or it is not a HubSpot test account. Nothing was written")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--hubspot", choices=("simulated", "real"), default="simulated")
@@ -530,16 +566,9 @@ def main() -> int:
     if missing := [k for k in ("N8N_API_URL", "N8N_API_KEY", "N8N_ADMIN_KEY", *(["HUBSPOT_ACCESS_TOKEN"] if a.hubspot == "real" else [])) if not os.environ.get(k)]:
         p.error("set " + ", ".join(missing))
     if a.hubspot == "real":
-        allowed = {x.strip() for x in os.environ.get("ALLOWED_WRITE_PORTALS", "").split(",")}
-        if not a.account or a.account not in allowed:
-            p.error("--account must name the test account, and it must be in ALLOWED_WRITE_PORTALS")
+        only_a_test_account(p, a)
         if a.contacts and not a.contacts.is_file():
             p.error("--contacts must name the .cleanup.json file of an earlier run")
-        if not a.owner:
-            p.error("--owner must name the owner of the test contacts")
-        r = requests.get(f"{API}/account-info/v3/details", headers={"Authorization": f"Bearer {os.environ['HUBSPOT_ACCESS_TOKEN']}"}, timeout=30).json()
-        if str(r.get("portalId")) != a.account or r.get("accountType") not in ("DEVELOPER_TEST", "SANDBOX"):
-            p.error("the key does not belong to that account, or it is not a HubSpot test account. Nothing was written")
     lab = Lab(a)
     if lab.real:                                    # before the first write: without this list nothing starts
         try:
@@ -589,12 +618,9 @@ def main() -> int:
             time.sleep(max(0, 62 - (time.monotonic() - ended)))
             rows += pool.map(one, sorted(lost))
     finally:
-        for w in lab.workflows.values():            # the lab's own two workflows: off, so that nothing can start them
-            try:
-                requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30).raise_for_status()
-            except requests.RequestException as e:
-                print(f"Workflow {w} could not be switched off, so do that in n8n: {type(e).__name__}", flush=True)
+        lab.switch_off()
         server.shutdown()
+        server.server_close()
         lab.count()
     rows += [{"scenario": n, "name": name, "result": "blocked", "observed": why} for n, (name, why) in BLOCKED.items()]
     rows.sort(key=lambda r: r["scenario"])

@@ -38,7 +38,7 @@ from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import Crash, SimLemlist
 from lab import COMPANY, STEPS, TITLE, Case, Lab, refused
 
-ADD, LIMIT, OURS = "Add to campaign", 12, re.compile(r"dxlab-\d+-l\d+@example\.com", re.I)
+ADD, LIMIT, OURS = "Add to campaign", 12, re.compile(r"dxlab-\d+-[a-z]\d+@example\.com", re.I)
 
 POLICY = """policy: dxlab_enrollment
 version: 1
@@ -155,13 +155,13 @@ class LemlistTap:
 class LemlistLab(Lab):
     def __init__(self, a: argparse.Namespace):
         super().__init__(a)
-        self.real_lemlist, self.campaign, self.credential = a.lemlist == "real", a.campaign, ""
+        self.real_lemlist, self.campaign = a.lemlist == "real", a.campaign
         self.key = os.environ["LEMLIST_API_KEY"].strip() if self.real_lemlist else "made-up"
         self.lemlist = OneCampaign(requests.Session() if self.real_lemlist else Simulated(lambda: datetime.now(timezone.utc), campaigns=(a.campaign,)),
                                    a.campaign, a.out.with_name(f"{a.out.name}.{self.run}.leads.json"), 0.15 if self.real_lemlist else 0)
         self.facts: dict[str, Any] = {}         # what the documentation leaves open
 
-    def call(self, method: str, path: str, none: bool = False, **kw: Any) -> Any:
+    def ask_lemlist(self, method: str, path: str, none: bool = False, **kw: Any) -> Any:
         """lemlist without Dexraflow's own code, to act as n8n or as a person, and to check the result."""
         for _ in range(4):
             r = self.lemlist.request(method, f"{API}{path}", auth=("", self.key), timeout=30, allow_redirects=False, **kw)
@@ -176,18 +176,18 @@ class LemlistLab(Lab):
     def safe(self) -> None:
         """Stop before the first write if anything could be sent from this campaign."""
         here = f"/campaigns/{self.campaign}"
-        steps = self.call("GET", f"{here}/sequences")
+        steps = self.ask_lemlist("GET", f"{here}/sequences")
         must(isinstance(steps, dict) and steps and all(isinstance(s, dict) and s.get("steps") == [] for s in steps.values()), "the campaign has steps. Use one without any")
-        must(self.call("GET", f"{here}/settings")["automation"]["autoReview"] is False, "the campaign launches new leads by itself. Switch that off")
-        must(self.call("GET", f"{here}/leads/") == [], "the campaign has leads already. Use an empty one, or remove the lab's with --remove")
+        must(self.ask_lemlist("GET", f"{here}/settings")["automation"]["autoReview"] is False, "the campaign launches new leads by itself. Switch that off")
+        must(self.ask_lemlist("GET", f"{here}/leads/") == [], "the campaign has leads already. Use an empty one, or remove the lab's with --remove")
         self.lemlist.open = True
         self.lemlist.keep()                     # without this list nothing starts
 
     def add(self, email: str) -> str:
-        return self.call("POST", f"/campaigns/{self.campaign}/leads/", params={"deduplicate": "true"}, json={"email": email, "region": "emea"})["_id"]
+        return self.ask_lemlist("POST", f"/campaigns/{self.campaign}/leads/", params={"deduplicate": "true"}, json={"email": email, "region": "emea"})["_id"]
 
-    def raw(self, email: str) -> list[dict]:
-        return self.call("GET", f"/leads/{quote(email, safe='')}", none=True, params={"version": "v2"}) or []
+    def enrolled(self, email: str) -> list[dict]:
+        return self.ask_lemlist("GET", f"/leads/{quote(email, safe='')}", none=True, params={"version": "v2"}) or []
 
     def step(self, name: str, b: dict) -> tuple[int, dict] | None:
         if name != "add":
@@ -196,6 +196,8 @@ class LemlistLab(Lab):
         if email not in self.leads_of_the_run:              # another program found the relay
             return 400, {"message": "not a lead of this lab"}
         fault = self.faults.get((email, name))
+        if isinstance(fault, int):
+            return fault, {"message": f"injected by the lab: {fault}"}
         if fault == "lost before":
             return None
         lead = self.add(email)
@@ -234,7 +236,7 @@ class Enrolling(Case):
 
     def one(self, posts: int = 1, ours: bool = True) -> dict:
         """The one lead with this address, read without Dexraflow's code."""
-        rows = self.lab.raw(self.email.lower())
+        rows = self.lab.enrolled(self.email.lower())
         must(len(rows) == 1 and self.lemlist.posts == posts, f"{len(rows)} lead(s) in lemlist, {self.lemlist.posts} sent by Dexraflow")
         must(rows[0]["campaign"]["id"] == self.lab.campaign and bool(rows[0]["variables"].get(MARK)) == ours, "the lead is not the one that was expected")
         must(self.state()[:2] == (TITLE, COMPANY), self.state())
@@ -255,7 +257,7 @@ class Enrolling(Case):
 def missing(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l01")
     plan = x.approved()
-    must(x.lemlist.posts == 0 and not lab.raw(x.email), "somebody was added before apply")
+    must(x.lemlist.posts == 0 and not lab.enrolled(x.email), "somebody was added before apply")
     blocked = Enrolling(lab, "l01")
     said = refused(lambda: blocked.engine(allowed=False).apply(plan))
     must("DX302" in said and "ALLOWED_WRITE_CAMPAIGNS" in said and blocked.lemlist.posts == 0 and x.state()[:2] == (None, None), said)
@@ -292,7 +294,7 @@ def there(lab: LemlistLab) -> tuple:
 def lost(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l04")
     f = x.finding()
-    must(f.recoverable and not lab.raw(x.email), f"{f.verification}: {f.reason}")
+    must(f.recoverable and not lab.enrolled(x.email), f"{f.verification}: {f.reason}")
     status = x.settled(x.approved())
     x.one()
     must(status == "recovered", status)
@@ -345,10 +347,10 @@ def workers(lab: LemlistLab) -> tuple:
 def removed(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l08")
     lead = x.one(posts=0, ours=False)
-    lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead['_id']}", params={"action": "remove"})
+    lab.ask_lemlist("DELETE", f"/campaigns/{lab.campaign}/leads/{lead['_id']}", params={"action": "remove"})
     for _ in range(12):
-        contact = (lab.call("GET", "/contacts", none=True, params={"idsOrEmails": x.email}) or [None])[0]
-        if not lab.raw(x.email) and not (contact or {}).get("campaigns"):
+        contact = (lab.ask_lemlist("GET", "/contacts", none=True, params={"idsOrEmails": x.email}) or [None])[0]
+        if not lab.enrolled(x.email) and not (contact or {}).get("campaigns"):
             break
         time.sleep(5 if lab.real_lemlist else 0)
     lab.facts |= {"contact_stays_after_the_lead_is_removed": contact is not None, "campaigns_of_a_contact_in_none": (contact or {}).get("campaigns", "not in the answer"),
@@ -360,7 +362,7 @@ def removed(lab: LemlistLab) -> tuple:
 
 def capitals(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l09")
-    lab.facts["a_lookup_ignores_capitals"] = bool(lab.raw(x.email))
+    lab.facts["a_lookup_ignores_capitals"] = bool(lab.enrolled(x.email))
     seen = x.look()["campaign"]
     must(seen.startswith("VERIFIED_COMPLETE") and x.lemlist.posts == 0, seen)
     return x, "a lead that is there in small letters is found, although the workflow wrote capitals", seen
@@ -369,12 +371,12 @@ def capitals(lab: LemlistLab) -> tuple:
 def opted_out(lab: LemlistLab) -> tuple:
     x = Enrolling(lab, "l10")
     lead = lab.add(x.email)
-    lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{quote(x.email, safe='')}")   # by the address, and without action=remove, lemlist unsubscribes the person
-    left = lab.raw(x.email)
-    contact = lab.call("GET", "/contacts", params={"idsOrEmails": x.email})[0]
+    lab.ask_lemlist("DELETE", f"/campaigns/{lab.campaign}/leads/{quote(x.email, safe='')}")   # by the address, and without action=remove, lemlist unsubscribes the person
+    left = lab.enrolled(x.email)
+    contact = lab.ask_lemlist("GET", "/contacts", params={"idsOrEmails": x.email})[0]
     lab.facts |= {"an_unsubscribed_lead_stays_in_the_campaign": bool(left), "contact_after_an_opt_out": {"unsubscribed": contact["unsubscribed"], "unsubEmail": contact["fields"].get("unsubEmail")}}
     if left:
-        lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
+        lab.ask_lemlist("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
     for _ in range(12):
         f = x.finding()
         if "unsubscribe" in f.reason:
@@ -394,7 +396,7 @@ def never_sent(lab: LemlistLab) -> tuple:
             said.append(x.apply(plan))
         except DexraflowError as e:
             said.append(f"refused, {e.code}")
-    must("recovered" not in said and x.lemlist.posts == 1 and not lab.raw(x.email), said)
+    must("recovered" not in said and x.lemlist.posts == 1 and not lab.enrolled(x.email), said)
     return x, "Dexraflow's own request is lost: it is not called recovered, and not sent a second time", f"{said}, no lead"
 
 
@@ -410,12 +412,17 @@ def remove(lab: LemlistLab, file: Path) -> int:
     """Take the lab's own leads out of the campaign again. The contacts stay in lemlist."""
     kept = json.loads(file.read_text(encoding="utf-8"))
     must(kept["campaign"] == lab.campaign and all(OURS.fullmatch(e) for e in kept["emails"]), "this file is not from this campaign and lab")
-    here = {x["_id"]: e for e in kept["emails"] for x in lab.raw(e) if x["campaign"]["id"] == lab.campaign}
+    here = {x["_id"]: e for e in kept["emails"] for x in lab.enrolled(e) if x["campaign"]["id"] == lab.campaign}
     lab.lemlist.made = dict(here)
     for lead in here:
-        lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
+        lab.ask_lemlist("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
     print(f"Removed {len(here)} leads. The file names {len(kept['leads'])}: any other was not in the campaign any more. Their contacts are still in lemlist.")
     return 0
+
+
+def only_an_allowed_campaign(p: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    if not re.fullmatch(r"cam_\w+", a.campaign) or a.campaign not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_CAMPAIGNS", "").split(",")}:
+        p.error("--campaign must name the test campaign, and it must be in ALLOWED_WRITE_CAMPAIGNS")
 
 
 def main() -> int:
@@ -429,8 +436,8 @@ def main() -> int:
     a.hubspot, a.account, a.owner, a.contacts, real = "simulated", "", "", None, a.lemlist == "real"
     if lacking := [k for k in ("N8N_API_URL", "N8N_API_KEY", "N8N_ADMIN_KEY", *(["LEMLIST_API_KEY"] if real else [])) if not os.environ.get(k)]:
         p.error("set " + ", ".join(lacking))
-    if real and (not re.fullmatch(r"cam_\w+", a.campaign) or a.campaign not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_CAMPAIGNS", "").split(",")}):
-        p.error("--campaign must name the test campaign, and it must be in ALLOWED_WRITE_CAMPAIGNS")
+    if real:
+        only_an_allowed_campaign(p, a)
     if a.remove and not real:
         p.error("--remove needs --lemlist real: a simulated lemlist forgets its leads when the lab ends")
     a.campaign = a.campaign or "cam_A1B2C3D4E5F6G7H8I"
@@ -477,6 +484,7 @@ def main() -> int:
             print(f"{tag} {row['result']}: {name}: {row['observed'][:260]}", flush=True)
     finally:
         server.shutdown()
+        server.server_close()
         a.out.write_text(json.dumps({
             "date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "commit": commit, "n8n": {"real": True, "version": a.n8n_version},
             "lemlist": {"real": real, "environment": "one test campaign without steps" if real else "simulated in this process"}, "hubspot": {"real": False},
@@ -484,14 +492,7 @@ def main() -> int:
             "facts": lab.facts, "scenarios": sorted(rows, key=lambda r: r["scenario"])}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"lemlist ({'real' if real else 'simulated'}): {lab.lemlist.tried} requests to add, {len(lab.lemlist.made)} leads made. Written to {a.out}")
         print(f"What to remove afterwards: {lab.lemlist.note}", flush=True)
-        for what, do in [*((f"Workflow {w} could not be switched off", lambda w=w: requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30))
-                           for w in lab.workflows.values()),
-                         *([("The made-up credential could not be deleted", lambda: requests.delete(f"{lab.n8n}/credentials/{lab.credential}", headers=lab.admin, timeout=30))]
-                           if lab.credential else [])]:
-            try:
-                do().raise_for_status()
-            except requests.RequestException as e:
-                print(f"{what}, so do that in n8n: {type(e).__name__}", flush=True)
+        lab.switch_off()
     return 1 if any(r["result"] == "fail" for r in rows) else 0
 
 

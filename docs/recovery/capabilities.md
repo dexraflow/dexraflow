@@ -16,7 +16,7 @@ State of 2026-12-30. For the evidence behind each line see [validation.md](valid
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
 | Recover an outreach enrollment | Works in a real lemlist test campaign | No email was sent there. One campaign per policy |
-| Recover part of a batch | Works in simulation, with a real n8n | No real HubSpot, lemlist or Slack yet. At most 1000 leads, one after the other |
+| Recover part of a batch | Works on test accounts of HubSpot, lemlist and Slack, with up to 100 leads | Not on real leads yet. A policy can allow 1000, one after the other. Loops, pages and merges in the workflow only in simulation |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
 | Evidence from Make, Zapier or others | Missing | n8n only |
 | Developer API or SDK | Missing | Command line only |
@@ -65,7 +65,8 @@ associations, emails, launching or removing a lead in lemlist, changing or resum
 - **What n8n keeps about a batch is little.** When a step fails, it names one lead and keeps no result of the others. They
   are read from the services. A task or a message that is not there is then left to a person, although it often was never sent.
 - **A batch is not faster than its leads.** They are done one after the other, by design: no more requests at once than for
-  one lead. With 1,000 simulated leads, the plan took 3 requests to HubSpot for each lead, and a recovery with an owner, a task and
+  one lead. 100 leads, 57 of them to recover, took 38 minutes on the test accounts, with five kills. About 10% of the requests ask again for
+  settings that did not change, such as the owners: they could be kept for one run. With 1,000 simulated leads, the plan took 3 requests to HubSpot for each lead, and a recovery with an owner, a task and
   sometimes properties about 24.
 - **HubSpot has no conditional write.** A change in the moment between the last read and the write is
   overwritten.
@@ -89,6 +90,6 @@ attempt that is stored before the request, and the read-back do not depend on n8
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
 | 2. Several tools | Done on test accounts of HubSpot, lemlist and Slack, also in one recovery. One campaign and one channel per policy |
-| 3. Batches | Built, and tested in simulation and with a real n8n. A small batch on the real test accounts is next |
+| 3. Batches | Done on test accounts, with 10, 25 and 100 made-up leads. A pilot with real leads comes later |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

@@ -1,0 +1,2836 @@
+{
+ "what": "batch recovery on one HubSpot test account, one lemlist draft campaign without steps, one private Slack channel and a self-hosted n8n. Made-up leads only",
+ "verification": "examples/recovery-lab/batch_check.py, which uses none of Dexraflow's code, and a count of everything in the accounts by a third script",
+ "count of everything afterwards": {
+  "note": "before the first run, what all six runs should have added, and what is there",
+  "HubSpot contacts": [
+   28,
+   266,
+   294
+  ],
+  "HubSpot tasks": [
+   25,
+   256,
+   281
+  ],
+  "lemlist leads": [
+   7,
+   230,
+   237
+  ],
+  "Slack messages": [
+   17,
+   224,
+   241
+  ],
+  "HubSpot addresses there twice": 0,
+  "leads with more than one message": 0
+ },
+ "runs": [
+  {
+   "date": "2026-12-30T13:49:20+00:00",
+   "commit": "v0.4.0-64-gc891bc5",
+   "n8n": {
+    "real": true,
+    "version": "2.50.21"
+   },
+   "environment": "one test account of each service",
+   "real services": true,
+   "leads": 10,
+   "after a failed request the workflow": "goes on",
+   "kinds of lead": {
+    "task arrived, answer lost": 1,
+    "all refused": 2,
+    "changed by a person": 1,
+    "all arrived": 2,
+    "opted out": 1,
+    "lead refused": 1,
+    "message never arrived": 1,
+    "value not allowed": 1
+   },
+   "result": "pass",
+   "seconds until n8n was done": 25.0,
+   "found at first": {
+    "complete": 3,
+    "recoverable": 6,
+    "invalid_data": 0,
+    "conflict": 0,
+    "unknown": 1
+   },
+   "of each kind": {
+    "all arrived": [
+     "complete"
+    ],
+    "all refused": [
+     "recoverable"
+    ],
+    "changed by a person": [
+     "recoverable"
+    ],
+    "lead refused": [
+     "recoverable"
+    ],
+    "message never arrived": [
+     "unknown"
+    ],
+    "opted out": [
+     "recoverable"
+    ],
+    "task arrived, answer lost": [
+     "complete"
+    ],
+    "value not allowed": [
+     "recoverable"
+    ]
+   },
+   "batches": [
+    {
+     "leads": 6,
+     "ended": {
+      "recovered": 6
+     },
+     "exit code": 0
+    }
+   ],
+   "rounds": 1,
+   "found in the end": {
+    "complete": 6,
+    "recoverable": 0,
+    "invalid_data": 1,
+    "conflict": 2,
+    "unknown": 1
+   },
+   "left to a person": [
+    [
+     "changed by a person",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Update contact properties",
+     "CONFLICTED",
+     "jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "message never arrived",
+     "Send the Slack message",
+     "UNKNOWN",
+     "n8n may have sent the message, and the channel shows none that fits. Sending it could tell people twice, so a person has to look"
+    ],
+    [
+     "opted out",
+     "Add the lead to the lemlist campaign",
+     "CONFLICTED",
+     "the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "opted out",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Add the lead to the lemlist campaign. the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "value not allowed",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Update contact properties",
+     "UNKNOWN",
+     "what should be there is not known: source.company is not one of the values the policy allows"
+    ]
+   ],
+   "seconds from the first plan to nothing left": 213.3,
+   "check without Dexraflow's code": {
+    "leads": 10,
+    "as expected": 10,
+    "wrong": [],
+    "messages that belong to no lead": 0,
+    "there": {
+     "tasks": 10,
+     "leads": 7,
+     "messages": 6,
+     "contacts": 10
+    },
+    "made twice": 0,
+    "requests of this check": {
+     "slack": 1,
+     "hubspot": 40,
+     "lemlist": 10
+    },
+    "seen": [
+     {
+      "number": 1,
+      "kind": "task arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 2,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 3,
+      "kind": "changed by a person",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 4,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 5,
+      "kind": "opted out",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 6,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 7,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 8,
+      "kind": "message never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 9,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 10,
+      "kind": "value not allowed",
+      "fields": "nobody",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "invalid_data"
+     }
+    ]
+   },
+   "processes killed": [],
+   "all requests of Dexraflow": {
+    "requests": {
+     "n8n": 63,
+     "hubspot": 261,
+     "lemlist": 149,
+     "slack": 17
+    },
+    "writes accepted": {
+     "update": 3,
+     "owner": 5,
+     "task": 5,
+     "lead": 3,
+     "message": 2
+    },
+    "refused for too many requests": 0,
+    "without an answer": 0,
+    "HubSpot's own count": 261
+   },
+   "repeated": {
+    "writes accepted": 18,
+    "the same kind twice for one lead": 0
+   },
+   "commands": [
+    {
+     "what": "plan",
+     "exit code": 0,
+     "seconds": 40.1,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 37,
+      "lemlist": 40,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 37
+    },
+    {
+     "what": "apply",
+     "exit code": 5,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "approve",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 134.6,
+     "requests": {
+      "hubspot": 183,
+      "lemlist": 78,
+      "slack": 13,
+      "n8n": 49
+     },
+     "writes accepted": {
+      "update": 3,
+      "owner": 5,
+      "task": 5,
+      "lead": 3,
+      "message": 2
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 183
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "plan",
+     "exit code": 4,
+     "seconds": 37.4,
+     "requests": {
+      "n8n": 5,
+      "hubspot": 41,
+      "lemlist": 31,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 41
+    }
+   ]
+  },
+  {
+   "date": "2026-12-30T13:55:22+00:00",
+   "commit": "v0.4.0-64-gc891bc5",
+   "n8n": {
+    "real": true,
+    "version": "2.50.21"
+   },
+   "environment": "one test account of each service",
+   "real services": true,
+   "leads": 25,
+   "after a failed request the workflow": "stops",
+   "kinds of lead": {
+    "address twice": 2,
+    "update arrived": 9,
+    "update never arrived": 1,
+    "update refused": 7,
+    "update arrived, answer lost": 1,
+    "value not allowed": 1,
+    "changed after the approval": 1,
+    "opted out": 2,
+    "changed by a person": 1
+   },
+   "result": "pass",
+   "seconds until n8n was done": 27.7,
+   "found at first": {
+    "complete": 0,
+    "recoverable": 23,
+    "invalid_data": 0,
+    "conflict": 0,
+    "unknown": 2
+   },
+   "of each kind": {
+    "address twice": [
+     "unknown"
+    ],
+    "changed after the approval": [
+     "recoverable"
+    ],
+    "changed by a person": [
+     "recoverable"
+    ],
+    "opted out": [
+     "recoverable"
+    ],
+    "update arrived": [
+     "recoverable"
+    ],
+    "update arrived, answer lost": [
+     "recoverable"
+    ],
+    "update never arrived": [
+     "recoverable"
+    ],
+    "update refused": [
+     "recoverable"
+    ],
+    "value not allowed": [
+     "recoverable"
+    ]
+   },
+   "batches": [
+    {
+     "leads": 23,
+     "ended": {
+      "recovered": 17,
+      "failed": 4,
+      "unresolved": 1,
+      "invalidated": 1
+     },
+     "exit code": 4
+    },
+    {
+     "leads": 5,
+     "ended": {
+      "recovered": 5
+     },
+     "exit code": 0
+    }
+   ],
+   "not done at once": [
+    [
+     "update refused",
+     "unresolved",
+     "the earlier run was interrupted, and Slack does not show the change"
+    ]
+   ],
+   "rounds": 2,
+   "found in the end": {
+    "complete": 17,
+    "recoverable": 0,
+    "invalid_data": 1,
+    "conflict": 4,
+    "unknown": 3
+   },
+   "left to a person": [
+    [
+     "address twice",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Assign the owner",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Create the follow-up task",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Send the Slack message",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Update contact properties",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "changed after the approval",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed after the approval",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed after the approval",
+     "Update contact properties",
+     "CONFLICTED",
+     "jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Update contact properties",
+     "CONFLICTED",
+     "jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "opted out",
+     "Add the lead to the lemlist campaign",
+     "CONFLICTED",
+     "the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "opted out",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Add the lead to the lemlist campaign. the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "update refused",
+     "Send the Slack message",
+     "UNKNOWN",
+     "an earlier attempt may have sent the message. Sending it again could tell people twice"
+    ],
+    [
+     "value not allowed",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Update contact properties",
+     "UNKNOWN",
+     "what should be there is not known: source.company is not one of the values the policy allows"
+    ]
+   ],
+   "seconds from the first plan to nothing left": 1101.7,
+   "check without Dexraflow's code": {
+    "leads": 25,
+    "as expected": 25,
+    "wrong": [],
+    "messages that belong to no lead": 0,
+    "there": {
+     "tasks": 23,
+     "leads": 18,
+     "messages": 17,
+     "contacts": 24
+    },
+    "made twice": 0,
+    "requests of this check": {
+     "slack": 1,
+     "hubspot": 95,
+     "lemlist": 24
+    },
+    "seen": [
+     {
+      "number": 1,
+      "kind": "address twice",
+      "fields": "nobody",
+      "owner": "nobody",
+      "task": "nobody",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 2,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 3,
+      "kind": "update never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 4,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 5,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 6,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "update, after the answer"
+     },
+     {
+      "number": 7,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 8,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 9,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "owner, after the answer"
+     },
+     {
+      "number": 10,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 11,
+      "kind": "address twice",
+      "fields": "nobody",
+      "owner": "nobody",
+      "task": "nobody",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 12,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "task, after the answer"
+     },
+     {
+      "number": 13,
+      "kind": "update arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 14,
+      "kind": "value not allowed",
+      "fields": "nobody",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "invalid_data"
+     },
+     {
+      "number": 15,
+      "kind": "changed after the approval",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 16,
+      "kind": "opted out",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 17,
+      "kind": "changed by a person",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 18,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "lead, after the answer"
+     },
+     {
+      "number": 19,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 20,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "message, after the answer"
+     },
+     {
+      "number": 21,
+      "kind": "opted out",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 22,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "nobody",
+      "Dexraflow says": "unknown",
+      "killed at": "message, before it was sent"
+     },
+     {
+      "number": 23,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 24,
+      "kind": "update arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 25,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     }
+    ]
+   },
+   "processes killed": [
+    "update, after",
+    "owner, after",
+    "task, after",
+    "lead, after",
+    "message, after",
+    "message, before"
+   ],
+   "all requests of Dexraflow": {
+    "requests": {
+     "n8n": 276,
+     "hubspot": 1224,
+     "lemlist": 743,
+     "slack": 102
+    },
+    "writes accepted": {
+     "owner": 23,
+     "task": 23,
+     "lead": 18,
+     "message": 17,
+     "update": 10
+    },
+    "refused for too many requests": 0,
+    "without an answer": 0,
+    "HubSpot's own count": 1225
+   },
+   "repeated": {
+    "writes accepted": 91,
+    "the same kind twice for one lead": 0
+   },
+   "commands": [
+    {
+     "what": "plan",
+     "exit code": 0,
+     "seconds": 95.7,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 71,
+      "lemlist": 116,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 71
+    },
+    {
+     "what": "apply",
+     "exit code": 5,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "approve",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 135.1,
+     "requests": {
+      "hubspot": 172,
+      "lemlist": 92,
+      "slack": 18,
+      "n8n": 49
+     },
+     "writes accepted": {
+      "owner": 4,
+      "task": 4,
+      "lead": 4,
+      "message": 4,
+      "update": 2
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 172,
+     "killed": "update, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 99.5,
+     "requests": {
+      "hubspot": 117,
+      "lemlist": 64,
+      "slack": 11,
+      "n8n": 29
+     },
+     "writes accepted": {
+      "update": 1,
+      "owner": 3,
+      "task": 2,
+      "lead": 2,
+      "message": 2
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 117,
+     "killed": "owner, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 73.7,
+     "requests": {
+      "hubspot": 93,
+      "lemlist": 43,
+      "slack": 7,
+      "n8n": 25
+     },
+     "writes accepted": {
+      "update": 2,
+      "owner": 2,
+      "task": 2,
+      "lead": 1,
+      "message": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 93,
+     "killed": "task, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 120.4,
+     "requests": {
+      "hubspot": 159,
+      "lemlist": 76,
+      "slack": 11,
+      "n8n": 33
+     },
+     "writes accepted": {
+      "owner": 5,
+      "task": 5,
+      "lead": 2,
+      "message": 1,
+      "update": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 159,
+     "killed": "lead, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 72.3,
+     "requests": {
+      "hubspot": 91,
+      "lemlist": 47,
+      "slack": 9,
+      "n8n": 25
+     },
+     "writes accepted": {
+      "owner": 2,
+      "task": 2,
+      "lead": 2,
+      "message": 2,
+      "update": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 91,
+     "killed": "message, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 58.1,
+     "requests": {
+      "hubspot": 80,
+      "lemlist": 26,
+      "slack": 6,
+      "n8n": 25
+     },
+     "writes accepted": {
+      "update": 2,
+      "owner": 2,
+      "task": 2,
+      "lead": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 80,
+     "killed": "message, before"
+    },
+    {
+     "what": "apply",
+     "exit code": 4,
+     "seconds": 98.6,
+     "requests": {
+      "hubspot": 129,
+      "lemlist": 66,
+      "slack": 14,
+      "n8n": 33
+     },
+     "writes accepted": {
+      "owner": 3,
+      "task": 3,
+      "lead": 3,
+      "message": 3,
+      "update": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 129
+    },
+    {
+     "what": "apply",
+     "exit code": 4,
+     "seconds": 6.5,
+     "requests": {
+      "hubspot": 5,
+      "lemlist": 3,
+      "slack": 2,
+      "n8n": 1
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 5
+    },
+    {
+     "what": "apply",
+     "exit code": 1,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "plan",
+     "exit code": 0,
+     "seconds": 104.7,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 91,
+      "lemlist": 71,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 91
+    },
+    {
+     "what": "apply",
+     "exit code": 5,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "approve",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 98.6,
+     "requests": {
+      "hubspot": 123,
+      "lemlist": 77,
+      "slack": 18,
+      "n8n": 33
+     },
+     "writes accepted": {
+      "owner": 2,
+      "task": 3,
+      "lead": 3,
+      "message": 4
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 123
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "plan",
+     "exit code": 4,
+     "seconds": 73.6,
+     "requests": {
+      "n8n": 5,
+      "hubspot": 93,
+      "lemlist": 62,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 93
+    }
+   ]
+  },
+  {
+   "date": "2026-12-30T14:17:27+00:00",
+   "commit": "v0.4.0-64-gc891bc5",
+   "n8n": {
+    "real": true,
+    "version": "2.50.21"
+   },
+   "environment": "one test account of each service",
+   "real services": true,
+   "leads": 100,
+   "after a failed request the workflow": "goes on",
+   "kinds of lead": {
+    "update refused": 5,
+    "message refused": 5,
+    "all arrived": 30,
+    "all refused": 25,
+    "lead arrived, answer lost": 2,
+    "lead never arrived": 2,
+    "owner refused": 5,
+    "message arrived, answer lost": 2,
+    "update arrived, answer lost": 1,
+    "lead refused": 5,
+    "task refused": 4,
+    "task never arrived": 2,
+    "changed after the approval": 2,
+    "owner arrived, answer lost": 1,
+    "message never arrived": 1,
+    "changed by a person": 2,
+    "address twice": 2,
+    "opted out": 1,
+    "task arrived, answer lost": 2,
+    "value not allowed": 1
+   },
+   "result": "pass",
+   "seconds until n8n was done": 295.2,
+   "found at first": {
+    "complete": 38,
+    "recoverable": 57,
+    "invalid_data": 0,
+    "conflict": 0,
+    "unknown": 5
+   },
+   "of each kind": {
+    "address twice": [
+     "unknown"
+    ],
+    "all arrived": [
+     "complete"
+    ],
+    "all refused": [
+     "recoverable"
+    ],
+    "changed after the approval": [
+     "recoverable"
+    ],
+    "changed by a person": [
+     "recoverable"
+    ],
+    "lead arrived, answer lost": [
+     "complete"
+    ],
+    "lead never arrived": [
+     "recoverable"
+    ],
+    "lead refused": [
+     "recoverable"
+    ],
+    "message arrived, answer lost": [
+     "complete"
+    ],
+    "message never arrived": [
+     "unknown"
+    ],
+    "message refused": [
+     "recoverable"
+    ],
+    "opted out": [
+     "recoverable"
+    ],
+    "owner arrived, answer lost": [
+     "complete"
+    ],
+    "owner refused": [
+     "recoverable"
+    ],
+    "task arrived, answer lost": [
+     "complete"
+    ],
+    "task never arrived": [
+     "unknown"
+    ],
+    "task refused": [
+     "recoverable"
+    ],
+    "update arrived, answer lost": [
+     "complete"
+    ],
+    "update refused": [
+     "recoverable"
+    ],
+    "value not allowed": [
+     "recoverable"
+    ]
+   },
+   "batches": [
+    {
+     "leads": 57,
+     "ended": {
+      "recovered": 52,
+      "failed": 1,
+      "unresolved": 2,
+      "invalidated": 2
+     },
+     "exit code": 4
+    },
+    {
+     "leads": 3,
+     "ended": {
+      "recovered": 3
+     },
+     "exit code": 0
+    }
+   ],
+   "not done at once": [
+    [
+     "all refused",
+     "unresolved",
+     "the earlier run was interrupted, and lemlist does not show the change"
+    ]
+   ],
+   "rounds": 2,
+   "found in the end": {
+    "complete": 87,
+    "recoverable": 0,
+    "invalid_data": 1,
+    "conflict": 5,
+    "unknown": 7
+   },
+   "left to a person": [
+    [
+     "address twice",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Assign the owner",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Create the follow-up task",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Send the Slack message",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "address twice",
+     "Update contact properties",
+     "UNKNOWN",
+     "the batch has this lead more than once"
+    ],
+    [
+     "all refused",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "an earlier attempt may have added the lead. If someone removed it since, adding it again would be wrong"
+    ],
+    [
+     "all refused",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Create the follow-up task. an earlier attempt may have created the task. Creating it again could make a second one"
+    ],
+    [
+     "all refused",
+     "Create the follow-up task",
+     "UNKNOWN",
+     "an earlier attempt may have created the task. Creating it again could make a second one"
+    ],
+    [
+     "all refused",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Add the lead to the lemlist campaign. an earlier attempt may have added the lead. If someone removed it since, adding it again would be wrong"
+    ],
+    [
+     "all refused",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Create the follow-up task. an earlier attempt may have created the task. Creating it again could make a second one"
+    ],
+    [
+     "changed after the approval",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed after the approval",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed after the approval",
+     "Update contact properties",
+     "CONFLICTED",
+     "jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "changed by a person",
+     "Update contact properties",
+     "CONFLICTED",
+     "jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    ],
+    [
+     "message never arrived",
+     "Send the Slack message",
+     "UNKNOWN",
+     "n8n may have sent the message, and the channel shows none that fits. Sending it could tell people twice, so a person has to look"
+    ],
+    [
+     "opted out",
+     "Add the lead to the lemlist campaign",
+     "CONFLICTED",
+     "the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "opted out",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Add the lead to the lemlist campaign. the address is on lemlist's unsubscribe list, so the lead is not added"
+    ],
+    [
+     "task never arrived",
+     "Create the follow-up task",
+     "UNKNOWN",
+     "n8n may have created the task, and HubSpot shows none on the contact. Creating it could make a second one, so a person has to look"
+    ],
+    [
+     "value not allowed",
+     "Add the lead to the lemlist campaign",
+     "UNKNOWN",
+     "the lead is not added yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Send the Slack message",
+     "UNKNOWN",
+     "nobody is told yet, because this is not settled: Update contact properties. what should be there is not known: source.company is not one of the values the policy allows"
+    ],
+    [
+     "value not allowed",
+     "Update contact properties",
+     "UNKNOWN",
+     "what should be there is not known: source.company is not one of the values the policy allows"
+    ]
+   ],
+   "seconds from the first plan to nothing left": 2295.0,
+   "check without Dexraflow's code": {
+    "leads": 100,
+    "as expected": 100,
+    "wrong": [],
+    "messages that belong to no lead": 0,
+    "there": {
+     "tasks": 95,
+     "leads": 90,
+     "messages": 89,
+     "contacts": 99
+    },
+    "made twice": 0,
+    "requests of this check": {
+     "slack": 1,
+     "hubspot": 392,
+     "lemlist": 99
+    },
+    "seen": [
+     {
+      "number": 1,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 2,
+      "kind": "message refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 3,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 4,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 5,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 6,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 7,
+      "kind": "lead arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 8,
+      "kind": "lead never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 9,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 10,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 11,
+      "kind": "owner refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 12,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 13,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 14,
+      "kind": "message arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 15,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 16,
+      "kind": "update arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 17,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 18,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 19,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 20,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 21,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 22,
+      "kind": "task refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete",
+      "killed at": "task, after the answer"
+     },
+     {
+      "number": 23,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 24,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 25,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 26,
+      "kind": "task refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 27,
+      "kind": "task never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "nobody",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 28,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 29,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 30,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 31,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 32,
+      "kind": "owner refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 33,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "lead, after the answer"
+     },
+     {
+      "number": 34,
+      "kind": "owner refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 35,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 36,
+      "kind": "lead arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 37,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 38,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 39,
+      "kind": "message refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 40,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 41,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 42,
+      "kind": "changed after the approval",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 43,
+      "kind": "owner refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 44,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 45,
+      "kind": "task refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 46,
+      "kind": "message refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 47,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 48,
+      "kind": "message refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 49,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "message, after the answer"
+     },
+     {
+      "number": 50,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 51,
+      "kind": "changed after the approval",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 52,
+      "kind": "owner arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 53,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 54,
+      "kind": "message never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 55,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 56,
+      "kind": "message arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 57,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 58,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "nobody",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown",
+      "killed at": "task, before it was sent"
+     },
+     {
+      "number": 59,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 60,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 61,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 62,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown",
+      "killed at": "lead, before it was sent"
+     },
+     {
+      "number": 63,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 64,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 65,
+      "kind": "task never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "nobody",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 66,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 67,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 68,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 69,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 70,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 71,
+      "kind": "message refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 72,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 73,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 74,
+      "kind": "changed by a person",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 75,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 76,
+      "kind": "address twice",
+      "fields": "nobody",
+      "owner": "nobody",
+      "task": "nobody",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 77,
+      "kind": "opted out",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 78,
+      "kind": "task arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 79,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 80,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 81,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 82,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 83,
+      "kind": "task arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 84,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 85,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 86,
+      "kind": "value not allowed",
+      "fields": "nobody",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "invalid_data"
+     },
+     {
+      "number": 87,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 88,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 89,
+      "kind": "task refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 90,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 91,
+      "kind": "owner refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 92,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 93,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 94,
+      "kind": "changed by a person",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 95,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 96,
+      "kind": "lead never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 97,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 98,
+      "kind": "address twice",
+      "fields": "nobody",
+      "owner": "nobody",
+      "task": "nobody",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 99,
+      "kind": "update refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 100,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     }
+    ]
+   },
+   "processes killed": [
+    "task, after",
+    "lead, after",
+    "message, after",
+    "task, before",
+    "lead, before"
+   ],
+   "all requests of Dexraflow": {
+    "requests": {
+     "n8n": 415,
+     "hubspot": 2829,
+     "lemlist": 1560,
+     "slack": 164
+    },
+    "writes accepted": {
+     "update": 31,
+     "message": 28,
+     "owner": 36,
+     "task": 34,
+     "lead": 30
+    },
+    "refused for too many requests": 0,
+    "without an answer": 0,
+    "HubSpot's own count": 2830
+   },
+   "repeated": {
+    "writes accepted": 159,
+    "the same kind twice for one lead": 0
+   },
+   "commands": [
+    {
+     "what": "plan",
+     "exit code": 0,
+     "seconds": 357.1,
+     "requests": {
+      "n8n": 17,
+      "hubspot": 357,
+      "lemlist": 312,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 357
+    },
+    {
+     "what": "apply",
+     "exit code": 5,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "approve",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 217.8,
+     "requests": {
+      "hubspot": 275,
+      "n8n": 65,
+      "lemlist": 148,
+      "slack": 27
+     },
+     "writes accepted": {
+      "update": 5,
+      "message": 5,
+      "owner": 5,
+      "task": 5,
+      "lead": 7
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 275,
+     "killed": "task, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 148.4,
+     "requests": {
+      "hubspot": 201,
+      "n8n": 45,
+      "lemlist": 113,
+      "slack": 15
+     },
+     "writes accepted": {
+      "update": 3,
+      "owner": 4,
+      "task": 4,
+      "lead": 6,
+      "message": 2
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 199,
+     "killed": "lead, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 238.6,
+     "requests": {
+      "hubspot": 290,
+      "lemlist": 122,
+      "slack": 34,
+      "n8n": 69
+     },
+     "writes accepted": {
+      "owner": 6,
+      "update": 5,
+      "task": 5,
+      "lead": 4,
+      "message": 7
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 291,
+     "killed": "message, after"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 65.6,
+     "requests": {
+      "hubspot": 83,
+      "lemlist": 38,
+      "slack": 9,
+      "n8n": 25
+     },
+     "writes accepted": {
+      "update": 2,
+      "owner": 2,
+      "task": 1,
+      "lead": 1,
+      "message": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 83,
+     "killed": "task, before"
+    },
+    {
+     "what": "apply",
+     "exit code": -9,
+     "seconds": 72.3,
+     "requests": {
+      "hubspot": 96,
+      "lemlist": 50,
+      "slack": 7,
+      "n8n": 21
+     },
+     "writes accepted": {
+      "update": 2,
+      "owner": 2,
+      "task": 2,
+      "lead": 1,
+      "message": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 96,
+     "killed": "lead, before"
+    },
+    {
+     "what": "apply",
+     "exit code": 4,
+     "seconds": 509.0,
+     "requests": {
+      "hubspot": 680,
+      "lemlist": 297,
+      "slack": 57,
+      "n8n": 149
+     },
+     "writes accepted": {
+      "update": 14,
+      "owner": 15,
+      "task": 15,
+      "lead": 11,
+      "message": 11
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 680
+    },
+    {
+     "what": "apply",
+     "exit code": 4,
+     "seconds": 10.9,
+     "requests": {
+      "hubspot": 9,
+      "lemlist": 15,
+      "slack": 2,
+      "n8n": 1
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 9
+    },
+    {
+     "what": "apply",
+     "exit code": 1,
+     "seconds": 0.5,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "plan",
+     "exit code": 0,
+     "seconds": 258.7,
+     "requests": {
+      "n8n": 5,
+      "hubspot": 389,
+      "lemlist": 222,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 389
+    },
+    {
+     "what": "apply",
+     "exit code": 5,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "approve",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 45.7,
+     "requests": {
+      "hubspot": 58,
+      "slack": 7,
+      "n8n": 13,
+      "lemlist": 21
+     },
+     "writes accepted": {
+      "message": 1,
+      "owner": 2,
+      "task": 2
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 58
+    },
+    {
+     "what": "apply",
+     "exit code": 0,
+     "seconds": 0.4,
+     "requests": {},
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0
+    },
+    {
+     "what": "plan",
+     "exit code": 4,
+     "seconds": 304.6,
+     "requests": {
+      "n8n": 5,
+      "hubspot": 391,
+      "lemlist": 222,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 391
+    }
+   ]
+  }
+ ],
+ "first runs, before the last corrections": [
+  {
+   "date": "2026-12-30T11:53:07+00:00",
+   "commit": "v0.4.0-61-g566be69",
+   "leads": 10,
+   "result": "pass",
+   "rounds": 1,
+   "processes killed": [],
+   "repeated": {
+    "writes accepted": 18,
+    "the same kind twice for one lead": 0
+   },
+   "seconds from the first plan to nothing left": 199.9,
+   "as expected": 10
+  },
+  {
+   "date": "2026-12-30T11:59:14+00:00",
+   "commit": "v0.4.0-61-g566be69",
+   "leads": 25,
+   "result": "pass",
+   "rounds": 2,
+   "processes killed": [
+    "update, after",
+    "owner, after",
+    "task, after",
+    "lead, after",
+    "message, after",
+    "message, before"
+   ],
+   "repeated": {
+    "writes accepted": 91,
+    "the same kind twice for one lead": 0
+   },
+   "seconds from the first plan to nothing left": 1115.0,
+   "as expected": 25
+  },
+  {
+   "date": "2026-12-30T12:22:02+00:00",
+   "commit": "v0.4.0-61-g566be69",
+   "leads": 100,
+   "result": "pass",
+   "rounds": 2,
+   "processes killed": [
+    "task, after",
+    "lead, after",
+    "message, after",
+    "task, before",
+    "lead, before"
+   ],
+   "repeated": {
+    "writes accepted": 159,
+    "the same kind twice for one lead": 0
+   },
+   "seconds from the first plan to nothing left": 2802.0,
+   "as expected": 100
+  }
+ ]
+}

@@ -314,7 +314,8 @@ anyone who can run the command and read the keys can approve.
 A workflow often gets a list of leads, and only some of them fail. Dexraflow then looks at each lead by itself:
 its own evidence, its own plan, its own result.
 
-> Tested on a real n8n with simulated services. No batch was recovered in a real HubSpot, lemlist or Slack yet. Start with a few leads.
+> Tested with up to 100 made-up leads on a real n8n and test accounts of HubSpot, lemlist and Slack, see
+> [record 8](validation.md#record-8-batches-in-a-real-hubspot-lemlist-and-slack). Not used on real leads yet. Start with a few.
 
 n8n does not say what became of every lead. When the request for one item fails, n8n has usually sent the requests of
 the others too, keeps no result of any, and names only one that failed. So Dexraflow never takes a failed step to mean
@@ -361,8 +362,8 @@ dexraflow recovery apply RB-1                                       # go on with
   A lead that was interrupted half-way needs a new plan for what is left: run `plan` again. `PARTLY DONE` means that some
   corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
   such as a second message, or a contact that was deleted before the next `apply` could look at it again.
-- **The approval can end before the batch does.** One lead with three corrections took about 20 seconds on the HubSpot test
-  account, so 30 minutes are enough for about 90. Raise `approval_expiry_minutes`, or work in parts.
+- **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
+  HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and
   the contact's email address in HubSpot has to be the lead's own. After a Code node that sorts or filters, n8n's links can be
   wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`

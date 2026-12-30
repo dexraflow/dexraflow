@@ -48,7 +48,8 @@ All notable changes to this project are recorded here. The format follows
   none of the others. A policy allows it with `recovery.max_batch_size`; the default stays 1, and then nothing
   changes. `plan` puts the plans together as `RB-1`, which `show`, `approve`, `reject`, `cancel` and `apply` accept.
   `apply RB-1` stops by itself when the cause is not the lead, goes on after a stop or a crash, and takes `--max-leads`.
-  Tested with a real n8n and simulated services, not yet in a real HubSpot, lemlist or Slack.
+  Tested with 10, 25 and 100 made-up leads on test accounts of HubSpot, lemlist and Slack, with the process killed on the way:
+  nothing was written twice. Not used on real leads yet.
 - `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
   A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
   again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one
@@ -59,7 +60,8 @@ All notable changes to this project are recorded here. The format follows
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
   ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads: eleven of
-  eleven passed in a real test campaign.
+  eleven passed in a real test campaign. `batch_lab.py` does it for one execution about 10, 25 or 100 leads, kills the process on the way, and has a
+  separate script without Dexraflow's code check every lead.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

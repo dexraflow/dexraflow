@@ -30,6 +30,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A lab that recovers one failed workflow in HubSpot, lemlist and Slack at once: `examples/recovery-lab/three_lab.py`.
+  It ran on one test account of each: [record 6](docs/recovery/validation.md). Dexraflow itself did not change for it.
 - `dexraflow recovery` (experimental) can add a lead to a lemlist campaign that a workflow did not add.
   A policy names it under `outcome.enrollment`. It is proposed only when lemlist shows the person in no
   campaign and not opted out, in lemlist or in HubSpot. The plan says whether emails can start by themselves.

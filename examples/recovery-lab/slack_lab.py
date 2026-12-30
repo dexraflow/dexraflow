@@ -138,13 +138,13 @@ class SlackTap:
 class SlackLab(Lab):
     def __init__(self, a: argparse.Namespace):
         super().__init__(a)
-        self.real_slack, self.channel, self.credential = a.slack == "real", a.channel, ""
+        self.real_slack, self.channel = a.slack == "real", a.channel
         self.bot = os.environ["SLACK_BOT_TOKEN"].strip() if self.real_slack else "xoxb-made-up"
         self.slack = OneChannel(requests.Session() if self.real_slack else SimSlack(lambda: datetime.now(timezone.utc), channels=(a.channel,)),
                                 a.channel, a.out.with_name(f"{a.out.name}.{self.run}.messages.json"), 1.2 if self.real_slack else 0)
         self.emails = {self.lead(tag)["email"] for tag in SCENARIOS}
 
-    def call(self, method: str, name: str, **kw: Any) -> dict:
+    def ask_slack(self, method: str, name: str, **kw: Any) -> dict:
         """Slack without Dexraflow's own code, to act as n8n or as a person, and to check the result."""
         for _ in range(4):
             r = self.slack.request(method, f"{API}/{name}", headers={"Authorization": f"Bearer {self.bot}"}, timeout=30, **kw)
@@ -157,12 +157,12 @@ class SlackLab(Lab):
         return j
 
     def say(self, text: str, **more: Any) -> str:
-        return self.call("POST", "chat.postMessage", json={"channel": self.channel, "text": text, "unfurl_links": False, **more})["ts"]
+        return self.ask_slack("POST", "chat.postMessage", json={"channel": self.channel, "text": text, "unfurl_links": False, **more})["ts"]
 
-    def raw(self, email: str = "") -> list[dict]:
+    def messages(self, email: str = "") -> list[dict]:
         """The messages about this lead as Slack returns them, tombstones included when no lead is named."""
         since = self.began - timedelta(minutes=2)
-        rows = self.call("GET", "conversations.history", params={"channel": self.channel, "oldest": f"{since.timestamp():.6f}", "limit": 200, "include_all_metadata": "true"})["messages"]
+        rows = self.ask_slack("GET", "conversations.history", params={"channel": self.channel, "oldest": f"{since.timestamp():.6f}", "limit": 200, "include_all_metadata": "true"})["messages"]
         return [m for m in rows if not email or email in json.dumps(m, ensure_ascii=False)]
 
     def step(self, name: str, b: dict) -> tuple[int, dict] | None:
@@ -201,7 +201,7 @@ class Telling(Case):
 
     def one(self, posts: int = 1) -> dict:
         """The one message about this lead, read without Dexraflow's code."""
-        rows = self.lab.raw(self.email)
+        rows = self.lab.messages(self.email)
         assert len(rows) == 1 and self.slack.posts == posts, f"{len(rows)} message(s) in the channel, {self.slack.posts} sent by Dexraflow"
         assert self.state()[:2] == (TITLE, COMPANY), self.state()
         assert "Dexraflow test" in rows[0]["text"], rows[0]["text"]
@@ -221,7 +221,7 @@ def handoff(lab: SlackLab) -> tuple:
     x = Telling(lab, "t01")
     plan = x.approved()
     action = next(a for a in x.engine(False).ledger.plan(plan)["body"]["actions"] if a["kind"] == MESSAGE)
-    assert x.slack.posts == 0 and not lab.raw(x.email), "something was posted before apply"
+    assert x.slack.posts == 0 and not lab.messages(x.email), "something was posted before apply"
     blocked = Telling(lab, "t01")
     said = refused(lambda: blocked.engine(allowed=False).apply(plan))
     assert "DX302" in said and "ALLOWED_WRITE_CHANNELS" in said and blocked.slack.posts == 0 and x.state()[:2] == (None, None), said
@@ -262,7 +262,7 @@ def delivered(lab: SlackLab) -> tuple:
 def undelivered(lab: SlackLab) -> tuple:
     x = Telling(lab, "t04")
     seen = x.abstains("n8n may have sent the message, and the channel shows none that fits")
-    assert not lab.raw(x.email), "a message is there"
+    assert not lab.messages(x.email), "a message is there"
     return x, "n8n may have sent it and the channel shows nothing: a person has to look, also after the settle time", seen
 
 
@@ -325,8 +325,8 @@ def deleted(lab: SlackLab) -> tuple:
     m = x.one(posts=0)
     assert x.look()["message"].startswith("VERIFIED_COMPLETE")
     lab.say("Dexraflow test: a reply", thread_ts=m["ts"])
-    lab.call("POST", "chat.delete", json={"channel": lab.channel, "ts": m["ts"]})
-    left = [r.get("subtype") for r in lab.raw() if r["ts"] == m["ts"]]
+    lab.ask_slack("POST", "chat.delete", json={"channel": lab.channel, "ts": m["ts"]})
+    left = [r.get("subtype") for r in lab.messages() if r["ts"] == m["ts"]]
     seen = x.abstains("it is not in the channel now")
     fresh = Telling(lab, "t09")                         # a ledger that has never seen it
     fresh.db = fresh.db.with_name("fresh.db")
@@ -344,7 +344,7 @@ def never_sent(lab: SlackLab) -> tuple:
     except DexraflowError as e:
         second = f"refused, {e.code}"
     assert first != "recovered" and second != "recovered" and x.slack.sent.count(("chat.postMessage", False)) == 1 and x.slack.posts == 0, (first, second)
-    assert not lab.raw(x.email), "a message is there"
+    assert not lab.messages(x.email), "a message is there"
     return x, "Dexraflow's own request is lost: it is not called recovered, and not sent a second time", f"first apply {first}, second {second}, no message"
 
 
@@ -353,6 +353,13 @@ SCENARIOS = {"t01": ("a failed update kept the message from being sent", handoff
              "t05": ("the answer to Dexraflow's post is lost", answer_lost, "qualify", 429), "t06": ("crash right after the post", crash, "qualify", 429),
              "t07": ("four workers at once", workers, "qualify", 429), "t08": ("a mention and a link in a value", odd_value, "qualify", 429),
              "t09": ("the message was deleted", deleted, "", None), "t10": ("Dexraflow's own request never arrives", never_sent, "qualify", 429)}
+
+
+def only_an_allowed_channel(p: argparse.ArgumentParser, a: argparse.Namespace) -> None:
+    if not a.channel or a.channel not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_CHANNELS", "").split(",")}:
+        p.error("--channel must name the test channel, and it must be in ALLOWED_WRITE_CHANNELS")
+    if not re.fullmatch(r"xoxb-[!-~]+", os.environ["SLACK_BOT_TOKEN"].strip()):
+        p.error("SLACK_BOT_TOKEN is not a bot token: it starts with xoxb- and has no spaces")
 
 
 def main() -> int:
@@ -365,14 +372,12 @@ def main() -> int:
     a.hubspot, a.account, a.owner, a.contacts = "simulated", "", "", None
     if missing := [k for k in ("N8N_API_URL", "N8N_API_KEY", "N8N_ADMIN_KEY", *(["SLACK_BOT_TOKEN"] if a.slack == "real" else [])) if not os.environ.get(k)]:
         p.error("set " + ", ".join(missing))
-    if a.slack == "real" and (not a.channel or a.channel not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_CHANNELS", "").split(",")}):
-        p.error("--channel must name the test channel, and it must be in ALLOWED_WRITE_CHANNELS")
-    if a.slack == "real" and not re.fullmatch(r"xoxb-[!-~]+", os.environ["SLACK_BOT_TOKEN"].strip()):
-        p.error("SLACK_BOT_TOKEN is not a bot token: it starts with xoxb- and has no spaces")
+    if a.slack == "real":
+        only_an_allowed_channel(p, a)
     a.channel = a.channel or "C0123456789"
     lab, rows = SlackLab(a), []
     lab.began = datetime.now(timezone.utc)
-    lab.raw()                                           # before the first post: the channel can be read
+    lab.messages()                                           # before the first post: the channel can be read
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False).stdout.strip()
     server = lab.serve()
     try:
@@ -400,8 +405,9 @@ def main() -> int:
             print(f"{tag} {row['result']}: {name}: {row['observed'][:260]}", flush=True)
     finally:
         server.shutdown()
+        server.server_close()
         try:                                            # a post whose answer was lost has no id yet
-            lab.slack.made = sorted({*lab.slack.made, *(m["ts"] for m in lab.raw(f"dxlab-{lab.run}-"))})
+            lab.slack.made = sorted({*lab.slack.made, *(m["ts"] for m in lab.messages(f"dxlab-{lab.run}-"))})
         except (AssertionError, requests.RequestException) as e:
             print(f"The channel could not be read at the end: {type(e).__name__}", flush=True)
         lab.slack.keep()
@@ -412,14 +418,7 @@ def main() -> int:
             "scenarios": sorted(rows, key=lambda r: r["scenario"])}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"Posted to Slack ({'real' if lab.real_slack else 'simulated'}): {lab.slack.posts} messages, {len(lab.slack.made)} with a known id. Written to {a.out}")
         print(f"What to remove afterwards: {lab.slack.note}", flush=True)
-        for what, do in [*((f"Workflow {w} could not be switched off", lambda w=w: requests.post(f"{lab.n8n}/workflows/{w}/deactivate", headers=lab.admin, json={}, timeout=30))
-                           for w in lab.workflows.values()),
-                         *([("The made-up credential could not be deleted", lambda: requests.delete(f"{lab.n8n}/credentials/{lab.credential}", headers=lab.admin, timeout=30))]
-                           if lab.credential else [])]:
-            try:
-                do().raise_for_status()
-            except requests.RequestException as e:
-                print(f"{what}, so do that in n8n: {type(e).__name__}", flush=True)
+        lab.switch_off()
     return 1 if any(r["result"] == "fail" for r in rows) else 0
 
 

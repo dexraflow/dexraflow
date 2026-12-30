@@ -81,14 +81,35 @@ python examples/recovery-lab/lemlist_lab.py --lemlist real --campaign <campaign 
 The ids of its leads are in a `.leads.json` file next to the results. The same command with `--remove FILE.leads.json`
 takes them out of the campaign. Their contacts, and the one opt-out, stay in lemlist until you delete them there.
 
+## All three together
+
+`three_lab.py` breaks nine workflows that write to HubSpot, lemlist and Slack, and recovers each with one plan. The first
+goes through the command line: plan, approve, apply. `N8N_ADMIN_KEY` needs no more than for `lab.py`.
+
+```bash
+python examples/recovery-lab/three_lab.py                 # the three services simulated
+```
+
+With `--real` it writes to one HubSpot test account, one Slack channel and one lemlist campaign: **at most 9 made-up
+contacts** with a task each, **9 leads and 9 messages**. The safeguards of the three labs above all have to hold first. It
+needs the keys and the three `ALLOWED_WRITE_...` settings from above:
+
+```bash
+python examples/recovery-lab/three_lab.py --real --account <test account id> --owner <owner id> \
+  --channel <channel id> --campaign <campaign id>
+```
+
+It removes nothing. What it made is in three files next to the results: `.cleanup.json` (HubSpot), `.leads.json`, which
+`lemlist_lab.py --remove` takes, and `.messages.json`.
+
 ## Afterwards
 
 - If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It
   refuses contacts that are not the lab's, or that something has changed.
-- The two workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
+- The workflows are switched off, not deleted. The lab says so if that failed. Their names start with "Dexraflow lab".
 - With a real account, the ids of all contacts and tasks it made are in a `.cleanup.json` file next to
   the results, one for each run. Contacts are noted as they are made, so the list is there even if a run
-  breaks off. Without that file nothing starts.
+  breaks off, with the address each was asked for. Without that file nothing starts.
   In HubSpot, filter contacts by last name "Test data" and delete them with their tasks. The lab
   deletes nothing in HubSpot.
 

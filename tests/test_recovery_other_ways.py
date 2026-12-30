@@ -142,11 +142,69 @@ def beside_the_step(s):
     line(s).node("Wait", "wait", None, {"amount": 1, "unit": "minutes"}).node("None yet?", "filter").link(OWNER, "Wait", "None yet?", "Fallback")
 
 
-@pytest.mark.parametrize("build", [a_code_node_that_drops, a_code_node_in_the_loop, a_model_that_sorts, beside_the_step], ids=lambda x: x.__name__)
-def test_a_step_that_may_have_made_it_is_named(tmp_path, build):
+def a_code_node_and_back_into_the_loop(s):
+    in_a_loop(s, "Only failed", "Fallback", "Loop").node("Only failed", "code", failures).link(TASK_STEP, "Loop")
+
+
+def beside_the_step_and_back_into_the_loop(s):
+    in_a_loop(s).node("None yet?", "filter").link(OWNER, "None yet?", "Fallback", "Loop")
+
+
+def in_the_loop_and_behind_it(s):
+    in_a_loop(s, "Failed?", "Fallback", "Loop").link("Failed?", "Loop", out=1).node("Only failed", "code", failures).link("Loop", "Only failed", "Fallback")
+
+
+def drops(kind, parameters=None):
+    def build(s):
+        line(s, "Only failed", "Fallback").node("Only failed", kind, failures, parameters)
+    build.__name__ = kind
+    return build
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+@pytest.mark.parametrize("build", [a_code_node_that_drops, a_code_node_in_the_loop, a_model_that_sorts, beside_the_step, a_code_node_and_back_into_the_loop, beside_the_step_and_back_into_the_loop, in_the_loop_and_behind_it,
+                                   drops("merge", {"mode": "combine"}), drops("removeDuplicates"), drops("limit"), drops("splitOut"), drops("executeWorkflow"), drops(AI + "code"),
+                                   drops("n8n-nodes-other.keepFailed")], ids=lambda x: x.__name__)
+def test_a_step_that_may_have_made_it_is_named(tmp_path, build, lead):
     """n8n's record does not tell whether that was instead of the step. So the plan says where a person has to look."""
-    f, = tasks(qualification(tmp_path, build, ON, bad=(1,)), 1)
+    f, = tasks(qualification(tmp_path, build, ON, bad=(lead,)), lead)
     assert f.recoverable and any(e.startswith("please check: 'Fallback' ran for this lead too") for e in f.evidence)
+
+
+def an_inner_loop_that_looks_who_failed(s):
+    s.node("Outer", "splitInBatches").node("Inner", "splitInBatches").link("Score lead", "Outer").link("Outer", NEW, out=1).link(*STEPS, "Inner").link("Inner", "Failed?", out=1).link("Failed?", "Fallback", "Inner").link("Failed?", "Inner", out=1).link("Inner", "Outer")
+
+
+def the_failed_lead_goes_round_again(s):
+    s.node("Loop", "splitInBatches", None, {"options": {"reset": "={{ $prevNode.name === 'Again' }}"}}).node("Again", "filter", failures)
+    s.link("Score lead", "Loop").link("Loop", "Failed?", out=1).link("Failed?", "Fallback").link("Failed?", NEW, out=1).link(*STEPS, "Again", "Loop")
+
+
+@pytest.mark.parametrize("build", [an_inner_loop_that_looks_who_failed, the_failed_lead_goes_round_again], ids=lambda x: x.__name__)
+def test_a_lead_that_got_its_task_in_another_loop_gets_no_second_one(tmp_path, build):
+    w = qualification(tmp_path, build, ON, bad=(1,))
+    assert not w.tasks_of("1001") or not tasks(w, 1)[0].recoverable
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+@pytest.mark.parametrize("on", [ON, OUT])
+@pytest.mark.parametrize("kind, parameters", [("executeWorkflow", {}), (AI + "agent", {}), ("httpRequest", {"method": "POST", "url": "={{ $env.API }}/score"}), ("set", {})])
+def test_in_a_loop_too_what_stands_in_front_of_the_step_is_not_instead_of_it(tmp_path, kind, parameters, on, lead):
+    def build(s):
+        s.node("Loop", "splitInBatches").node("Big company?", "if").node("Write the opener", kind, None, parameters).link("Score lead", "Loop").link("Loop", "Big company?", out=1)
+        s.link("Big company?", "Write the opener", *STEPS, "Loop").link("Big company?", NEW, out=1)
+        if on == OUT:
+            s.link(TASK_STEP, "Loop", out=1)
+    f, = tasks(qualification(tmp_path, build, on, bad=(lead,)), lead)
+    assert f.recoverable and not any("another way" in e for e in f.evidence)
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+def test_a_step_that_brings_two_things_back_into_the_loop_does_not_hide_a_lead(tmp_path, lead):
+    def build(s):
+        in_a_loop(s, "Deals", "Loop").node("Deals", "httpRequest", lambda i, item: [(0, {"deal": 1}), (0, {"deal": 2})], {"method": "GET", "url": "https://api.hubapi.com/crm/v3/objects/deals"})
+    w = qualification(tmp_path, build, ON, bad=(lead,))
+    assert tasks(w, lead)[0].recoverable and tasks(w, 3 - lead)[0].verification == "VERIFIED_COMPLETE"
 
 
 def test_what_comes_anyway_or_makes_no_task_is_not_named(tmp_path):
@@ -169,6 +227,7 @@ HUBSPOT = "https://api.hubapi.com/crm/v3/"
 
 @pytest.mark.parametrize("method, url, no_task", [
     ("PATCH", HUBSPOT + "objects/contacts/{{ $json.id }}", True), ("PATCH", HUBSPOT + "objects/contacts/{{ $json.a ? '1/2' : $json.id }}?idProperty=email", True),
+    ("PATCH", HUBSPOT + "objects/contacts/{{ $('Webhook').item.json.id }}", True), ("PATCH", HUBSPOT + "objects/contacts/{{ $('Create follow-up task').item.json.contact }}", True),
     ("POST", HUBSPOT + "objects/tickets?x={{ $json.id }}", True), ("PUT", HUBSPOT + "lists/12/memberships/add?c={{ $json.id }}", True), ("PUT", HUBSPOT + "lists/{{ $json.list }}/memberships/add", True),
     ("POST", "https://api.hubapi.com/{{ $json.path }}", False), ("POST", HUBSPOT + "{{ $json.path }}", False), ("POST", HUBSPOT + "objects{{ $json.path }}", False),
     ("POST", HUBSPOT + "objects/{{ $json.kind }}", False), ("POST", HUBSPOT + "objects/tasks?x={{ $json.id }}", False), ("POST", HUBSPOT + "objects/contacts{{ $json.rest }}", False)])

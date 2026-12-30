@@ -472,13 +472,15 @@ Making it as well would give the lead two.
 
 - **It is left to a person** when a step on such a way ran for this lead and can have done the same: a HubSpot node for tasks, a Slack or lemlist node, a request to one of them, a sub-workflow, or a request whose address cannot be read.
   An expression that only stands for the number of a contact, company, deal or ticket does no harm.
+  When such a step shows the same error as the one before it, Dexraflow cannot tell whether it was refused too, and a person looks.
 - What counts is the way that this run took, as n8n recorded it, also through a loop, a retry, or one handler for several steps. A step in front of the failure is not another way.
 - Two tasks on purpose, with an IF node between them, look the same to Dexraflow. When the first one fails, it is left to a person.
 - It is left to a person too when any other step has the service's own answer that it made this, and it is not there any more. Somebody may have removed it.
 - A way that only tells somebody, or writes a row, does not stop the recovery. The plan names it.
 - **Some steps are only named in the plan, with "please check".** Dexraflow cannot tell whether they did the same, so look before you approve:
   - a step that can do the same and ran beside this one, for example a second branch that looks for the task and makes one when there is none
-  - a step that can do the same behind a Code node or a text classifier, which can let only the failed leads through
+  - a step that can do the same behind a node that can let only the failed leads through without being drawn as a branch: a Code node, a text classifier, a Merge that
+    combines, Remove Duplicates, Limit, Split Out, a sub-workflow, or a node that is not n8n's own
   - a Code node on another way: what it does cannot be read
   - the workflow's own error workflow, when n8n started it. Dexraflow does not read what it did.
 

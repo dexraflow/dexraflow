@@ -225,7 +225,7 @@ def _makes(node: dict) -> frozenset[str]:
         name, path = url[1].rpartition("@")[2].partition(":")[0].lower(), url[2]
         plain = re.split(r"[?#]", re.sub(r"\{\{.*?\}\}", "\0", path, flags=re.S))[0]      # without what is behind it, and each expression as one sign
         any_ = "\0" in plain or "{{" in plain
-        return frozenset(made for made, of, words in _MADE_AT if (name == of or name.endswith("." + of)) and (re.search(words, path, re.I) or any_ and not _NO_TASK.fullmatch(plain)))
+        return frozenset(made for made, of, words in _MADE_AT if (name == of or name.endswith("." + of)) and (re.search(words, plain, re.I) or any_ and not _NO_TASK.fullmatch(plain)))
     if kind in ("executeWorkflow", "executeCommand", "ssh"):
         return every
     own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
@@ -245,8 +245,8 @@ def _chooses(node: dict, ways: list[list[str]]) -> bool:
     return _kind(node) in ("if", "switch", "filter") or sum(bool(w) for w in ways) > 1 and _kind(node) != "splitInBatches"
 
 
-def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]]) -> dict[str, set[str]]:
-    """node -> what follows it when nothing fails, whichever way an item takes there."""
+def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]], quiet: Collection[str] = ()) -> dict[str, set[str]]:
+    """node -> what follows it when nothing fails, whichever way an item takes there. Behind one of `quiet` nothing does for sure."""
     names = sorted({*normal, *(x for ways in normal.values() for w in ways for x in w)})
     bit = {n: 1 << i for i, n in enumerate(names)}
     after, changed = dict.fromkeys(names, 0), True
@@ -258,7 +258,7 @@ def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]]) -> dict[
                 for x in w:
                     each[i] |= bit[x] | after[x]
             new = 0
-            if _chooses(nodes.get(n, {}), normal.get(n, [])):
+            if n in quiet or _chooses(nodes.get(n, {}), normal.get(n, [])):
                 new = each[0] if len(each) > 1 else 0
                 for e in each[1:]:
                     new &= e
@@ -303,8 +303,19 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
     if not failed:
         return {}, {}
     taken = _taken(links, runs)
+    for loop in [n for n, node in nodes.items() if _kind(node) == "splitInBatches" and len(runs.get(n) or ()) == 1]:
+        # Of one lead, the rounds of a loop and its end are one run. Whoever went round once and came back went on over the end only.
+        done = 0 if (nodes[loop].get("typeVersion") or 3) >= 3 else 1
+        rounds = [o for o in range(len(links.get(loop, []))) if o != done]
+        inside = _behind({**links, loop: []}, [x for o in rounds for x in links[loop][o]])
+        back = [x for x, to in taken.items() if x[0] in inside and any(y == (loop, 0) for _, y in to)]
+        if back and sum(_put_out(runs, loop, o) or 0 for o in rounds) <= 1:
+            for x in back:
+                taken[x] = [(o, (loop, -1) if y == (loop, 0) else y) for o, y in taken[x]]
+            both = taken.get((loop, 0), [])
+            taken[loop, 0], taken[loop, -1] = [t for t in both if t[0] != done], [t for t in both if t[0] == done]
     normal = {n: [w for i, w in enumerate(ways) if i != _error_way(nodes.get(n, {}), ways)] for n, ways in links.items()}
-    always = _always(nodes, normal)
+    may_drop = {n for n in nodes if _may_drop(nodes[n])}
 
     gave = {x: [y for _, y in to] for x, to in taken.items()}
     got: dict[tuple[str, int], list[tuple[str, int]]] = {}
@@ -328,14 +339,20 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
         return [y for r in range(len(runs.get(n) or ())) for y in along.get((n, r), ())]
 
     behind = {n: reached(next_to(n, gave), gave) for n in failed}
-    begins: dict[str, set[str]] = {}                 # where such a way begins -> the steps on it that this did not go to anyway
-    for n in failed:
-        error = _error_way(nodes[n], links.get(n, []))
-        if error is not None:
-            begins[n] = way(n, error) - {x for w in normal[n] for y in w for x in (y, *always[y])} - {n}
-    for b in set().union(*behind.values()) & set(nodes):
-        if _chooses(nodes[b], normal.get(b, [])):
-            begins[b] = begins.get(b, set()) | set().union(*(way(b, o) for o in range(len(links.get(b, []))))) - always.get(b, set()) - {b}
+
+    def other_ways(always: dict[str, set[str]]) -> dict[str, set[str]]:
+        """Where such a way begins -> the steps on it that this did not go to anyway."""
+        begins: dict[str, set[str]] = {}
+        for n in failed:
+            error = _error_way(nodes[n], links.get(n, []))
+            if error is not None:
+                begins[n] = way(n, error) - {x for w in normal[n] for y in w for x in (y, *always[y])} - {n}
+        for b in set().union(*behind.values()) & set(nodes):
+            if _chooses(nodes[b], normal.get(b, [])):
+                begins[b] = begins.get(b, set()) | set().union(*(way(b, o) for o in range(len(links.get(b, []))))) - always.get(b, set()) - {b}
+        return begins
+    begins = other_ways(_always(nodes, normal))
+    doubtful = other_ways(_always(nodes, normal, may_drop)) if may_drop else begins         # those that come anyway only if nothing is dropped on the way
     can = {n: made for n in steps if n in nodes and (made := _makes(nodes[n]))}
     makes = {n: _makes(nodes[n]) for on in begins.values() for n in on if n in nodes}
     later: dict[str, set[str]] = {}                 # a way that would have come to a step later stands in front of it, and is not instead of it
@@ -351,11 +368,11 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
         for n in others:
             for s in missed - later[n]:
                 out.setdefault(s, {})[n] = makes[n]
-    quiet = {n for n in steps if n in nodes and _may_drop(nodes[n])}
     beside: Ways = {}
     for f in failed:
         led = reached(next_to(f, got), got)
-        surely = reached(next_to(f, gave), {x: to for x, to in gave.items() if x[0] not in quiet}) if quiet & behind[f] else behind[f]
+        surely = reached(next_to(f, gave), {x: to for x, to in gave.items() if x[0] not in may_drop}) if may_drop & behind[f] else behind[f]
+        surely = surely - {n for b, on in doubtful.items() if b == f or b in behind[f] for n in on}
         beside[f] = {n: made for n, made in can.items() if n != f and n not in led and n not in surely and n not in out.get(f, {})}
     leads = {n: _behind(links, [x for w in links.get(n, []) for x in w]) for n in can}
     for s in nodes.keys() - steps.keys():
@@ -365,7 +382,11 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
 
 def _may_drop(node: dict) -> bool:
     """Can it hand on some of its items only, without being drawn as a branch? n8n's record of one lead does not tell."""
-    return _kind(node) in ("code", "function", "functionItem", "compareDatasets") or "textclassifier" in str(node.get("type", "")).lower()
+    kind, own = _kind(node), str(node.get("type", "")).lower()
+    if not kind:
+        return "langchain" not in own or own.rpartition(".")[2] in ("code", "textclassifier")
+    return kind in ("code", "function", "functionItem", "compareDatasets", "splitOut", "removeDuplicates", "limit", "itemLists", "executeWorkflow") \
+        or kind == "merge" and _parameters(node).get("mode", "append") != "append"
 
 
 def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
@@ -425,10 +446,12 @@ def _several(workflow: dict, runs: dict, one: bool = False) -> set[str]:
     inside = _looped(links)
     entries = [_handed(runs, r, feeds.get(n, [])) for n in inside for r in (runs.get(n) or [])[:1]
                if not any(isinstance(s, dict) and s.get("previousNode") in inside for s in r.get("source") or [])]
+    loops = {str(n.get("name")) for n in workflow.get("nodes") or [] if isinstance(n, dict) and _kind(n) == "splitInBatches"}
     out = set() if one or entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
     for name, rows in runs.items():
         for r in rows:
-            n = _handed(runs, r, feeds.get(name, []))
+            outside = [s for s in r.get("source") or [] if isinstance(s, dict) and s.get("previousNode") not in inside] if one and name in loops else []
+            n = _handed(runs, {**r, "source": outside} if outside else r, feeds.get(name, []))       # what one lead brought back into a loop is no second lead
             if n is None and feeds.get(name) and not r.get("data") or (n or 0) > 1:      # unknown, and it left nothing to count
                 out.add(str(name))
     out |= {n for n, before in feeds.items() if n not in runs and any((_put_out(runs, a, i) or 0) > 1 for a, i in before)}

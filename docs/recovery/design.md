@@ -31,6 +31,7 @@ or edits an n8n workflow.
 | `chat.postMessage` has no idempotency key, but takes metadata that `conversations.history` returns | same, [message metadata](https://docs.slack.dev/messaging/message-metadata) | Dexraflow's message carries its key, and a lost answer is resolved by reading. |
 | lemlist: `POST /campaigns/{id}/leads/` only creates. The same lead gives 409, and with `deduplicate=true` also a lead in another campaign | [create lead](https://developer.lemlist.com/api-reference/endpoints/leads/create-lead-in-campaign) (2026-12-30) | A second enrollment is impossible, so one may be proposed after n8n's lost answer. |
 | lemlist: `GET /leads/{email}?version=v2` lists every campaign of an address, with the lead's variables | [get lead](https://developer.lemlist.com/api-reference/endpoints/leads/get-lead-by-email) | The state is read by address, and Dexraflow's lead carries its key as a variable. |
+| lemlist: `GET /contacts?idsOrEmails=` returns the contact with its campaigns. `GET /contacts/{email}` does not decode the address (seen on 2026-12-30) | [get many contacts](https://developer.lemlist.com/api-reference/endpoints/contacts/get-many-contacts) | The contact is asked for in the query. An opt-out is read from the contact, from its `unsubEmail` field, and from the unsubscribe list. |
 | lemlist: a campaign with auto-review launches new leads. The settings page needs a larger plan (402) | [campaign settings](https://developer.lemlist.com/api-reference/endpoints/campaigns/get-campaign-settings) | The approver is told. "Not known" is shown as "expect emails". |
 | Rate limits answer 429 | [usage guidelines](https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines) | Bounded waits; a limit that persists stops the attempt. |
 
@@ -130,4 +131,4 @@ The real n8n, HubSpot, lemlist and Slack adapters run against in-process simulat
 HubSpot contacts only. One record per plan. Five kinds of correction: set properties, assign an
 owner, create one follow-up task, add one lead to a lemlist campaign, send one Slack message. The approver's name is what the operating system or `--by` says; it
 is a record, not a login. HubSpot was tried on a test account, Slack
-in a test channel, lemlist on a simulated one only: see [validation](validation.md).
+in a test channel, lemlist in a campaign without steps: see [validation](validation.md).

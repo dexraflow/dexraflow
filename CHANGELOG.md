@@ -33,7 +33,7 @@ All notable changes to this project are recorded here. The format follows
 - `dexraflow recovery` (experimental) can add a lead to a lemlist campaign that a workflow did not add.
   A policy names it under `outcome.enrollment`. It is proposed only when lemlist shows the person in no
   campaign and not opted out, in lemlist or in HubSpot. The plan says whether emails can start by themselves.
-  **Tested on a simulated lemlist only, not on a real account.** New settings: `LEMLIST_API_KEY` and
+  Tested in one real lemlist campaign without steps, with made-up leads, so no email was sent. New settings: `LEMLIST_API_KEY` and
   `ALLOWED_WRITE_CAMPAIGNS`, which is empty by default, so nobody can be added. `dexraflow doctor` checks
   both and adds nobody. New error codes: DX209 and DX305.
   What changes for policies without an enrollment:
@@ -50,8 +50,8 @@ All notable changes to this project are recorded here. The format follows
 - `examples/recovery-lab`: an opt-in script that runs the recovery engine against your own test n8n,
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
-  ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads. It has run only with a
-  simulated lemlist so far.
+  ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads: eleven of
+  eleven passed in a real test campaign.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

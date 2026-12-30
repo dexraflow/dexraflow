@@ -5,8 +5,8 @@ completed n8n-to-HubSpot workflows for supported CRM operations, of a missing le
 and of the Slack message that tells your team about the lead.
 
 > **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
-> contacts. The Slack message was tested in one private Slack channel, **lemlist only on
-> a simulated one**. Nobody has used it on real leads yet. See
+> contacts. The Slack message was tested in one private Slack channel, and adding a lead in one
+> lemlist test campaign that could not send. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)
@@ -140,8 +140,8 @@ recovery, such as the email and the lifecycle stage. An unknown setting is an er
 When a workflow stops half-way, a qualified lead may never reach its outreach campaign. Dexraflow can add
 that one person, after the same approval.
 
-> **Adding a lead can start emails to a real person.** So far this was only tested on a simulated lemlist,
-> not on a real account. Try it first in a lemlist team without a connected mailbox, with an address of yours.
+> **Adding a lead can start emails to a real person.** So far this was only tested in one campaign without steps,
+> so no email was ever sent. Try it first in a lemlist team without a connected mailbox, with an address of yours.
 
 **Set up the key.**
 

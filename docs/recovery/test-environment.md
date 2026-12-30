@@ -59,8 +59,8 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 | 1 | Missing CRM qualification | 429 on the update | The values are there, written once | passed |
 | 2 | Missing owner | 429 on the owner | Only owner and task are written | passed |
 | 3 | Missing downstream notification | The message step fails | One message with the id | passed |
-| 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | simulated only |
-| 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | simulated only |
+| 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | passed |
+| 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | passed |
 | 6 | Lost successful response | The relay writes, then hangs up | No second write | passed |
 | 7 | Lost unsuccessful response | The relay hangs up without writing | One write after the settle time | passed |
 | 8 | Worker crash | An error right behind the write | The next run only reads | passed |

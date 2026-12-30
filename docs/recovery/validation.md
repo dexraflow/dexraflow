@@ -23,7 +23,8 @@
 | n8n Cloud, n8n in queue mode, other n8n versions | 1 | Not tried |
 | Sending a missing Slack message, and finding it again | **3** | One private test channel, one app, one day. HubSpot was simulated |
 | Slack's own refusals of Dexraflow, rate limits, long channels, other apps' message formats | 2 | Simulated Slack |
-| Adding a missing lead to a lemlist campaign, and finding it again | 2 | Simulated lemlist, built from its documentation. No real account was used |
+| Adding a missing lead to a lemlist campaign, and finding it again | **3** | One trial team, one draft campaign without steps, one day. HubSpot was simulated |
+| lemlist campaigns that are running, that launch leads by themselves, or another campaign with the same lead | 2 | Simulated lemlist |
 | Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot
@@ -47,8 +48,8 @@ HubSpot developer test account**. The table holds for both.
 | 1 | Missing CRM qualification | pass | Three writes, read back. A second `apply` wrote nothing |
 | 2 | Missing owner | pass | Only the owner and the task were written |
 | 3 | Missing downstream notification | **blocked** | Slack was not a recovery destination then. See record 4 |
-| 4 | Missing outreach enrollment | **blocked** | No outreach connector |
-| 5 | Duplicate enrollment | **blocked** | No outreach connector |
+| 4 | Missing outreach enrollment | **blocked** | No outreach connector then. See record 5 |
+| 5 | Duplicate enrollment | **blocked** | No outreach connector then. See record 5 |
 | 6 | Lost successful response | pass | HubSpot had the values, so they were not written again |
 | 7 | Lost unsuccessful response | pass | Proven missing after the settle time, then written once |
 | 8 | Worker crash | pass | Broken off right after the first write. The next `apply` only read |
@@ -143,6 +144,53 @@ Limits of this record:
   made-up token, and never limited a request.
 - The messages of t03, t04 and t09 went through the lab's relay, not through n8n's Slack node.
 - HubSpot and Slack have not been tried together on real accounts.
+- `apply` was called through the engine, not the command line.
+
+## Record 5: leads on a real lemlist
+
+- Date: 2026-12-30 (UTC). Code: `c480bb6`, run by [the lemlist lab](../../examples/recovery-lab/).
+- n8n 2.50.21 (real), one lemlist trial team made for this test with one draft campaign (real), HubSpot (simulated).
+- The campaign had no steps and did not launch leads by itself, so nothing could be sent, and nothing was.
+- 10 made-up leads were added: 6 by Dexraflow, 4 by the lab in the role of n8n or of a person.
+- How it was checked: after each scenario that ends with a lead, it was read without Dexraflow's code. Afterwards a
+  separate script read the campaign once more: one lead for each person who should have one, all waiting for a review,
+  and no activity.
+- Machine-readable: [real lemlist](validation/2026-12-30-n8n-2.50.21-lemlist-test-campaign.json). Without the ids of the leads.
+
+| # | Scenario | Result | What happened |
+|---|---|---|---|
+| l01 | A failed update kept the lead from being added | pass | Refused while the campaign was not allowed. Then fields first, one lead |
+| l02 | lemlist refused n8n's request | pass | n8n's own lemlist node was refused by lemlist (made-up key). Added once |
+| l03 | n8n's request arrived, its answer was lost | pass | Found, nobody added |
+| l04 | n8n's request was lost | pass | Added once, after the settle time |
+| l05 | The answer to Dexraflow's request is lost | pass | Found by its mark, not added again |
+| l06 | Crash right after the request | pass | The next `apply` only read |
+| l07 | Four workers at once | pass | One added the lead, three were refused |
+| l08 | A person removed the lead | pass | Not put back |
+| l09 | The address in capitals | pass | Found |
+| l10 | The person opted out | pass | Not added |
+| l11 | Dexraflow's own request never arrives | pass | Not called recovered, not sent a second time |
+
+**A first run failed**, on `39307b0`, in all eleven scenarios. It added 4 made-up leads, all by the lab. What the real
+lemlist did differently from its documentation, and what was changed for it:
+
+- `GET /contacts/{email}` takes an encoded `@` literally and answers 400, and with another encoded character it can say
+  "Contact not found" about somebody who is there. Dexraflow could not read the contact and added nobody. It now asks with
+  `GET /contacts?idsOrEmails=`. The simulator had been too kind and now refuses the same way.
+- Who opts out by email gets `unsubEmail` in the contact's fields and an entry on the unsubscribe list, while the
+  contact's `unsubscribed` stays `false`. Dexraflow asked the list already. It now reads the field too.
+
+Also seen: lemlist's lookups ignore capitals. A contact stays when its lead is removed, with an empty list of campaigns.
+A second request for a lead that is there got 409 "Lead already in the campaign", also in capitals and without
+`deduplicate`. That was four requests by a separate script, and no lead was added.
+
+Limits of this record:
+
+- One team, one user, one campaign, one day. No email was ever sent, so when emails start was not tried.
+- Lost answers, the crash and the 429 of the update were injected by the lab. lemlist itself refused only the made-up
+  key and the leads that were there already. It never limited a request.
+- The four leads that Dexraflow did not add came from the lab or its relay, not from n8n's lemlist node.
+- HubSpot, lemlist and Slack have not been tried together on real accounts.
 - `apply` was called through the engine, not the command line.
 
 ## Compared with n8n's own retry

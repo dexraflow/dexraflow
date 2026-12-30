@@ -15,7 +15,7 @@ State of 2026-12-30. For the evidence behind each line see [validation.md](valid
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
-| Recover an outreach enrollment | Works on a simulated lemlist | Not tried on a real one. One campaign per policy |
+| Recover an outreach enrollment | Works in a real lemlist test campaign | No email was sent there. One campaign per policy |
 | Recover part of a batch | Missing | One item per step |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
 | Evidence from Make, Zapier or others | Missing | n8n only |
@@ -83,7 +83,7 @@ attempt that is stored before the request, and the read-back do not depend on n8
 | Step | Has to exist first |
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
-| 2. Several tools | The outreach connector exists. It has to be tried on a real lemlist account |
+| 2. Several tools | HubSpot, Slack and lemlist were each tried on a real account, but not together |
 | 3. Batches | One operation per item, with a key that identifies it, and partial results |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

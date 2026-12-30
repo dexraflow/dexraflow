@@ -99,10 +99,10 @@ jobs:
           "$BIN/dexraflow" report-bug
           if [ -n "$(ls -A)" ]; then echo "the setup check left files behind:"; ls -A; exit 1; fi
 
-  # The server's ledger: its own tests, and every recovery test once more with PostgreSQL instead of SQLite.
+  # The server: its own tests, and every recovery test once more with PostgreSQL instead of SQLite, and with the faster reading.
   # The tests start a PostgreSQL of their own, from the programs that are on GitHub's machines.
   server-ledger:
-    name: server ledger (PostgreSQL)
+    name: server (PostgreSQL)
     runs-on: ubuntu-latest
     env:
       DEXRAFLOW_REQUIRE_POSTGRES: "1"
@@ -115,8 +115,8 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install -e ".[server,dev]"
-      - name: Run the tests of the server's ledger
-        run: python -m pytest -q tests/test_server_ledger.py
+      - name: Run the server's tests
+        run: python -m pytest -q tests/test_server_*.py
       - name: Run the recovery tests on PostgreSQL, in four parts at the same time
         env:
           DEXRAFLOW_TEST_LEDGER: postgres
@@ -125,3 +125,10 @@ jobs:
           for i in 0 1 2 3; do python -m pytest -q $(awk "NR%4==$i" all.txt) > "part$i.txt" 2>&1 & pids="$pids $!"; done
           bad=0; for p in $pids; do wait "$p" || bad=1; done
           tail -n 40 part?.txt; exit $bad
+      - name: Run the recovery tests with the faster reading, in four parts at the same time
+        env:
+          DEXRAFLOW_TEST_READS: together
+        run: |
+          for i in 0 1 2 3; do python -m pytest -q $(awk "NR%4==$i" all.txt) > "fast$i.txt" 2>&1 & pids="$pids $!"; done
+          bad=0; for p in $pids; do wait "$p" || bad=1; done
+          tail -n 40 fast?.txt; exit $bad

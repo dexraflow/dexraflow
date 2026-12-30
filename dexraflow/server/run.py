@@ -58,6 +58,7 @@ def egress(port: int) -> int:
 
 
 def worker(local: bool) -> int:
+    from ..recovery.together import at_once
     from .worker import Setup, serve
     if not local:                               # a worker for others has one way out
         proxy = _need("DEXRAFLOW_EGRESS")
@@ -67,7 +68,8 @@ def worker(local: bool) -> int:
             os.environ.pop(name, None)
     _logs()
     setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
-                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local))
+                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local),
+                  engine={"together": at_once} if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else {})
 
     def end(*_: Any) -> None:                   # it ends after the lead it is at
         setup.ending.set()

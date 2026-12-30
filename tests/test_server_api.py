@@ -221,3 +221,20 @@ def test_a_confirmed_execution_is_not_read_at_every_look(w):
     w.pg.sql("update jobs set not_before = clock_timestamp()")
     w.work()
     assert looked(c)[1]["confirmed"] == ["7001"] and not [x for x in asked if "/objects/" in x], asked
+
+
+# ------------------------------------------------------------ the worker's own settings
+@pytest.mark.parametrize("value, together", [("1", True), ("", False), ("yes", False)])
+def test_the_faster_reading_is_a_setting_of_the_worker(tmp_path, monkeypatch, value, together):
+    from dexraflow.recovery.together import at_once
+    from dexraflow.server import run, worker
+    from dexraflow.server.vault import make_key
+    make_key(tmp_path)
+    for name, v in {"DEXRAFLOW_WORKER_DSN": "dbname=none", "DEXRAFLOW_APPROVERS": str(tmp_path / "approvers.json"), "DEXRAFLOW_JOURNAL": str(tmp_path / "journal"),
+                    "DEXRAFLOW_WORKER_KEY": str(tmp_path / "worker.key"), "DEXRAFLOW_ENVIRONMENT": "", "DEXRAFLOW_TEST_ACCOUNTS": "", "DEXRAFLOW_READ_TOGETHER": value}.items():
+        monkeypatch.setenv(name, v)
+    started = []
+    monkeypatch.setattr(worker, "serve", started.append)
+    monkeypatch.setattr(run.signal, "signal", lambda *a: None)
+    assert run.worker(local=True) == 0
+    assert started[0].engine == ({"together": at_once} if together else {})

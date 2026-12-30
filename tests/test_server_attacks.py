@@ -1537,3 +1537,47 @@ def test_a_batch_that_the_database_changed_cannot_be_approved(w):
     without(w, c, c.approver.call("GET", f"/v1/recovery/batches/{target}").json()["waiting"][0])
     r = c.approver.approve(target)
     assert r.status_code == 409 and r.json()["reason"] == "batch_not_confirmed"
+
+
+def silent(monkeypatch, times):
+    """The database answers no renewal so often, and for so long that the lease counts as lost."""
+    from dexraflow.server import jobs
+    left, renew = [1] * times, jobs.Jobs.renew
+
+    def breaks(self, *a):
+        if left:
+            left.pop()
+            time.sleep(0.02)
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return renew(self, *a)
+    monkeypatch.setattr(jobs, "SILENT_SECONDS", 0.01)
+    monkeypatch.setattr(jobs.Jobs, "renew", breaks)
+
+
+def test_a_long_silence_does_not_end_the_look_of_a_policy_for_ever(w, monkeypatch):
+    c = w.ready()
+    c.gtm.batch(3, fails=(1, 2, 3))
+    with monkeypatch.context() as m:
+        silent(m, 2)
+        w.work()
+    look_again(w)
+    (status,), = w.pg.sql("select status from jobs where kind='detect'")
+    assert status == "waiting" and len(c.ledger().plans()) == 3
+
+
+@pytest.mark.parametrize("what", ["paused", "still_allowed", "reach"])
+def test_a_database_that_fails_between_two_leads_loses_no_approved_lead(w, monkeypatch, what):
+    from dexraflow.server.store import Store
+    c, target = batch(w, 3)
+    c.approver.approve(target)
+    broken, ask = [], getattr(Store, what)
+
+    def breaks(self, *a):
+        if broken and broken.pop():
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return ask(self, *a)
+    monkeypatch.setattr(Store, what, breaks)
+    at_the_write(c, 1, lambda: broken.append(1))
+    c.apply(target)
+    w.work()
+    assert not broken and [p["status"] for p in c.ledger().plans()] == ["recovered"] * 3

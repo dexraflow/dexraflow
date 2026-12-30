@@ -45,7 +45,7 @@ SLOWER = 4                               # after a look that took too long the n
 ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
-LATER = (ENDING, PAUSE, CHANGED, SILENT)         # the job is given back, and goes on with what counts then
+LATER = (ENDING, PAUSE, CHANGED, SILENT, str(LeaseLost()))         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
@@ -157,6 +157,14 @@ class Run:
             return why
         if not answered:
             return SILENT
+        try:
+            return self.why_not()
+        except (psycopg2.Error, DexraflowError) as e:
+            if isinstance(e, DexraflowError) and e.code != "DX502":
+                raise
+            return SILENT
+
+    def why_not(self) -> str:
         if self.setup.ending.is_set():
             return ENDING
         if self.store.paused():

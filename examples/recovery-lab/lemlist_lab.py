@@ -95,7 +95,7 @@ class OneCampaign:
 
     def __init__(self, base: Any, campaign: str, note: Path, pause: float = 0):
         self.base, self.campaign, self.note, self.pause = base, campaign, note, pause
-        self.tried, self.lock, self.last, self.open = 0, threading.Lock(), 0.0, False
+        self.tried, self.most, self.lock, self.last, self.open = 0, LIMIT, threading.Lock(), 0.0, False
         self.emails: set[str] = set()
         self.made: dict[str, str] = {}          # lead id -> address
 
@@ -114,7 +114,7 @@ class OneCampaign:
             elif method == "POST":
                 must(self.open, "the campaign was not checked yet")
                 must(path == f"{here}/leads/" and OURS.fullmatch(str(body.get("email"))), "the lab only adds its own made-up leads to its own campaign")
-                must(self.tried < LIMIT, f"the lab adds at most {LIMIT} leads")
+                must(self.tried < self.most, f"the lab adds at most {self.most} leads")
                 self.tried += 1
                 self.emails.add(body["email"])
                 self.keep()                     # before the request: the list has to survive a lost answer

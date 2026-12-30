@@ -248,7 +248,8 @@ class Lab:
         return server
 
     # -- n8n ----------------------------------------------------------------------
-    def workflow(self, name: str, batch: bool = False, steps: tuple = STEPS, last: dict | None = None) -> None:
+    def workflow(self, name: str, batch: bool = False, steps: tuple = STEPS, last: dict | None = None, go_on: bool = False) -> None:
+        """`go_on`: n8n goes on after a request that fails. By default the first one ends the execution, for every lead."""
         def node(title: str, kind: str, version: float, **parameters: Any) -> dict:
             return {"id": title, "name": title, "type": f"n8n-nodes-base.{kind}", "typeVersion": version, "position": [200 * len(nodes), 0], "parameters": parameters}
 
@@ -256,7 +257,7 @@ class Lab:
             lead = "$json" if path == "contact" else "$('Score lead').item.json"
             contact = "null" if path == "contact" else "$('Create contact').item.json.id"
             return node(title, "httpRequest", 4.2, method="POST", url=f"http://127.0.0.1:{PORT}/{path}", sendBody=True, specifyBody="json",
-                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 60000})        # many leads at once wait for one HubSpot account
+                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 60000 * (5 if go_on else 1)})        # many leads at once wait for one HubSpot account
         path, nodes = f"dxlab-{name}-{self.run}", []
         nodes.append({**node("Webhook", "webhook", 2, httpMethod="POST", path=path, responseMode="onReceived", options={}), "webhookId": path})
         if batch:
@@ -264,7 +265,7 @@ class Lab:
         else:
             nodes.append(node("Score lead", "set", 3.4, mode="raw", jsonOutput="={{ JSON.stringify($json.body) }}", options={}))
         for title, step in steps:
-            nodes.append(call(title, step))
+            nodes.append(call(title, step) | ({"onError": "continueRegularOutput"} if go_on else {}))
         if last:
             nodes.append({**last, "position": [200 * len(nodes), 0]})
         made = requests.post(f"{self.n8n}/workflows", headers=self.admin, timeout=30, json={
@@ -286,9 +287,9 @@ class Lab:
     def lead(self, tag: str, **more: str) -> dict:
         return {"email": f"dxlab-{self.leads}-{tag}@example.com", "title": TITLE, "company": COMPANY, "region": "emea", **more}
 
-    def ended(self, want: int, name: str = "handoff") -> dict[str, list[dict]]:
+    def ended(self, want: int, name: str = "handoff", minutes: int = 3) -> dict[str, list[dict]]:
         """Every ended execution by the lead it was about, oldest first."""
-        for _ in range(720):
+        for _ in range(240 * minutes):
             r = requests.get(f"{self.n8n}/executions", headers={"X-N8N-API-KEY": self.reader}, timeout=30,
                              params={"workflowId": self.workflows[name], "limit": 100, "includeData": "true"})
             rows = r.json()["data"]
@@ -296,7 +297,7 @@ class Lab:
                 break
             time.sleep(0.25)
         else:
-            raise SystemExit(f"Only {len(rows)} of {want} executions of the {name} workflow ended in three minutes")
+            raise SystemExit(f"Only {len(rows)} of {want} executions of the {name} workflow ended in {minutes} minutes")
         out: dict[str, list[dict]] = {}
         for e in reversed(rows):
             body = e["data"]["resultData"]["runData"]["Webhook"][0]["data"]["main"][0][0]["json"]["body"]

@@ -77,7 +77,7 @@ class OneChannel:
 
     def __init__(self, base: Any, channel: str, note: Path, pause: float = 0):
         self.base, self.channel, self.note, self.pause = base, channel, note, pause
-        self.posts, self.lock, self.last = 0, threading.Lock(), 0.0
+        self.posts, self.most, self.lock, self.last = 0, LIMIT, threading.Lock(), 0.0
         self.made: list[str] = []
         self.keep()                             # before the first post: without this list nothing starts
 
@@ -91,7 +91,7 @@ class OneChannel:
             must(name == "auth.test" or body.get("channel") == self.channel, "the lab only uses the channel it was given")
             must(name != "chat.delete" or body.get("ts") in self.made, "the lab only deletes its own messages")
             if name == "chat.postMessage":
-                must(self.posts < LIMIT, f"the lab posts at most {LIMIT} messages")
+                must(self.posts < self.most, f"the lab posts at most {self.most} messages")
                 must("Dexraflow test" in str(body.get("text")) and "<!" not in str(body["text"]), "every message says that it is a test, and none mentions the channel")
                 self.posts += 1
                 self.keep()

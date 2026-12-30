@@ -13,6 +13,7 @@ import pytest
 psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import requests  # noqa: E402
+from batch_world import refused_in_front  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import LOGIN_KEY, Person, ServerWorld  # noqa: E402
 from test_server_client import Wire, person  # noqa: E402
@@ -24,7 +25,9 @@ from dexraflow.recovery.model import digest  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
 from dexraflow.server import auth  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
+from dexraflow.server.admin import set_approver  # noqa: E402
 from dexraflow.server.approvals import Approvals, Journal  # noqa: E402
+from dexraflow.server.ledger import PostgresLedger  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 HALF = "\ud83d"
@@ -156,7 +159,7 @@ def test_a_cancellation_is_noted_whatever_the_database_says_about_the_plan(w, sh
     for n, status in was:
         w.pg.sql("update recovery_plans set status = %s where id = %s", (status, n))
     j = c.apply(target)
-    assert not c.gtm.hubspot.writes and "it was cancelled" in json.dumps(j), j
+    assert not c.gtm.hubspot.writes and "its batch was cancelled" in json.dumps(j), j
 
 
 def test_a_cancellation_counts_also_when_the_content_was_exchanged_in_that_moment(w):
@@ -891,9 +894,11 @@ def test_nothing_is_sent_long_after_the_last_look(w, monkeypatch, seconds):
     c.apply(target)
     assert not c.gtm.hubspot.writes
     rows = w.pg.sql("select result from recovery_attempts")
-    assert [r[0] for r in rows] == ["not_applied"]
     (status, why), = w.pg.sql("select status, result from recovery_plans")
-    assert status == "failed" and "too much time" in why
+    if seconds > 1800:                                                           # by then the approval itself is over, so it is not even noted as used
+        assert not rows and status == "failed" and "it is over" in why
+    else:
+        assert [r[0] for r in rows] == ["not_applied"] and status == "failed" and "too much time" in why
 
 
 def test_a_short_wait_before_the_request_is_no_problem(w, monkeypatch):
@@ -1038,3 +1043,217 @@ def test_a_database_that_does_not_answer_holds_a_worker_only_for_a_while(w, monk
         ends.set()
         for x in (s, *kept):
             x.close()
+
+
+# ------------------------------------------------------------ the second attack: the moments between two notes
+def as_api(w, c, sql, args=()):
+    """What somebody can do who has the login of the API to the database."""
+    conn = w.pg.connect(c.tenant, "api")()
+    conn.begin(wait=False)
+    conn.execute(sql, args)
+    conn.execute("commit")
+    conn.close()
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_the_signed_end_counts_also_when_the_database_names_a_later_one(w, monkeypatch, changed):
+    c, target = batch(w, 1)
+    c.approver.approve(target, minutes=1)
+    if changed:
+        as_api(w, c, "update recovery_plans set approval = jsonb_set(approval::jsonb, '{expires_at}', '\"2099-01-01T00:00:00+00:00\"')::text")
+    c.gtm.now += timedelta(seconds=59)
+
+    def slow(plan_id):
+        c.gtm.now += timedelta(seconds=19)
+    before_the_note(monkeypatch, slow)
+    c.apply(target)
+    assert not c.gtm.hubspot.writes
+
+
+def test_the_signed_end_counts_in_the_last_moment(w, monkeypatch):
+    """The row is changed after the check. Then the note is made in time, and the end comes while the attempt is noted."""
+    c, target = batch(w, 1)
+    c.approver.approve(target, minutes=1)
+    c.gtm.now += timedelta(seconds=50)
+    real = PostgresLedger.start_attempt
+
+    def slow(self, *a):
+        c.gtm.now += timedelta(seconds=15)
+        return real(self, *a)
+    monkeypatch.setattr(PostgresLedger, "start_attempt", slow)
+    later = Approvals.genuine
+
+    ends = c.ledger().plans()[0]["approval"]["expires_at"]
+
+    def genuine(self, plan):
+        plan["approval"]["expires_at"] = ends
+        why = later(self, plan)
+        plan["approval"]["expires_at"] = "2099-01-01T00:00:00+00:00"
+        return why
+    monkeypatch.setattr(Approvals, "genuine", genuine)
+    c.apply(target)
+    assert not c.gtm.hubspot.writes and [r[0] for r in w.pg.sql("select result from recovery_attempts")] == ["not_applied"]
+
+
+def test_a_cancelled_batch_covers_a_plan_that_the_database_hides_in_that_moment(w):
+    c, target = batch(w, 2)
+    one = c.approver.call("GET", f"/v1/recovery/batches/{target}").json()["waiting"][0]
+    assert c.approver.approve(one).status_code == 200
+    (was,), = w.pg.sql("select data from recovery_batches")
+    less = json.loads(was)
+    less["plans"] = [n for n in less["plans"] if f"RP-{n}" != one]
+    w.pg.sql("update recovery_batches set data = %s", (json.dumps(less),))
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop all"}).status_code == 200
+    w.pg.sql("update recovery_batches set data = %s", (was,))
+    j = c.apply(one)
+    assert not c.gtm.hubspot.writes and "its batch was cancelled" in json.dumps(j), j
+
+
+def test_the_number_of_a_cancelled_batch_can_come_back_for_other_plans(w):
+    """After the database was restored. The cancellation was about the plans of then."""
+    c, target = batch(w, 2)
+    plans = c.ledger().plans()
+    c.world.settings.journal.add("cancelled", c.tenant, target="RB-7", by="Sam")
+    mine = Approvals(w.approvers, w.setup.journal, c.tenant, "a run", w.now)
+    mine.batch("RB-7", plans)
+    c.approver.approve(target)
+    assert not mine.genuine(c.ledger().plans()[0])
+    c.world.settings.journal.add("cancelled", c.tenant, target="RB-7", by="Sam")
+    assert mine.genuine(c.ledger().plans()[0]) == "its batch was cancelled"
+
+
+def test_a_batch_is_noted_once_also_when_its_worker_ended_before_the_note(w, monkeypatch):
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2))
+    real = Approvals.batch
+    monkeypatch.setattr(Approvals, "batch", lambda *a: (_ for _ in ()).throw(RuntimeError("the computer failed")))
+    w.work()
+    assert not w.journal.read_text()
+    monkeypatch.setattr(Approvals, "batch", real)
+    for _ in range(3):
+        c.gtm.now += timedelta(minutes=16)
+        w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
+        w.work()
+    notes = [json.loads(line) for line in w.journal.read_text().splitlines()]
+    assert [(e["what"], e["target"], len(e["plans"])) for e in notes] == [("batch", "RB-1", 2)] and "example.com" not in w.journal.read_text()
+
+
+@pytest.mark.parametrize("last", [True, False])
+def test_an_approver_who_is_taken_off_the_list_after_the_check_does_not_count(w, monkeypatch, last):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+
+    def remove(*a):
+        set_approver(w.approvers, c.tenant, c.approver.id, None)
+    if last:                                                                     # even later: the approval is noted as used
+        real = PostgresLedger.start_attempt
+        monkeypatch.setattr(PostgresLedger, "start_attempt", lambda self, *a: (remove(), real(self, *a))[1])
+    else:
+        before_the_note(monkeypatch, remove)
+    c.apply(target)
+    assert not c.gtm.hubspot.writes and "taken off the worker's list" in w.pg.sql("select result from recovery_plans")[0][0]
+
+
+def test_a_cancellation_while_a_slow_database_notes_the_attempt(w, monkeypatch):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+    real, said = PostgresLedger.start_attempt, []
+
+    def slow(self, *a):
+        if not said:
+            part = "plans" if target.startswith("RP") else "batches"
+            said.append(c.approver.call("POST", f"/v1/recovery/{part}/{target}/reject", {"why": "no"}).status_code)
+            c.gtm.now += timedelta(seconds=18)
+        return real(self, *a)
+    monkeypatch.setattr(PostgresLedger, "start_attempt", slow)
+    c.apply(target)
+    assert said == [202] and not c.gtm.hubspot.writes
+    assert [r[0] for r in w.pg.sql("select result from recovery_attempts")] == ["not_applied"]
+
+
+def test_when_the_journal_cannot_be_read_in_the_last_moment_nothing_is_sent(w, monkeypatch):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+    real = PostgresLedger.start_attempt
+    monkeypatch.setattr(PostgresLedger, "start_attempt", lambda self, *a: (w.journal.rename(w.journal.with_name("away")), real(self, *a))[1])
+    c.apply(target)
+    assert not c.gtm.hubspot.writes and [r[0] for r in w.pg.sql("select result from recovery_attempts")] == ["not_applied"]
+
+
+def test_nobody_gets_around_four_eyes_with_a_row_in_the_history(w):
+    c = w.ready()
+    w.work()
+    c.gtm.batch(1, fails=(1,))
+    w.admin.four_eyes(c.tenant, True)
+    both = Person(w, c.tenant, "Pat Pretend", ("viewer", "operator", "approver"))
+    as_api(w, c, "insert into recovery_events (at, plan_id, op_key, event, detail) values (?,1001,null,'plan_created',?)", (w.now().isoformat(), json.dumps({"by": "Dexraflow"})))      # also before there is a plan
+    target = c.job(both, "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"})["result"]["approve_with"]
+    as_api(w, c, "insert into recovery_events (at, plan_id, op_key, event, detail) values (?,1001,null,'plan_created',?)", (w.now().isoformat(), json.dumps({"by": "Dexraflow"})))
+    assert both.approve(target).json()["reason"] == "own_plan"
+
+
+def test_a_journal_that_was_put_back_and_grew_again_is_noticed(w):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+    for i in range(3):
+        w.settings.journal.add("sent", c.tenant, plan="%064x" % i, target=f"RP-{i + 100}", run="another")
+    old, plan = w.journal.read_bytes(), c.ledger().plans()[0]
+    mine = Approvals(w.approvers, Journal(w.journal, w.now), c.tenant, "a run", w.now)
+    assert not mine.genuine(plan)
+    w.journal.write_bytes(old.splitlines(True)[0])
+    while w.journal.stat().st_size < len(old):
+        Journal(w.journal, w.now).add("cancelled", c.tenant, target=f"RP-{plan['id']}", plan="of now", by="Sam")
+    with pytest.raises(DexraflowError, match="not the one that was read before"):
+        mine.genuine(plan)
+
+
+def test_a_note_does_not_go_into_a_journal_that_was_replaced_in_that_moment(w, monkeypatch):
+    import fcntl
+    import shutil
+    c, target = batch(w, 1)
+    held, got = open(w.journal, "rb"), []
+    fcntl.flock(held, fcntl.LOCK_EX)
+    part = "plans" if target.startswith("RP") else "batches"
+    t = threading.Thread(target=lambda: got.append(c.approver.call("POST", f"/v1/recovery/{part}/{target}/reject", {"why": "no"}).status_code))
+    t.start()
+    time.sleep(0.5)
+    shutil.copy(w.journal, w.journal.with_name("new"))
+    w.journal.with_name("new").replace(w.journal)
+    held.close()
+    t.join()
+    assert got == [503] and "cancelled" not in w.journal.read_text() and {p["status"] for p in c.ledger().plans()} == {"awaiting_approval"}
+
+
+def test_the_look_tells_how_many_never_got_to_the_list(w):
+    c = w.ready(edit=("lead: Split leads", "lead: Score lead"))
+    refused_in_front(c.gtm)
+    w.work()
+    look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+    assert look["refused_before_the_list"] == [{"execution": "7001", "step": "Enrich", "items": 1}] and "example.com" not in json.dumps(look)
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
+    w.work()                                                                     # and again, for as long as it is listed
+    assert c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]["refused_before_the_list"]
+
+
+def test_the_approver_sees_for_which_customer_they_sign(w):
+    c, target = batch(w, 1)
+    said = []
+    remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: "no", client=person(w, c.approver), now=w.now)
+    assert f"for customer {c.tenant}, as approver p{c.approver.id}" in "\n".join(said)
+
+
+@pytest.mark.parametrize("says", [{}, {"customer": 99}, {"person": "p99"}])
+def test_a_server_that_names_another_customer_than_at_the_login_gets_no_signature(w, monkeypatch, says):
+    c, target = batch(w, 1)
+    client, said = person(w, c.approver), []
+    monkeypatch.setattr(remote, "saved", lambda: {"server": "https://dexraflow.test", "token": "made-up", "customer": c.tenant, "person": f"p{c.approver.id}"})
+    monkeypatch.setattr(remote, "Dexraflow", lambda *a, **kw: client)
+    me = client.me()
+    monkeypatch.setattr(client, "me", lambda: {**me, **says})
+    ask = lambda q: target             # noqa: E731
+    if not says:
+        assert remote.approve(target, str(c.approver.key), out=said.append, ask=ask, now=w.now) == 0
+        return
+    with pytest.raises(DexraflowError, match="another customer or approver"):
+        remote.approve(target, str(c.approver.key), out=said.append, ask=ask, now=w.now)
+    assert not said and not c.approvals()

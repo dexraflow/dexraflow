@@ -94,7 +94,7 @@ def login(server: str, out: Out = print, session: Any = None, sleep: Callable[[f
         elif said.get("access_token"):
             token = hide(said["access_token"])
             who = Dexraflow(server, token=token, session=session).me()
-            _save({"server": server, "token": token, "until": int(time.time() + int(said.get("expires_in", 600)))})
+            _save({"server": server, "token": token, "until": int(time.time() + int(said.get("expires_in", 600))), "customer": who["customer"], "person": who["person"]})
             out(f"Logged in as {text(who['name'])}, with the roles {', '.join(who['roles']) or 'none'}.")
             return 0
         else:
@@ -195,12 +195,19 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
     if not client:
         found = saved()
         client = Dexraflow(found["server"], token=found["token"])
-    me, target = _said(client.me()), target.strip().upper()
+        me = _said(client.me())
+        if "customer" in found and [me.get("customer"), me.get("person")] != [found["customer"], found["person"]]:       # the same person can approve for two customers
+            raise DexraflowError("DX601", "The server names another customer or approver than at your login", "Nothing was signed.", fix="Log in again. If it was not you who changed something, tell whoever runs the server.")
+    else:
+        me = _said(client.me())
+    target = target.strip().upper()
     try:
         lines, waiting, code = _looked_at(client, target)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
         raise DexraflowError("DX601", f"The server sent something that cannot be read ({type(e).__name__})", fix="Update Dexraflow, or ask whoever runs the server.") from e
     out("\n".join(lines))
+    if waiting:
+        out(f"  for customer {int(me['customer'])}, as approver {text(me['person'])}")
     if not waiting:
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
     minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))

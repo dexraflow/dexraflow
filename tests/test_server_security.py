@@ -465,13 +465,12 @@ def test_s15_without_its_journal_or_list_the_worker_writes_nothing_and_the_appro
     c, target, plan = approved
     c.approver.approve(target)
     for file in (c.world.journal, c.world.approvers):
-        kept = file.read_text()
-        file.unlink()
+        away = file.rename(file.with_name("away"))
         j = c.apply(target)
         assert not c.gtm.hubspot.writes and {x["status"] for x in j["leads"] if x["plan"]} == {"approved"}, (file.name, j)
-        file.write_text(kept)
+        away.rename(file)
     c.world.settings.journal.add("cancelled", c.tenant, plan="of something else")
-    assert len(c.world.setup.journal.entries(c.tenant)) == 1
+    assert [e["what"] for e in c.world.setup.journal.entries(c.tenant)] == ["batch", "cancelled"]
     c.world.journal.write_text("")                                            # somebody emptied it
     c.apply(target)
     assert not c.gtm.hubspot.writes and {p["status"] for p in c.ledger().plans()} == {"approved"}

@@ -179,7 +179,8 @@ HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none
   approvers, the customer, the plan, the time, and a journal outside of the database that says what was cancelled or used. So whoever holds the API or the database cannot approve anything. Whoever
   holds the worker can write: it has the keys.
 - **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. The run has a name that never comes back, so this holds after the database was restored as well. The journal is asked for a cancellation in the same moment, under one lock. After a crash the next worker looks, and never sends again.
-- **A cancellation counts whatever the database says.** It is noted in the journal first, for every plan and for the batch.
+- **A cancellation counts whatever the database says.** It is noted in the journal first, for every plan and for the batch. The worker noted there which plans belong to the batch when it made it, so a cancelled batch covers a plan that the database leaves out.
+- **The last look at an approval comes after all notes**, right before the request: whether its signed time is over, whether the approver is still on the worker's list, and whether the journal has a cancellation. The end that counts is the signed one, never the one in the database.
 - **What the server shows is not trusted.** The approver's computer works out the code from the plan itself, spells out every character that does not show, and prints the server's own words apart from what is signed.
 - **An account belongs to the customer whose key has opened it**, not to the first one who writes down its name.
 - **Two lists of approvers**, one in the database and one in the worker's settings. Both have to have the key.

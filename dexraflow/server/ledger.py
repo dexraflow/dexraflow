@@ -5,6 +5,7 @@ the process number and the host of a computer: the lease of a job (see `jobs.py`
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -72,6 +73,12 @@ class PostgresLedger(Ledger):
         """With the job and the number of its lease, so that the history shows which worker it was."""
         head, values = sql.split(") values (")
         return int(c.execute(f"{head}, job, lease_no) values ({values[:-1]},?,?) returning id", (*args, *(self.lease or (None, None)))).fetchone()[0])
+
+    def people(self, plan_id: int) -> dict[str, str]:
+        """Who asked for the plan is what the worker noted. The API may add to the history as well, but not in the name of a job."""
+        row = self._read("select detail from recovery_events where plan_id=? and event='plan_created' and job is not null order by id limit 1", (plan_id,)).fetchone()
+        asked = json.loads(row[0]).get("by") if row else None
+        return {**{k: v for k, v in super().people(plan_id).items() if k != "planned"}, **({"planned": asked} if asked else {})}
 
     def _may_send(self) -> bool:
         """A request can arrive late when its worker is frozen in this moment. So nothing is sent long after the last sign of life."""

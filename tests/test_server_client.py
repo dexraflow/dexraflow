@@ -212,6 +212,7 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
     assert "WDJB-MJHT" in said[0] and "Sam Sample" in said[1] and slept == [1, 1, 6] and "secret-device-code" not in "".join(said)
     file = tmp_path / "me" / "login.json"
     assert file.stat().st_mode & 0o077 == 0 and remote.saved()["server"] == HERE
+    assert [remote.saved()[k] for k in ("customer", "person")] == [c.tenant, f"p{c.approver.id}"]
     remote.logout(out=said.append)
     assert not file.exists()
     with pytest.raises(DexraflowError):

@@ -24,7 +24,7 @@ from ..recovery.engine import NotSent
 from ..recovery.model import digest
 from ..util import parse_ts, utcnow
 
-SENT, CANCELLED, REMOVED = "sent", "cancelled", "approver_removed"
+SENT, CANCELLED, REMOVED, BATCH = "sent", "cancelled", "approver_removed", "batch"
 AHEAD = timedelta(minutes=2)             # the clock of the approver's computer may be ahead by this
 LOCK_WAIT = 5.0                          # seconds. One process that hangs with the journal in its hands must not hold up all customers
 
@@ -38,6 +38,7 @@ class Journal:
 
     def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
         self._path, self._clock, self._lock, self._at = Path(path), clock, threading.Lock(), 0
+        self._file, self._end = None, b""       # type: ignore[var-annotated]      # which file was read, and the last of what was read of it
         self._known: list[dict] = []
 
     @contextmanager
@@ -57,11 +58,18 @@ class Journal:
                         if time.monotonic() > end:
                             raise
                         time.sleep(0.02)
+                # Somebody can have put another file in its place while this one was waited for. A note in the old one would be lost.
+                if self._which(os.fstat(fd)) != self._which(os.stat(self._path)):
+                    raise _unusable("The journal of approvals was replaced")
                 yield fd
             finally:
                 os.close(fd)
         finally:
             self._lock.release()
+
+    @staticmethod
+    def _which(s: os.stat_result) -> tuple[int, int]:
+        return s.st_dev, s.st_ino
 
     def add(self, what: str, tenant: int, unless: Callable[[list[dict]], str] | None = None, **more: Any) -> str:
         """`unless` gets what the journal holds in the very moment of the note, and can say why there must be none. That is the answer."""
@@ -93,9 +101,10 @@ class Journal:
 
     def _read(self, fd: int, tenant: int) -> list[dict]:
         """What is new since the last time, and with it all that is known about this customer."""
-        size = os.fstat(fd).st_size
-        if size < self._at:
-            raise _unusable("The journal of approvals became shorter")
+        size, file = os.fstat(fd).st_size, self._which(os.fstat(fd))
+        if size < self._at or self._file not in (None, file) or os.pread(fd, len(self._end), self._at - len(self._end)) != self._end:
+            raise _unusable("The journal of approvals is not the one that was read before: it became shorter, or was replaced. Every part of the server has to be started again")
+        self._file = file
         new = b""
         while len(new) < size - self._at and (part := os.pread(fd, size - self._at - len(new), self._at + len(new))):
             new += part
@@ -105,6 +114,7 @@ class Journal:
         except ValueError as e:
             raise _unusable(f"The journal of approvals cannot be read ({type(e).__name__})") from e
         self._at += len(new)
+        self._end = (self._end + new)[-300:]
         return [e for e in self._known if e["tenant"] == tenant]
 
     @staticmethod
@@ -137,7 +147,7 @@ class Approvals:
 
     def __init__(self, approvers: Path | str, journal: Journal, tenant: int, run: str, clock: Callable[[], datetime] = utcnow):
         self._approvers, self.journal, self.tenant, self.run, self._clock = Path(approvers), journal, tenant, run, clock
-        self._checked: dict[int, tuple[str, dict[str, str]]] = {}      # plan -> the code that was found genuine, and what was signed
+        self._checked: dict[int, tuple[str, dict[str, str], list[str]]] = {}      # plan -> the code that was found genuine, what was signed, and the keys that counted
         self._used: set[int] = set()
 
     def _keys(self, approver: str) -> list[str]:
@@ -168,16 +178,30 @@ class Approvals:
                 return "it is for another plan"
         if why := fits(said, plan, now):
             return why
-        if not approval.signed_by(text, proof["signature"], said["approver"], self._keys(said["approver"])):
+        if parse_ts(plan["approval"]["expires_at"]) > parse_ts(said["until"]):
+            return "the database says that it ends later than what was signed"
+        keys = self._keys(said["approver"])
+        if not approval.signed_by(text, proof["signature"], said["approver"], keys):
             return "no approver on the worker's list signed it"
         if why := self._withdrawn(self.journal.entries(self.tenant), plan["id"], code, said):
             return why
-        self._checked[plan["id"]] = (code, said)
+        self._checked[plan["id"]] = (code, said, keys)
         return ""
 
+    def batch(self, target: str, plans: list[dict]) -> None:
+        """Which plans belong to a batch, noted when they were made. So a cancelled batch covers all of them, whatever the database
+        says in the moment of the cancellation."""
+        codes = [digest(p["body"]) for p in plans]
+        self.journal.add(BATCH, self.tenant, lambda known: "it is noted" if any(e["what"] == BATCH and e.get("target") == target and e.get("plans") == codes for e in known) else "",
+                         target=target, plans=codes)
+
     def _withdrawn(self, entries: list[dict], plan_id: int, code: str, said: dict[str, str]) -> str:
-        start = parse_ts(said["from"])
+        start, batches = parse_ts(said["from"]), set()
         for e in entries:
+            if e["what"] == BATCH and code in e.get("plans", ()):
+                batches.add(e.get("target"))
+            elif e["what"] == CANCELLED and e.get("target") in batches:         # in this order: a number can come back after the database was restored
+                return "its batch was cancelled"
             if e["what"] == REMOVED and e.get("person") == said["approver"] and parse_ts(e["at"]) >= start - AHEAD:
                 return "its approver was removed"
             # By the code, and also by the number: whoever holds the database could show the API another content in the moment of the cancellation.
@@ -192,14 +216,27 @@ class Approvals:
         the check still counts: the journal is looked at once more in the same moment."""
         if plan_id not in self._checked:
             raise _unusable(f"RP-{plan_id} was not checked before it was to be sent")
-        code, said = self._checked[plan_id]
+        code = self._checked[plan_id][0]
         try:
-            why = self.journal.add(SENT, self.tenant, lambda known: self._withdrawn(known, plan_id, code, said), plan=code, target=f"RP-{plan_id}", run=self.run)
+            why = self.journal.add(SENT, self.tenant, lambda known: self._over(known, plan_id), plan=code, target=f"RP-{plan_id}", run=self.run)
         except DexraflowError as e:
             raise NotSent(str(e)) from e
         if why:
             raise NotSent(why, over=True)
         self._used.add(plan_id)
+
+    def _over(self, known: list[dict], plan_id: int) -> str:
+        """What can have changed since the check. By the time that was signed, and not by the one in the database."""
+        code, said, keys = self._checked[plan_id]
+        if self._clock() >= parse_ts(said["until"]):
+            return "it is over"
+        if not set(keys) <= set(self._keys(said["approver"])):
+            return "its approver was taken off the worker's list"
+        return self._withdrawn(known, plan_id, code, said)
+
+    def still(self, plan_id: int) -> str:
+        """In the last moment, when all notes are made: why it does not count any more, or ""."""
+        return self._over(self.journal.entries(self.tenant), plan_id)
 
     def spent(self, plan_id: int) -> bool:
         return plan_id in self._used

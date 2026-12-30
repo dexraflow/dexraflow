@@ -132,7 +132,7 @@ class RecoveryEngine:
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
                  outreach: OutreachDestination | None = None, policy_store: policies.PolicyFiles | None = None,
                  genuine: Callable[[dict], str] | None = None, together: Callable[[list[Callable[[], Any]]], None] | None = None,
-                 spent: Callable[[int], bool] | None = None):
+                 spent: Callable[[int], bool] | None = None, still: Callable[[int], str] | None = None):
         """`genuine` looks at an approved plan before it is applied, and again right before each write. It says why the
         approval does not count, or "" when it does. Any other answer, or an error, writes nothing and leaves the approval as
         it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough.
@@ -140,9 +140,11 @@ class RecoveryEngine:
         `spent` says whether the approval of a plan was used up by a request, also by one that the service refused. Such a plan
         does not go back to "approved": it could never be applied.
 
+        `still` is asked in the last moment, after everything was noted: why the approval of this plan does not count any more, or "".
+
         `together` sends the questions of one look at the same time (`together.at_once`). Without it they go out one after the other."""
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
-        self.outreach, self.policy_store, self.genuine, self.together, self.spent = outreach, policy_store or policies.PolicyFiles(), genuine, together, spent
+        self.outreach, self.policy_store, self.genuine, self.together, self.spent, self.still = outreach, policy_store or policies.PolicyFiles(), genuine, together, spent, still
         self._account_ok = False
         self.listed: set[str] = set()                # the executions that the last `detect` found in the list
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
@@ -1145,6 +1147,14 @@ class RecoveryEngine:
             if attempt is None:
                 raise self._replaced(plan)
             self._mark(plan, token, a["key"], RECOVERING)
+            try:                                            # the notes can have taken seconds, and somebody can have cancelled it in them
+                over = self.still(plan["id"]) if self.still else ""
+            except DexraflowError as e:
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why="the approval could not be checked in the last moment, so it was not sent")
+                raise _NotNow(str(e)) from e
+            if over:
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=f"not sent: {over}")
+                return "failed", f"stopped before writing: its approval does not count any more: {over}", wrote
             now = self.clock()                              # a slow disk, or a computer that slept: what was seen may be old by now
             if now - self._seen > LATE or now >= parse_ts(plan["approval"]["expires_at"]):
                 late = "too much time went by between the last look and the request, so it was not sent"

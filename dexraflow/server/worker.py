@@ -127,7 +127,7 @@ class Run:
         self.ledger.close()
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, **self.setup.engine}
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
@@ -214,8 +214,14 @@ class Run:
         if kind == INSPECT:
             return FINISHED, {"execution": r["execution"], "leads": [as_json(x) for x in self.service.inspect(policy, r["execution"])]}, None
         if kind == PLAN:
-            return FINISHED, planned_view(self.service.plan(policy, r["execution"], by)), None
+            planned = self.service.plan(policy, r["execution"], by)
+            self.note_batch(planned)
+            return FINISHED, planned_view(planned), None
         raise DexraflowError("DX602", f"A job of the kind {kind} is not known")
+
+    def note_batch(self, planned: Any) -> None:
+        if planned.batch:
+            self.approvals.batch(planned.id, [self.ledger.plan(n) for n in planned.batch["plans"]])
 
     def close_started(self, target: str, by: str, why: str) -> tuple[str, dict, float | None]:
         """What was interrupted, after a person looked at the services. The API closed everything else already."""
@@ -256,6 +262,8 @@ class Run:
             policy = self.store.usable_policy(r["policy"])
             found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, confirmed=before)
             planned = [] if policy.mode != "approval_required" else self.service.propose_found(policy, found, "Dexraflow")
+            for p in planned:
+                self.note_batch(p)
         except Exception as e:                  # noqa: BLE001  silence must not look like "all is well", and the next look must come
             if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, Interrupted):
                 raise
@@ -265,6 +273,7 @@ class Run:
             return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), "confirmed": before}, every
         return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
+                          "refused_before_the_list": [{"execution": x, "step": step, "items": n} for x, steps in found.refused.items() for step, n in steps.items()][:100],
                           "for_a_person": self.unclear(found),
                           "confirmed": sorted(found.confirmed)}, every
 

@@ -351,7 +351,9 @@ class Ledger:
     def people(self, plan_id: int) -> dict[str, str]:
         """Who asked for the plan, decided and applied it, as far as it was noted."""
         names = {"plan_created": "planned", "plan_approved": "approved", f"plan_{REJECTED}": "rejected", f"plan_{CANCELLED}": "cancelled", f"plan_{APPLYING}": "applied"}
-        return {k: v for k, v in {names[e["event"]]: e.get("by") for e in self.events(plan_id) if e["event"] in names}.items() if v}      # the last one counts
+        events = [e for e in self.events(plan_id) if e["event"] in names]
+        first = next((e for e in events if e["event"] == "plan_created"), None)          # it is made once. Of the others the last one counts
+        return {k: v for k, v in {names[e["event"]]: e.get("by") for e in events if e["event"] != "plan_created" or e is first}.items() if v}
 
     def plans(self, status: str | None = None, before: int | None = None, limit: int | None = None) -> list[dict]:
         """The newest first. With `limit` only so many, of those with a smaller number than `before`."""

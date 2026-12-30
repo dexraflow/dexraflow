@@ -71,7 +71,8 @@ Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that eve
 ## Failures are found without anybody asking
 
 A stored policy is looked at every few minutes, and at once when n8n sends an event to `/v1/executions/events`. What can be corrected becomes a plan that waits for an approver. Nothing is
-approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, and under `for_a_person` what no plan can correct. With
+approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
+`refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
 [`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
 
 ## Stop something
@@ -94,9 +95,10 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 ## What it does not do
 
 - It does not promise "exactly once", and has no undo. [The limits of the engine](README.md) hold here too.
-- The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted.
+- The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted. When the file was put back or replaced, every part of the server refuses until it is started again.
 - HubSpot is connected with the token of a private app. A login with HubSpot is missing.
-- A cancellation that arrives in the last milliseconds, after the note that the approval is used, comes too late for that one change. The next change is not sent.
+- A cancellation that arrives in the last milliseconds, after the last look into the journal and while the request leaves, comes too late for that one change. The next change is not sent.
+- That whoever asked for a plan cannot approve it is checked by the API alone, and no command switches it on yet. Whoever holds the API, or its login to the database, can get around it. The signature of an approver is needed all the same.
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
 - There are no backups, no copy of the audit log and no alarms: they belong to the place where it runs.

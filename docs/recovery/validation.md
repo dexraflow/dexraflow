@@ -574,7 +574,8 @@ records and was not tried again on a real n8n for this. One limit is known: when
 servers differ by more than the time between them, a change can be missed.
 The review before the merge found the same kind of mistake in the ways between the steps: when somebody turned an IF round, moved the outputs of a Switch, or added a link past it before
 the retry, a lead that the workflow had sent elsewhere was proposed for the correction, with its own values. Now results from before a retry are followed only on the ways they went then.
-This holds for one lead too. It was tested in simulation only.
+This holds for one lead too, also when the IF, Switch or Filter that decided was taken out or renamed before the retry: a second review found that this case was still missed. It was tested in simulation only.
+One limit is known for a retry of one lead: a step that was switched off when it ran, and was switched on before the retry, counts as missing and is proposed. With several leads this is refused.
 
 Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
 

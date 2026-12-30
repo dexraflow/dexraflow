@@ -1100,6 +1100,55 @@ def test_the_same_with_one_lead(w, change, size):
     assert any("what comes after the step 'Route' was changed after it ran" in x.reason for x in seen)
 
 
+def without(name, instead=None, before=UPD):
+    """Take a step out of the workflow, and lead the one before it straight on, or through a new step `instead` of it."""
+    def change(workflow):
+        workflow["nodes"] = [n for n in workflow["nodes"] if n["name"] != name]
+        workflow["connections"].pop(name)
+        ways = workflow["connections"][NEW]["main"][0]
+        ways[:] = [x for x in ways if x["node"] != name]
+        new_step(workflow, NEW, 0, instead, before) if instead else ways.extend(goes_to(before))
+    return change
+
+
+@pytest.mark.parametrize("instead", [None, "Tidy up"], ids=["taken out", "another step in its place"])
+@pytest.mark.parametrize("size", [1, 50])
+def test_one_lead_stays_where_a_switch_sent_it_when_the_switch_is_taken_out(w, instead, size):
+    """Its own old result still shows that the lead never went to the update."""
+    sent_two_ways(w, without("Route", instead), nurtured=True)
+    w.edit("max_batch_size: 50", f"max_batch_size: {size}")
+    seen = [x for r in w.survey("7002") for x in r.findings]
+    assert seen and not any(x.recoverable for x in seen) and w.proposed("7002") is None and not w.hubspot.writes
+
+
+@pytest.mark.parametrize("type", ["filter", "httpRequest"], ids=["a filter that let nothing through", "a search that found nothing"])
+@pytest.mark.parametrize("change", [without("Known?"), without("Known?", "Known now?")], ids=["taken out", "renamed"])
+def test_one_lead_that_a_step_dropped_stays_dropped_when_that_step_is_gone(w, change, type):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Known?", type), ("Log", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]), **{"Known?": {"parameters": {"method": "GET"}}})
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Known?", *STEPS[1:]).link(NEW, "Log")
+    f.ran("Webhook", [{"body": {"leads": FOUR[:1]}}]).ran("Split leads", FOUR[:1], "Webhook", pairs=[{"item": 0}]).ran("Score lead", FOUR[:1], "Split leads").ran(NEW, IDS[:1], "Score lead")
+    f.ran("Known?", [], NEW).fails("Log", NEW, 0).into(w)
+    first, second = json.loads(json.dumps(f.raw())), json.loads(json.dumps(f.raw()))
+    second["data"]["resultData"]["runData"]["Log"][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=5)).isoformat())
+    change(second["workflowData"])
+    w.n8n.executions.update({"7001": first, "7002": second})
+    assert not [x for r in w.survey("7002") for x in r.findings if x.recoverable] and w.proposed("7002") is None and not w.hubspot.writes
+
+
+def test_one_lead_is_repaired_when_a_step_that_had_handed_it_on_is_taken_out(w):
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Known?", "filter"), *((s, "httpRequest") for s in STEPS[1:]))
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Known?", *STEPS[1:])
+    f.ran("Webhook", [{"body": {"leads": FOUR[:1]}}]).ran("Split leads", FOUR[:1], "Webhook", pairs=[{"item": 0}]).ran("Score lead", FOUR[:1], "Split leads").ran(NEW, IDS[:1], "Score lead")
+    f.ran("Known?", IDS[:1], NEW).fails(UPD, "Known?", 0).into(w)
+    first, second = json.loads(json.dumps(f.raw())), json.loads(json.dumps(f.raw()))
+    second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=5)).isoformat())
+    without("Known?")(second["workflowData"])
+    w.n8n.executions.update({"7001": first, "7002": second})
+    assert [x for r in w.survey("7002") for x in r.findings if x.recoverable]
+
+
 def straight(w, **more):
     """Nothing was changed, and every lead can be repaired."""
     retried_after_a_change(w, lambda workflow: None, lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)]), Rank={"type": "n8n-nodes-base.sort"}, **more)

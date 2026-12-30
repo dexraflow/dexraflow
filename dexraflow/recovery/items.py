@@ -555,8 +555,9 @@ def _runs(e: Execution) -> dict[str, list[dict]]:
 def rerouted(execution: Execution, before: list[Execution]) -> str:
     """A step that ran before this retry, and whose results would go to another step in the workflow of today, "" when there is none.
     n8n does not run it again, so they went the ways it had then: a lead that an IF sent elsewhere stays there. Such a new way, also
-    one through steps that are new, does not make the step at its end a missing one. A step that was only put in between, or taken out, changes nothing."""
-    def ways(links: dict[str, list[list[str]]], name: str, output: int, both: set[str]) -> set[str]:
+    one through steps that are new, does not make the step at its end a missing one. A step that was only put in between changes nothing.
+    One that was taken out changes nothing where it had handed the results on: an IF that is gone still says which way it had sent them."""
+    def ways(links: dict[str, list[list[str]]], name: str, output: int, both: set[str], ran: dict[str, list[dict]]) -> set[str]:
         found, seen, queue = set(), set(), list((links.get(name) or [])[output:output + 1] and links[name][output])
         while queue:
             b = queue.pop()
@@ -564,7 +565,7 @@ def rerouted(execution: Execution, before: list[Execution]) -> str:
                 found.add(b)
             elif b not in seen:
                 seen.add(b)
-                queue += [x for nexts in links.get(b) or [] for x in nexts]
+                queue += [x for o, nexts in enumerate(links.get(b) or []) if b not in ran or any(any(_outputs(r)[o:o + 1]) for r in ran[b]) for x in nexts]
         return found
 
     def nodes(e: Execution) -> set[str]:
@@ -577,7 +578,7 @@ def rerouted(execution: Execution, before: list[Execution]) -> str:
                     if not any(x.get("startTime") == r.get("startTime") for x in rows.get(name, [])):
                         continue
                     then, both = _links(e.raw.get("workflowData") or {}), there & nodes(e)
-                    if any(items and ways(now, name, o, both) - ways(then, name, o, both) for o, items in enumerate(_outputs(r))):
+                    if any(items and ways(now, name, o, both, {}) - ways(then, name, o, both, rows) for o, items in enumerate(_outputs(r))):
                         return name
     except (TypeError, ValueError, AttributeError, KeyError, IndexError):
         return "a step"                          # a record that cannot be read says nothing about the ways

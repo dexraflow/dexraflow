@@ -1,0 +1,46 @@
+# Several leads in one execution: the score, the owner and the task, for each lead by itself.
+# Check it with:  dexraflow recovery validate examples/recovery/batch-handoff.yaml
+policy: recover_lead_batch
+version: 1
+mode: approval_required            # every write needs a person's yes; read_only only proposes
+
+workflow:
+  connector: n8n
+  id: lead_qualification           # the id in the workflow's address in n8n
+
+sources:                           # a short name for each n8n node a value may come from
+  lead: Split leads                # the node that hands on one item for each lead, outside of any loop
+  source: Score lead
+  contact: Create contact
+
+subject:
+  key: hubspot_contact_id          # or: email, or contact_property with `property: your_id_field`
+  from: contact.id
+  correlation: lead.email          # the email address of each lead: it tells them apart
+
+outcome:
+  destination: hubspot
+  object: contact
+  step: Update qualification       # the n8n node that should have written these properties
+  required_fields:
+    lead_score: {expected_from: source.qualification_score, type: number, min: 0, max: 100}
+    qualification_status: {expected_from: source.status, one_of: [qualified, unqualified]}
+  owner:                           # only ever set on a contact that has no owner
+    step: Assign owner
+    route_by: source.region
+    routes: {emea: "101", amer: "102"}      # HubSpot owner ids: see `dexraflow owners`
+  task:                            # only ever created when n8n provably did not create it
+    step: Create follow-up task
+    subject: Follow up with the new lead    # the same text the n8n node uses
+    body: Qualified lead. Reply within one business day.
+
+recovery:
+  allowed_actions: [update_contact_properties, assign_contact_owner, create_follow_up_task]
+  allowed_fields: [lead_score, qualification_status]
+  max_attempts: 2
+  max_batch_size: 200              # an execution with more leads is left to a person
+  approval_expiry_minutes: 120     # one lead can take 20 seconds, and they are done one after the other
+  settle_minutes: 5                # after a lost answer, how long to wait before looking
+  on_conflict: escalate
+  on_unknown: abstain
+  verification_required: true

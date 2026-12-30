@@ -263,7 +263,8 @@ dexraflow recovery demo        # made-up data: no account, no key, no network
 ```
 
 It is approval-based recovery of partially completed n8n-to-HubSpot workflows, for contact
-properties, the owner and one follow-up task. It repairs the HubSpot record. It does not resume or
+properties, the owner and one follow-up task. An execution may handle one lead or, if your policy allows it,
+several: then each is repaired by itself. It repairs the HubSpot record. It does not resume or
 change the n8n workflow. When it cannot prove what happened, it writes nothing and says why.
 
 On your own workflow, it goes like this (`policy.yaml` says what the workflow should have done; start

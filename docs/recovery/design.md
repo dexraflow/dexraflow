@@ -52,11 +52,13 @@ to three times before it says a write did not take effect.
 | `model.py` | The states and records. Knows neither n8n nor HubSpot. |
 | `policy.py` | Reads and strictly validates a recovery policy. |
 | `sources.py`, `n8n.py` | The evidence interface, and the n8n collector. |
+| `items.py` | Takes an execution about several leads apart, into one view for each. |
 | `destinations.py`, `hubspot.py`, `lemlist.py`, `slack.py` | The destination interfaces, HubSpot, one lemlist campaign, and one Slack channel. |
 | `reconcile.py` | Compares what should be true with what is. Reads only. |
 | `classify.py` | Eleven failure classes, by fixed rules. |
 | `ledger.py` | Operations, plans, attempts, claims and an append-only event log. |
 | `engine.py` | Inspect, plan, approve, apply. |
+| `batch.py` | The same for the plans of one batch, one lead after the other. |
 | `cli.py`, `demo.py` | The commands and the offline demo. |
 
 `promises.py` and the reliability contracts stay read-only and know nothing about recovery.
@@ -83,8 +85,8 @@ execution seen twice is therefore the same operation.
 2. **Newer executions win.** Before proposing, before writing, and again after any wait, the engine
    looks for later executions about the same subject, also those still running or queued. A retry is as old as the first execution of its chain. If it
    cannot rule one out, it abstains.
-3. **Several items means a person decides.** If a step handled more than one item, the engine does
-   not guess which item belongs to which record.
+3. **Several items are taken apart, or a person decides.** The engine does not guess which item belongs to which lead.
+   See [batches](#batches).
 4. **An approval is for one exact plan.** The plan is stored with a SHA-256 digest over its content
    and the policy's digest. Any difference, an expired approval, or a changed record stops it.
 5. **The attempt is stored before the request is sent.** After a crash the next `apply` reads HubSpot
@@ -98,6 +100,37 @@ execution seen twice is therefore the same operation.
    back, so whenever it may have been sent already, a person decides. A lead that n8n did add and that is gone
    is never put back, and neither is one that opted out.
 8. **No model anywhere.** Classification, planning and execution are plain code.
+
+## Batches
+
+Added on 2026-12-30. An execution about several leads becomes one view for each lead: n8n's record, cut down to the
+items of that lead. Everything after that is the code for one lead, so every rule above holds for each.
+
+What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.json`):
+
+| n8n | What follows |
+|---|---|
+| When one item's request fails and the step stops, the requests of all items were sent, also with batching in the HTTP node. The step keeps no output and names one item (`itemIndex`) | The named lead failed. All others are `UNKNOWN` at that step, never "not executed" |
+| With "continue on fail" the item carries `{"error": …}` and goes on; with an error output it leaves the main line | Each lead has its own result |
+| A loop has one run for each round, and stops at the round that failed | A lead whose round never came did not run |
+| Links between items (`pairedItem`) are right after n8n's own nodes. After a Code node that sorts they are **wrong**, and after one that filters they are missing | Links are followed only through nodes known to keep them. Behind any other, an item has to hold the lead's own address where that address stands, and nobody else's. Until one does, what follows is left to a person. From there on the lead is known again. "Referred by" does not count. A step that was given a single item needs no link |
+| A branch can start before the step that lists the leads, and end behind it | What it did is common to all leads only if nothing on the way ever had more than one item. Else it is `UNKNOWN` |
+| "Execute Once", Aggregate and Summarize make one of many | What follows is not due for each lead |
+| One branch runs to its end before the next one starts, and an error ends them all | If something was still on its way to the step that lists the leads, the list is not complete. The execution is not taken apart, and counts as possibly about any lead |
+| A step can get items of the leads and one item for all of them | Only the way that carries a lead's own item says that the step was wanted for it |
+
+- **Who a lead is:** a hash of its address, part of the operation's key. A retry in n8n, another order or a renamed
+  policy leads to the same operation. An address that is there twice names nobody.
+- **A second proof:** the contact's address in HubSpot has to be the lead's own. A wrong link would fail here.
+- **One contact, one lead.** Two leads that lead to the same contact are both left to a person. A later execution counts as
+  about the same contact by the contact's id too, not only by the address.
+- **A batch stores only which plans belong together.** Progress is read from the plans, so it cannot say anything else than
+  they do. That is also the checkpoint: the next `apply` goes on with the plans still approved.
+- **One lead at a time.** The claim on the contact keeps several workers apart. Reads that are the same for all leads are
+  shared while looking. Before a write only the list of later executions is shared, for at most 10 seconds.
+- **When to stop** is decided by whose fault it is: a failure the next lead would meet too stops the batch.
+- **Not chosen:** one approval over a changing set of leads, parallel requests, and a queue with workers of its own. None is
+  needed to repair a few hundred records, and each makes it harder to say what was approved and what was sent.
 
 ## Security
 
@@ -128,7 +161,7 @@ The real n8n, HubSpot, lemlist and Slack adapters run against in-process simulat
 
 ## Limits of the first version
 
-HubSpot contacts only. One record per plan. Five kinds of correction: set properties, assign an
+HubSpot contacts only. One record per plan, and one plan for each lead of a batch. Five kinds of correction: set properties, assign an
 owner, create one follow-up task, add one lead to a lemlist campaign, send one Slack message. The approver's name is what the operating system or `--by` says; it
 is a record, not a login. HubSpot was tried on a test account, Slack
 in a test channel, lemlist in a campaign without steps: see [validation](validation.md).

@@ -43,6 +43,12 @@ All notable changes to this project are recorded here. The format follows
   - an approved plan with only a Slack message is closed when a person changes the contact after the approval
   - a Slack message is not sent when something before it in the plan is no longer right
   - `recovery purge` also removes the outcome of old plans and the reasons in their history
+- `dexraflow recovery` (experimental) can recover an execution that handled several leads. Each lead is looked at,
+  proposed, corrected and checked by itself: what worked for one is not written again, and what fails for one stops
+  none of the others. A policy allows it with `recovery.max_batch_size`; the default stays 1, and then nothing
+  changes. `plan` puts the plans together as `RB-1`, which `show`, `approve`, `reject`, `cancel` and `apply` accept.
+  `apply RB-1` stops by itself when the cause is not the lead, goes on after a stop or a crash, and takes `--max-leads`.
+  Tested with a real n8n and simulated services, not yet in a real HubSpot, lemlist or Slack.
 - `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
   A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
   again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one

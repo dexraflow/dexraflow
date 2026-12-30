@@ -15,6 +15,7 @@
 | Part | Level | On what |
 |---|---|---|
 | Reading n8n executions, retries, crashes, loops, batches | **3** | n8n 2.50.21, self-hosted |
+| Recovering each lead of a batch by itself | 2 | Real n8n, simulated HubSpot, lemlist and Slack. See record 7 |
 | Reading HubSpot contacts, history, owners, tasks | **3** | A HubSpot developer test account |
 | Refusing a write to an account that is not allowed | **3** | The same account |
 | Writing properties, owner and task, and reading them back | **3** | The same account: two text properties, one owner, one kind of task |
@@ -56,7 +57,7 @@ HubSpot developer test account**. The table holds for both.
 | 8 | Worker crash | pass | Broken off right after the first write. The next `apply` only read |
 | 9 | Concurrent manual update | pass | Refused, the newer value kept |
 | 10 | Newer workflow execution | pass | Refused while it was still running, and after it |
-| 11 | Batch failure | pass | Reported as not supported, nothing proposed |
+| 11 | Batch failure | pass | Reported as not supported then, nothing proposed. See record 7 |
 | 12 | Missing or invalid credentials | pass, see below | n8n's 401 repaired; a wrong n8n key stops with DX206, a wrong HubSpot key with DX201 |
 | 13 | Rate limiting | pass | One 429 from the lab, waited, written once |
 | 14 | Missing execution history | pass | The execution was deleted in n8n: DX603, nothing proposed |
@@ -233,6 +234,62 @@ Limits of this record:
 - Only a01 used the command line and Dexraflow's normal waits. In the others the lab let Dexraflow wait five times as
   long for a change to show up, so those say nothing about how often the normal waits are too short.
 - A contact that opted out in HubSpot was not tried on the real account.
+
+## Record 7: several leads in one execution
+
+**No real HubSpot, lemlist or Slack was written to.** n8n was real, everything it called was simulated.
+
+- Date: 2026-12-30. n8n 2.50.21 (real, self-hosted). Run by [the lab](../../examples/recovery-lab/), scenario 11.
+- Machine-readable: [5 leads, with all other scenarios](validation/2026-12-30-n8n-2.50.21-batch-simulated-hubspot.json).
+
+**What n8n records about a batch.** Thirteen workflows ran with four leads each, one of them refused by a server on the same
+computer. For the first three that server also counted the requests that arrived.
+
+| Workflow | Requests that arrived | What n8n kept |
+|---|---|---|
+| The step stops on an error | all four | One failed item named, nothing about the other three |
+| The same, with batching of one item | all four | the same |
+| The same, with Retry On Fail | all four, twice | the same |
+| Continue on fail, or an error output | not counted | A result for each |
+| A loop, one or two leads a round | not counted | A result for each round before the failure, nothing after it |
+| A Code node that sorts in front of it | not counted | Links that point to the wrong leads |
+| A Code node that filters, or forgets the links | not counted | No links |
+
+Dexraflow placed every lead right in all of them, or called it unknown. Nine are test data in
+[tests/data/n8n](../../tests/data/n8n/).
+
+**A recovery.** One execution about 5 leads, and once more with 100. Two updates were refused, of which n8n named one. A person
+changed one contact after the approval, and Dexraflow was broken off right after its first write.
+
+| Checked | Result |
+|---|---|
+| Updates that had worked were found in HubSpot and not written again | pass: 3 of 5, and 98 of 100 |
+| After the crash, `apply` went on with the other leads | pass |
+| The changed contact was passed over, and the change is still there | pass |
+| A second batch did what was left | pass |
+| Writes in all: an owner and a task for each lead, the properties of one | pass: 11 for 5 leads, 201 for 100. None twice |
+
+**Simulated load.** `DEXRAFLOW_LOAD_LEADS=1000 python -m pytest tests/test_recovery_batches.py -k large`, everything
+simulated: 700 leads complete, 200 with a missing update, 80 with invalid data, 20 whose contact has another address. All were
+sorted right, 200 got one write each, and nothing else was touched. This says that the bookkeeping holds, and
+nothing about a real service's speed or limits.
+
+**Other checks, all simulated.** Three reviews looked for ways to write something wrong, to write it twice, or to refuse too much.
+Each found real mistakes, some of them serious: a value of one lead could reach another, and a normal batch could be refused as
+a whole. They were corrected, and each has a test. Tens of thousands of random workflows were compared with what their simulator
+had really sent. In the last 3,000, no lead got a value of another. Merges by
+position were left out: there the workflow itself mixes its leads. In about 1 of 60, the two did not agree on whether a step
+was wanted, or had worked. The ones looked at came from loops, merges and leads split in two, where n8n's record leaves it
+open. For a policy with `max_batch_size: 1`, 1,764 results were the same as before batches were added.
+
+Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an
+owner, a task and for some the properties.
+
+Limits of this record:
+
+- No provider limited, delayed or refused a request by itself. The lab injected the 429, the 503 and the crash.
+- In n8n the steps were HTTP Request nodes. Its HubSpot, Slack and lemlist nodes were read in n8n's source, not run with a batch.
+- Slack messages and lemlist leads for a batch have tests against the simulated services only.
 
 ## Compared with n8n's own retry
 

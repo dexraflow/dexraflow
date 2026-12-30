@@ -20,12 +20,13 @@ export N8N_ADMIN_KEY=     # workflow:create, workflow:activate, workflow:deactiv
 python examples/recovery-lab/lab.py
 ```
 
-It takes about a minute, most of it the settle time after a lost answer.
+It takes about a minute, most of it the settle time after a lost answer. Scenario 11 is one execution about 5 leads.
+`--batch 100` makes it 100, with a real HubSpot at most 10.
 
 ## With a real HubSpot test account
 
-This **writes**: about 18 made-up contacts named "Dexraflow Test data" at `example.com`, their job
-title, company and owner, and about 10 tasks. HubSpot workflows in that account can react to them,
+This **writes**: about 20 made-up contacts named "Dexraflow Test data" at `example.com`, their job
+title, company and owner, and about 15 tasks. HubSpot workflows in that account can react to them,
 the owner can get notifications, and HubSpot may add a company for `example.com`.
 
 ```bash

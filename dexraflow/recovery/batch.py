@@ -15,7 +15,7 @@ from . import classify as c
 from . import ledger as L
 from .destinations import AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE
 from .engine import RecoveryEngine, Refused
-from .model import COMPLETE, CONFLICTED, NONE, digest
+from .model import COMPLETE, CONFLICTED, NONE, RECOVERED, digest
 from .policy import Policy
 from .reconcile import Reconciliation
 
@@ -47,10 +47,11 @@ def counts(results: list[Reconciliation]) -> dict[str, int]:
 class Batches:
     def __init__(self, engine: RecoveryEngine):
         self.engine, self.ledger = engine, engine.ledger
+        self.held: list[DexraflowError] = []        # why a lead got no new plan: an open one is in the way
 
     def propose(self, policy: Policy, results: list[Reconciliation]) -> tuple[dict | None, bool]:
         """A plan for every lead that can be recovered: (the batch or None, whether it is new)."""
-        plans, others = [], []
+        plans, others, self.held = [], [], []
         for r in results:
             try:
                 plan = self.engine.propose(policy, r)[0]
@@ -59,6 +60,7 @@ class Batches:
                 if e.code != "DX503":
                     raise
                 plan, why = None, str(e)
+                self.held.append(e)
             if plan:
                 plans.append(plan["id"])
             elif state_of(r) != FINE:
@@ -71,6 +73,16 @@ class Batches:
 
     def plans(self, batch: dict) -> list[dict]:
         return [self.ledger.plan(n) for n in batch["plans"]]
+
+    def written(self, plans: list[dict]) -> dict[int, list[str]]:
+        """What was written and read back for a plan that did not end well."""
+        return {p["id"]: [a["label"] for a in p["body"].get("actions", []) if (self.ledger.operation(a["key"]) or {}).get("recovery") == RECOVERED
+                          and any(x["plan"] == p["id"] and x["result"] == L.ACCEPTED for x in self.ledger.attempts(a["key"]))]
+                for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPLYING) and not p["body"].get("purged")}
+
+    def _turn(self, plan: dict) -> int:
+        """A lead that could not be started comes after the others."""
+        return sum(e["event"] == PUT_OFF for e in self.ledger.events(plan["id"]))
 
     def code(self, batch: dict) -> tuple[str, list[dict]]:
         """The code of exactly the plans that wait for a decision, and those plans. It changes when one of them is rejected or replaced."""
@@ -110,12 +122,13 @@ class Batches:
 
     def check(self, batch_id: int, limit: int | None = None) -> list[dict]:
         """What `apply` would do now, for each lead that is not finished. Writes nothing."""
-        engine, out = self.engine, []
+        engine, out, started = self.engine, [], 0
         engine._kept = {}
         try:
-            for p in sorted(self.plans(self.ledger.batch(batch_id)), key=lambda p: p["status"] == L.WAITING):        # `apply` starts with what is approved
-                if p["status"] in (L.APPROVED, L.APPLYING, L.WAITING) and (limit is None or len(out) < limit):
+            for p in sorted(self.plans(self.ledger.batch(batch_id)), key=lambda p: (p["status"] == L.WAITING, self._turn(p))):       # the order of `apply`
+                if p["status"] in (L.APPROVED, L.APPLYING, L.WAITING) and (limit is None or started < limit):
                     _, rows, problem = engine.check_apply(p["id"])
+                    started += not problem or p["status"] == L.APPLYING         # `apply` does not count a lead it cannot start
                     out.append({**_lead(p), "status": p["status"], "problem": problem, "actions": rows})
         finally:
             engine._kept = engine._recent = None
@@ -130,8 +143,7 @@ class Batches:
         it did not get to stays approved until the approval ends, and the next run goes on from there."""
         engine, rows, stopped, bad = self.engine, [], "", 0
         batch = self.ledger.batch(batch_id)
-        todo = [p["id"] for p in self.plans(batch) if p["status"] in (L.APPROVED, L.APPLYING)]
-        todo.sort(key=lambda n: sum(e["event"] == PUT_OFF for e in self.ledger.events(n)))
+        todo = [p["id"] for p in sorted(self.plans(batch), key=self._turn) if p["status"] in (L.APPROVED, L.APPLYING)]
         if not todo:
             return {"rows": [], "stopped": "", "left": 0}
         self.ledger.event("batch_started", batch=batch_id, leads=len(todo))

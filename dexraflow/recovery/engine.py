@@ -21,7 +21,7 @@ from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, Destin
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
 from .items import Split, address_of, addresses, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
@@ -131,7 +131,7 @@ class RecoveryEngine:
         step, path = policy.sources[policy.correlation.source], policy.correlation.path
         size = len(execution.step(step).items)
         out = split(execution, step, path) if size <= policy.max_batch_size else Split(size=size)
-        if out.size <= 1:
+        if out.size <= 1 and not (out.size and out.problem):
             return None
         if out.size > policy.max_batch_size:
             out = Split(size=out.size, problem=f"it handled {out.size} leads, and the policy allows {policy.max_batch_size} (`recovery.max_batch_size`)")
@@ -168,8 +168,9 @@ class RecoveryEngine:
                     told[about[-1][1]] += 1
             except Unresolved:
                 pass
+        mine = {w: _plain(w) for w in {*told, *around}}           # as the message is looked for: a message that names the other one would count as sent for this one
         for lead, words in about:
-            lead.same_about = max(told[words], around[words]) > 1
+            lead.same_about = max(told[words], around[words]) > 1 or any(mine[words] in x and _about(x, mine[words]) == "yes" for w, x in mine.items() if w != words)
 
     def lead(self, policy: Policy, execution: Execution, item: str) -> Execution:
         """The part of the execution that is about this lead."""
@@ -356,7 +357,7 @@ class RecoveryEngine:
             if e.id in family:
                 continue
             there = UNKNOWN, f"execution {e.id} added this lead, {gone}", c.UNSUPPORTED
-            if c.lead_in(e, f.expected["campaign"], us):        # that is proof also in a run that is no evidence otherwise
+            if c.lead_in(e, f.expected["campaign"], us, policy.max_batch_size > 1):        # that is proof also in a run that is no evidence otherwise
                 return there
             step, ours = e.step(f.step), self._same_lead(policy, execution, e)
             if ours is False or f.step in e.steps and f.step not in e.known_steps:
@@ -366,7 +367,7 @@ class RecoveryEngine:
                     doubt.append(e.id)
                 continue
             added = c.added_lead(step)
-            if not added and not c.may_have_added(step) and not (step.batch and step.state == FAILED and not step.items):
+            if not added and not c.may_have_added(step) and not (step.batch and step.state == FAILED and (not step.items or policy.max_batch_size > 1)):
                 continue                        # it never ran, or was clearly refused. An error of several items is about one of them
             if step.state == REPORTED_SUCCESS and step.items:
                 here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
@@ -390,6 +391,8 @@ class RecoveryEngine:
         """Is the other run about the same person? By the address alone: the other values may be missing there."""
         if mine.item:
             return RecoveryEngine._has_lead(policy, mine, other)
+        if RecoveryEngine._several(policy, other):
+            return RecoveryEngine._among(policy, mine, other)
         for ref in (policy.enrollment.email, policy.correlation):
             try:
                 if ref:
@@ -397,6 +400,14 @@ class RecoveryEngine:
             except Unresolved:
                 pass
         return RecoveryEngine._among(policy, mine, other)
+
+    @staticmethod
+    def _several(policy: Policy, other: Execution) -> bool:
+        """Did the other run have a list of leads, or could it have, so that one item of a later step is only one of them?"""
+        if policy.max_batch_size == 1 or not policy.correlation:
+            return False
+        step = other.step(policy.sources[policy.correlation.source])
+        return step.batch or step.name in other.cut and step.name in other.steps
 
     @staticmethod
     def _among(policy: Policy, mine: Execution, other: Execution) -> bool | None:
@@ -505,6 +516,8 @@ class RecoveryEngine:
                 return True
         if execution.item:
             return RecoveryEngine._has_lead(policy, execution, other)
+        if RecoveryEngine._several(policy, other):      # the one contact it shows can be that of another of its leads
+            return RecoveryEngine._among(policy, execution, other)
         try:
             return subject_of(policy, other).casefold() == subject.casefold()
         except Unresolved:
@@ -569,9 +582,10 @@ class RecoveryEngine:
             return [self.examine(policy, execution)]
         if found.problem:
             return [self.examine(policy, replace(execution, readable=False, why_unreadable=found.problem))]
-        services, own_list = (self.destination, self.channel, self.outreach), self._recent is None
-        if own_list and execution.baseline:
-            self._read_ahead(policy.workflow_id, execution.baseline - timedelta(seconds=1))
+        services, before = (self.destination, self.channel, self.outreach), self._recent
+        start = execution.baseline - timedelta(seconds=1) if execution.baseline else None
+        if start and (before is None or before[0] == policy.workflow_id and start < before[1]):      # a retry can be of a run from before the list of `detect`
+            self._read_ahead(policy.workflow_id, start)
         # What is the same for every lead is read once. `apply` reads it again, for each lead.
         once: Any = _Once
         self.destination, self.channel, self.outreach = (once(self.destination, "active_owners"), self.channel and once(self.channel, "messages"),
@@ -583,8 +597,7 @@ class RecoveryEngine:
             return [self.examine(policy, x) for x in sorted(rows, key=lambda x: x.position)]
         finally:
             self.destination, self.channel, self.outreach = services
-            if own_list:
-                self._recent = None
+            self._recent = before
 
     # ------------------------------------------------------------ proposing
     def plan(self, policy: Policy, execution_id: str) -> tuple[dict | None, Reconciliation, bool]:

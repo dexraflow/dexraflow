@@ -472,7 +472,7 @@ def _stand(plans: list[dict]) -> str:
     return ", ".join(f"{n} {STANDS_AT[s]}" for s, n in progress(plans).items())
 
 
-def batch_proposal(batch: dict, plans: list[dict], code: str) -> list[str]:
+def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int, list[str]] | None = None) -> list[str]:
     """Every value that would be written, lead by lead. What holds for all of them is said once."""
     out = [ui.heading(f"RB-{batch['id']}: plans for {len(plans)} of {ui.plural(batch['leads'], 'lead')}"),
            f"  {'Workflow':<18} {text(batch['name'] or batch['workflow'])} ({text(batch['workflow'])}), n8n execution {text(batch['execution'])}",
@@ -491,6 +491,7 @@ def batch_proposal(batch: dict, plans: list[dict], code: str) -> list[str]:
             out.append(f"    why: {text(a['explanation'], 600)}. {'; '.join(text(x, 400) for x in a['evidence'])}")
         out += [f"  not fixed: {r['label']}: {text(r['why'], 260)}" for r in b["remaining"]]
         out += [f"  Outcome: {text(p['result'], 300)}."] if p["result"] else []
+        out += [f"  Written all the same: {_and(written[p['id']])}."] if (written or {}).get(p["id"]) else []
     if batch["others"]:
         out += ["", ui.heading("Not recovered, and why")]
         out += [f"  lead {x['lead']}" + (f", contact {x['contact']}" if x["contact"] else "") + f", {COUNTED[x['state']]}: {text(x.get('why') or 'see `recovery report`', 400)}" for x in batch["others"]]
@@ -513,12 +514,14 @@ def cmd_plan_batch(engine: Any, policy: Any, results: list, as_json: bool, out: 
     many = Batches(engine)
     batch, new = many.propose(policy, results)
     if as_json:
-        out(json.dumps({"batch": batch and {**batch, "code": many.code(batch)[0]}, "new": new, "plans": many.plans(batch) if batch else [], **_batch_json(results)}, indent=2))
+        out(json.dumps({"batch": batch and {**batch, "code": many.code(batch)[0]}, "new": new, "plans": many.plans(batch) if batch else [], "held": [str(e) for e in many.held], **_batch_json(results)}, indent=2))
         return 0 if batch or not _code(results) else EXIT_UNSURE
     if batch is None:
         _batch_found(results, out)
         done = _code(results) == 0
-        out("Nothing to recover." if done else "No plan: there is nothing Dexraflow can safely propose.")
+        for e in many.held:
+            out(f"{text(e)}. {text(e.fix or '', 300)}")
+        out("Nothing to recover." if done else "No new plan." if many.held else "No plan: there is nothing Dexraflow can safely propose.")
         return 0 if done else EXIT_UNSURE
     plans = many.plans(batch)
     out("\n".join(batch_proposal(batch, plans, many.code(batch)[0])))
@@ -542,7 +545,7 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
     batch = many.ledger.batch(n)
     if a.action == "show":
         plans, code = many.plans(batch), many.code(batch)[0]
-        out(json.dumps({**batch, "code": code, "progress": progress(plans), "plans": plans}, indent=2) if a.json else "\n".join(batch_proposal(batch, plans, code)))
+        out(json.dumps({**batch, "code": code, "progress": progress(plans), "plans": plans}, indent=2) if a.json else "\n".join(batch_proposal(batch, plans, code, many.written(plans))))
         return 0
     if a.action in ("reject", "cancel"):
         done = many.close(n, by, text(a.reason or ""), cancel=a.action == "cancel")
@@ -593,8 +596,9 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
 
     def tell(r: dict) -> None:
         good, unsure = r["status"] in OK, r["status"] in (L.UNRESOLVED, L.APPLYING)
-        word = "RECOVERED" if r["status"] == L.DONE else "ALREADY DONE" if good else "UNCERTAIN" if unsure else "NOT DONE"
-        out(f"  {ui.status(word, ui.GOOD if good else ui.WARN if unsure else ui.BAD)}  RP-{r['plan']}, lead {r['lead']}, contact {r['contact']}" + (f": {text(r['why'], 600)}" if r["why"] else ""))
+        done = [] if good else [x["label"] for x in r["results"] if x["outcome"] == "recovered"]
+        word = "RECOVERED" if r["status"] == L.DONE else "ALREADY DONE" if good else "UNCERTAIN" if unsure else "PARTLY DONE" if done else "NOT DONE"
+        out(f"  {ui.status(word, ui.GOOD if good else ui.WARN if unsure else ui.BAD)}  RP-{r['plan']}, lead {r['lead']}, contact {r['contact']}" + (f": {text(r['why'], 600)}" if r["why"] else "") + (f". Written before that: {_and(done)}" if done else ""))
     r = many.apply(n, a.max_leads, (lambda row: None) if a.json else tell)
     now = many.plans(batch)
     if a.json:
@@ -610,14 +614,15 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
             out(ui.next_line(f"dexraflow recovery apply RB-{n}", f"go on with the {ui.plural(r['left'], 'lead')} left. What was sent and not verified is only read"))
         out(_scope(list(dict.fromkeys(x for p in now for x in _written(p["body"])))))
     states = {x["status"] for x in r["rows"]}
-    if not states:                                  # nothing was approved and open: how the batch stands
+    waits = False
+    if states <= {*OK} and not r["left"]:           # this run went well, or had nothing to do: how the batch stands
         states = {p["status"] for p in now} - {L.REJECTED, L.CANCELLED}
-        if states <= {L.WAITING, *OK}:
-            return EXIT_FOUND if L.WAITING in states else 0
+        waits = bool(states & {L.WAITING, L.APPROVED})
+        states -= {L.WAITING, L.APPROVED}
     by_limit = r["stopped"].startswith("the limit of")
     if states - {*OK, L.UNRESOLVED, L.APPLYING} or r["stopped"] and not by_limit:
         return 1
-    return EXIT_UNSURE if states & {L.UNRESOLVED, L.APPLYING} else EXIT_FOUND if r["left"] else 0
+    return EXIT_UNSURE if states & {L.UNRESOLVED, L.APPLYING} else EXIT_FOUND if r["left"] or waits else 0
 
 
 def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False) -> int:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -182,6 +183,27 @@ def _looped(links: dict[str, list[list[str]]]) -> set[str]:
     return {n for n in after if n in reach(n)}
 
 
+def _cut(links: dict[str, list[list[str]]], runs: dict) -> set[str]:
+    """The steps that something was still on its way to when the execution stopped. One error ends all of n8n's branches."""
+    feeds = [(b, a, i) for a, outs in links.items() for i, out in enumerate(outs) for b in out]
+    took = set()
+    for b, rows in runs.items():
+        for r in rows or []:
+            named = [s for s in r.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            took |= {(b, str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), int(s.get("previousNodeRun") or 0)) for s in named}
+            into = [] if named else [(a, i) for x, a, i in feeds if x == b]
+            if len(into) == 1:                      # after a crash n8n does not name it, but there is one way in
+                took |= {(b, *into[0], n) for n in range(len(runs.get(into[0][0]) or ()))}
+    queue = [b for b, a, i in feeds for n, r in enumerate(runs.get(a) or []) if (b, a, i, n) not in took and _put_out({a: [r]}, a, i) != 0]
+    out: set[str] = set()
+    while queue:
+        b = queue.pop()
+        if b not in out:
+            out.add(b)
+            queue += [x for nexts in links.get(b, []) for x in nexts]
+    return out
+
+
 def _several(workflow: dict, runs: dict, one: bool = False) -> set[str]:
     """The steps that work on more than one record. `one`: these are the runs of a single lead, so a loop is no sign of others. One that failed has no output to count, and in
     the first round of a loop every step has one item, so its own output does not tell."""
@@ -265,7 +287,8 @@ def _loops(node: dict, output: int, else_: int) -> int:
     return 0 if output == (1 if (node.get("typeVersion") or 3) >= 3 else 0) else else_
 
 
-def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: bool = False) -> tuple[set[str], dict[str, str], dict[str, str]]:
+def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: bool = False,
+         joins: Collection[tuple[str, str]] = ()) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """The nodes that did not run although the workflow was on its way to them when it stopped.
     Three groups: those certainly wanted; those behind a request that could also have returned
     nothing (with its name); and those behind a node that can choose not to go on, or did (with its
@@ -276,7 +299,8 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: b
     ran only its type tells. After one that may have ended the execution on purpose nothing was.
 
     `one`: these are the runs of one lead of a batch. A loop hands each of its items on, and "always
-    output data" says nothing: n8n adds the empty item only when no lead at all had a result."""
+    output data" says nothing: n8n adds the empty item only when no lead at all had a result.
+    `joins`: links over which one item for all leads comes to a step. They do not tell that it was wanted for this one."""
     if status == "success":
         return set(), {}, {}
     links = _links(workflow)
@@ -301,18 +325,18 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: b
                 gave = _gave(runs, name, i)
                 now = max(rank, (_loops(node, i, likely) if one else likely) if gave is None else 0 if gave else 2)
                 for after in nexts:
-                    if after not in steps and (after not in found or now < found[after][0]):
+                    if (name, after) not in joins and after not in steps and (after not in found or now < found[after][0]):
                         found[after] = now, name if now > rank else culprit
                         queues[now].append((after, found[after][1]))
     found = {n: x for n, x in found.items() if not nodes.get(n, {}).get("disabled")}
     return {n for n, (r, _) in found.items() if r == 0}, {n: who for n, (r, who) in found.items() if r == 1}, {n: who for n, (r, who) in found.items() if r == 2}
 
 
-def normalize(raw: dict, instance: str, one: bool = False) -> Execution:
+def normalize(raw: dict, instance: str, one: bool = False, joins: Collection[tuple[str, str]] = ()) -> Execution:
     """One execution as the public API returns it -> `Execution`. One that is not in the
     documented shape is unreadable, which is never the same as "nothing happened"."""
     try:
-        return _normalize(raw, instance, one)
+        return _normalize(raw, instance, one, joins)
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         try:
             started = when(raw.get("startedAt"))
@@ -322,7 +346,7 @@ def normalize(raw: dict, instance: str, one: bool = False) -> Execution:
                          retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None, readable=False, why_unreadable="n8n sent it in a shape that is not the documented one")
 
 
-def _normalize(raw: dict, instance: str, one: bool) -> Execution:
+def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str, str]]) -> Execution:
     workflow = raw.get("workflowData") if isinstance(raw.get("workflowData"), dict) else {}
     nodes = [n for n in workflow.get("nodes") or [] if isinstance(n, dict) and not n.get("disabled")
              and not str(n.get("type", "")).endswith(".stickyNote")]
@@ -346,9 +370,10 @@ def _normalize(raw: dict, instance: str, one: bool) -> Execution:
     runs = result.get("runData") if isinstance(result, dict) else None
     if isinstance(runs, dict):
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
-        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one)
+        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one, joins)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
         ex.several = _several(workflow, runs, one)
+        ex.cut = set() if status == "success" else _cut(_links(workflow), runs)
         ex.looped = _looped(_links(workflow))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True

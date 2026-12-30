@@ -450,6 +450,12 @@ def _is_it(m: Message, expected: dict[str, str], key: str) -> str:
     return "yes" if told == "yes" and m.by_app and _mentions(says, text) else "maybe" if told else ""
 
 
+def _of_another(m: Message, expected: dict[str, str]) -> bool:
+    """Did Dexraflow send this about another lead? Its own line says who it is about."""
+    lines = _plain(m.text).split("\n")
+    return bool(m.key or marker("") in m.text) and any(x.startswith("lead: ") for x in lines) and _plain(f"Lead: {expected['about']}") not in lines
+
+
 def _judge_message(execution: Execution, step: Step, expected: dict[str, str], channel: MessageDestination | None, key: str,
                    ambiguous: bool) -> tuple[str, str, str, list[Change]]:
     if channel is None:
@@ -473,6 +479,7 @@ def _judge_message(execution: Execution, step: Step, expected: dict[str, str], c
     if any(_is_it(m, expected, key) for m in messages):
         return UNKNOWN, "a message in the channel may already tell it, or be about another lead. A person has to look", c.UNSUPPORTED, []
     # Counted, because the approver has to know: one more of them after the approval stops the plan.
-    near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages)
+    # Not those Dexraflow sent about another lead of a batch: applying one lead would stop the approved plan of the next.
+    near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages if not (execution.item and _of_another(m, expected)))
     return INCOMPLETE, ("the channel has no such message, and n8n never got to send it"
                         + (f". Please check: {near} other message{'s' if near > 1 else ''} there mention{'' if near > 1 else 's'} this lead" if near else "")), "", [Change("message", None, expected["message"])]

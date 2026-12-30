@@ -96,7 +96,7 @@ def run_demo(out: Callable[[str], None] = print, pace: bool = True, width: int |
     say: Any = Pacer(said) if pace and should_pace() else said
     try:
         stage = Stage(folder)
-        parser_defaults = dict(target=None, execution_id=None, policy=None, by="Sam Sample", confirm=None, reason=None, dry_run=False, lookback_hours=24,
+        parser_defaults = dict(target=None, execution_id=None, policy=None, by="Sam Sample", confirm=None, reason=None, dry_run=False, max_leads=None, lookback_hours=24,
                                limit=50, include_success=False, every=None, notify=False, alert_after=None, days=90, json=False, no_delay=True)
 
         def show(text: str) -> None:

@@ -1,0 +1,275 @@
+{
+ "date": "2026-12-30T10:19:12+00:00",
+ "commit": "v0.4.0-56-g78ed9a7",
+ "n8n": {
+  "real": true,
+  "version": "2.50.21"
+ },
+ "hubspot": {
+  "real": false,
+  "environment": "simulated in this process"
+ },
+ "verification": "job title, company, owner and tasks read from HubSpot after each scenario, in 11 for every lead",
+ "scenarios": [
+  {
+   "scenario": 1,
+   "name": "missing CRM qualification",
+   "result": "pass",
+   "expected": "the missing title, company, owner and task are proposed, written once and read back",
+   "observed": "recovered with 3 write(s), read back; a second apply wrote nothing",
+   "n8n_execution": "800",
+   "hubspot_contact": "…500",
+   "accepted_writes": 3,
+   "hubspot_answers": {
+    "GET 200": 34,
+    "PATCH 200": 2,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.7
+  },
+  {
+   "scenario": 2,
+   "name": "missing owner",
+   "result": "pass",
+   "expected": "only the owner and the task are written, not the properties that worked",
+   "observed": "recovered with 2 write(s), read back; a second apply wrote nothing",
+   "n8n_execution": "801",
+   "hubspot_contact": "…501",
+   "accepted_writes": 2,
+   "hubspot_answers": {
+    "GET 200": 26,
+    "PATCH 200": 1,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.6
+  },
+  {
+   "scenario": 3,
+   "name": "missing downstream notification",
+   "result": "blocked",
+   "observed": "in a lab of its own: slack_lab.py"
+  },
+  {
+   "scenario": 4,
+   "name": "missing outreach enrollment",
+   "result": "blocked",
+   "observed": "in a lab of its own: lemlist_lab.py"
+  },
+  {
+   "scenario": 5,
+   "name": "duplicate enrollment",
+   "result": "blocked",
+   "observed": "in a lab of its own: lemlist_lab.py"
+  },
+  {
+   "scenario": 6,
+   "name": "lost successful response",
+   "result": "pass",
+   "expected": "HubSpot shows that the write arrived, so it is not repeated",
+   "observed": "properties: VERIFIED_COMPLETE: HubSpot already has every expected value; recovered with 2 write(s), read back; a second apply wrote nothing",
+   "n8n_execution": "802",
+   "hubspot_contact": "…502",
+   "accepted_writes": 2,
+   "hubspot_answers": {
+    "GET 200": 31,
+    "PATCH 200": 1,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.5
+  },
+  {
+   "scenario": 7,
+   "name": "lost unsuccessful response",
+   "result": "pass",
+   "expected": "after the settle time HubSpot shows nothing, so the write is proposed",
+   "observed": "recovered with 3 write(s), read back; a second apply wrote nothing",
+   "n8n_execution": "803",
+   "hubspot_contact": "…503",
+   "accepted_writes": 3,
+   "hubspot_answers": {
+    "GET 200": 34,
+    "PATCH 200": 2,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.4
+  },
+  {
+   "scenario": 8,
+   "name": "worker crash",
+   "result": "pass",
+   "expected": "after a crash right behind the first write, the next apply only reads",
+   "observed": "first write found in HubSpot, nothing sent again, plan failed: the rest needs a new plan",
+   "n8n_execution": "804",
+   "hubspot_contact": "…504",
+   "accepted_writes": 1,
+   "hubspot_answers": {
+    "GET 200": 29,
+    "PATCH 200": 1
+   },
+   "seconds": 0.5
+  },
+  {
+   "scenario": 9,
+   "name": "concurrent manual update",
+   "result": "pass",
+   "expected": "a change between approval and apply is kept",
+   "observed": "refused, DX303: RP-1001 no longer fits: jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept",
+   "n8n_execution": "805",
+   "hubspot_contact": "…505",
+   "accepted_writes": 0,
+   "hubspot_answers": {
+    "GET 200": 11
+   },
+   "seconds": 0.7
+  },
+  {
+   "scenario": 10,
+   "name": "newer workflow execution",
+   "result": "pass",
+   "expected": "a later execution about the same contact stops the plan, while it runs and after it",
+   "observed": "while it ran: refused, DX303: RP-1001 no longer fits: execution 814 is later and about the same contact. Look at that one instead; after it: CONFLICTED: execution 814 is later and about the same contact. Look at that one instead",
+   "n8n_execution": "806",
+   "hubspot_contact": "…506",
+   "accepted_writes": 0,
+   "hubspot_answers": {
+    "GET 200": 16
+   },
+   "seconds": 4.4
+  },
+  {
+   "scenario": 11,
+   "name": "batch failure",
+   "result": "pass",
+   "expected": "each lead is recovered by itself: what worked is not written again, a person's change is kept, and a crash stops no other lead",
+   "observed": "5 leads, n8n named one failure of two. HubSpot showed 3 updates that had worked. After a crash the next apply went on, and stopped only for the lead a person had changed. A second batch did what was left. 11 writes in all, none twice; a further apply wrote nothing. 0.0 s for each lead",
+   "n8n_execution": "813",
+   "hubspot_contact": null,
+   "accepted_writes": 11,
+   "hubspot_answers": {
+    "GET 200": 156,
+    "PATCH 200": 6,
+    "POST 201": 5,
+    "POST 200": 8
+   },
+   "seconds": 0.7
+  },
+  {
+   "scenario": 12,
+   "name": "missing or invalid credentials",
+   "result": "pass",
+   "expected": "a 401 in n8n is recovered with Dexraflow's own key; a wrong key of Dexraflow's stops it",
+   "observed": "n8n's own 401: recovered with 3 write(s), read back; a second apply wrote nothing. A wrong n8n key: refused, DX206: n8n rejected the API key (HTTP 401)",
+   "n8n_execution": "807",
+   "hubspot_contact": "…507",
+   "accepted_writes": 3,
+   "hubspot_answers": {
+    "GET 200": 34,
+    "PATCH 200": 2,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.7
+  },
+  {
+   "scenario": 13,
+   "name": "rate limiting",
+   "result": "pass",
+   "expected": "a refused write is tried once more after the wait HubSpot asks for",
+   "observed": "429, then recovered with 3 accepted writes",
+   "n8n_execution": "808",
+   "hubspot_contact": "…508",
+   "accepted_writes": 3,
+   "hubspot_answers": {
+    "GET 200": 38,
+    "PATCH 429": 1,
+    "PATCH 200": 2,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 1.7
+  },
+  {
+   "scenario": 14,
+   "name": "missing execution history",
+   "result": "pass",
+   "expected": "without n8n's record nothing is proposed",
+   "observed": "refused, DX603: n8n does not have that execution. It may have been pruned, never saved, or belong to another project",
+   "n8n_execution": "809",
+   "hubspot_contact": "…509",
+   "accepted_writes": 0,
+   "hubspot_answers": {},
+   "seconds": 0.1
+  },
+  {
+   "scenario": 15,
+   "name": "policy violation",
+   "result": "pass",
+   "expected": "a value outside the policy's limits is never proposed",
+   "observed": "UNKNOWN: what should be there is not known: source.company is not one of the values the policy allows",
+   "n8n_execution": "810",
+   "hubspot_contact": "…510",
+   "accepted_writes": 0,
+   "hubspot_answers": {
+    "GET 200": 5
+   },
+   "seconds": 0.1
+  },
+  {
+   "scenario": 16,
+   "name": "concurrent recovery workers",
+   "result": "pass",
+   "expected": "of four workers one writes",
+   "observed": "3 writes in all: ['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503']",
+   "n8n_execution": "811",
+   "hubspot_contact": "…511",
+   "accepted_writes": 3,
+   "hubspot_answers": {
+    "GET 200": 37,
+    "PATCH 200": 2,
+    "POST 201": 1,
+    "POST 200": 1
+   },
+   "seconds": 0.3
+  },
+  {
+   "scenario": 17,
+   "name": "cross-tenant isolation",
+   "result": "blocked",
+   "observed": "Dexraflow has no tenants. One installation serves one HubSpot account"
+  },
+  {
+   "scenario": 18,
+   "name": "provider unavailable during verification",
+   "result": "pass",
+   "expected": "a write that cannot be read back is not called recovered",
+   "observed": "first applying; after HubSpot was back, read without another write, plan failed",
+   "n8n_execution": "812",
+   "hubspot_contact": "…512",
+   "accepted_writes": 1,
+   "hubspot_answers": {
+    "GET 200": 28,
+    "PATCH 200": 1,
+    "GET 503": 12
+   },
+   "seconds": 25.4
+  }
+ ],
+ "comparison": [
+  {
+   "case": "the task was made, but its answer was lost",
+   "dexraflow": "properties: VERIFIED_COMPLETE: HubSpot already has every expected value; owner: VERIFIED_COMPLETE: HubSpot already has the expected owner; task: VERIFIED_COMPLETE: the contact already has the task",
+   "dexraflow_writes": 0,
+   "after_n8n_retry": "job title 'Head of Testing', 2 task(s)"
+  },
+  {
+   "case": "a person corrected the title after the failure",
+   "dexraflow": "properties: CONFLICTED: jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept; owner: VERIFIED_INCOMPLETE: HubSpot shows this was never written: hubspot_owner_id; task: VERIFIED_INCOMPLETE: the contact has no such task, and n8n never got to create it",
+   "dexraflow_writes": 0,
+   "after_n8n_retry": "job title 'Head of Testing', 1 task(s)"
+  }
+ ]
+}

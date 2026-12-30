@@ -91,7 +91,7 @@ CATALOG: dict[str, tuple[str, str, str, str]] = {
               "Check the connection and the service's status page, then run again. Nothing was half-changed."),
     "DX502": (UNAVAILABLE, "Storage is not available",
               "The database file is missing, read-only, on a full disk, or held by another program.",
-              "Check DEXRAFLOW_DB and that its folder can be written to. No change was made to the CRM."),
+              "Check DEXRAFLOW_DB and that its folder can be written to."),
     "DX503": (UNAVAILABLE, "Another run is in progress",
               "A second `dexraflow run` started before the first one finished, or an earlier run was killed.",
               "Wait for the other run to finish. If none is running, delete the lock file named above."),
@@ -119,7 +119,7 @@ _PATTERNS = [
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}"), "xox*-***"),
     (re.compile(r"(?i)((?:token|tokenkey|secret|api[_-]?key|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}&]{6,}"), r"\1***"),
 ]
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-\u0080-\U0010ffff]{1,64}@[A-Za-z0-9.\-\u0080-\U0010ffff]+\.[A-Za-z\u0080-\U0010ffff]{2,24}")       # an address can have letters of any language
 _URL = re.compile(r"(https?://[A-Za-z0-9.-]+(?::\d+)?)(/[^\s\"'<>)\]]*)?")
 _HOST = re.compile(r"host='([A-Za-z0-9.-]+)'")
 SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "slack.com": "Slack", "api.lemlist.com": "lemlist", "api.anthropic.com": "the AI provider"}

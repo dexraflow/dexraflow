@@ -66,7 +66,7 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 | 8 | Worker crash | An error right behind the write | The next run only reads | passed |
 | 9 | Concurrent manual update | An edit between approval and apply | Refused, the edit kept | passed |
 | 10 | Newer workflow execution | A second run for the same lead | Refused, also while it runs | passed |
-| 11 | Batch failure | One of three leads fails | Reported, nothing written | passed |
+| 11 | Batch failure | Two of five leads fail, a person changes one, a crash | Each lead recovered by itself, nothing twice | passed; with up to 100 leads by `batch_lab.py`, also on the test accounts |
 | 12 | Missing or invalid credentials | 401 on the update, then wrong keys | Repaired; wrong keys stop | passed |
 | 13 | Rate limiting | 429 with a wait, from the lab only | One more try, one write | passed |
 | 14 | Missing execution history | The lab deletes its own execution | DX603, nothing proposed | passed |

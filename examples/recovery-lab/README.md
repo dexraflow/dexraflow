@@ -20,12 +20,13 @@ export N8N_ADMIN_KEY=     # workflow:create, workflow:activate, workflow:deactiv
 python examples/recovery-lab/lab.py
 ```
 
-It takes about a minute, most of it the settle time after a lost answer.
+It takes about a minute, most of it the settle time after a lost answer. Scenario 11 is one execution about 5 leads.
+`--batch 100` makes it 100, with a real HubSpot at most 10.
 
 ## With a real HubSpot test account
 
-This **writes**: about 18 made-up contacts named "Dexraflow Test data" at `example.com`, their job
-title, company and owner, and about 10 tasks. HubSpot workflows in that account can react to them,
+This **writes**: about 20 made-up contacts named "Dexraflow Test data" at `example.com`, their job
+title, company and owner, and about 15 tasks. HubSpot workflows in that account can react to them,
 the owner can get notifications, and HubSpot may add a company for `example.com`.
 
 ```bash
@@ -101,6 +102,38 @@ python examples/recovery-lab/three_lab.py --real --account <test account id> --o
 
 It removes nothing. What it made is in three files next to the results: `.cleanup.json` (HubSpot), `.leads.json`, which
 `lemlist_lab.py --remove` takes, and `.messages.json`.
+
+## One batch about 10, 25 or 100 leads
+
+`batch_lab.py` runs one execution about many made-up leads. Some arrive, some are refused, some lose the answer, some are
+changed by a person, opted out or in the batch twice. Dexraflow then recovers them on the command line. With 25 and 100 leads
+its process is **killed** (`SIGKILL`) six and five times, right before or right after a write.
+
+```bash
+python examples/recovery-lab/batch_lab.py --size 10       # or 25, or 100. The three services simulated
+```
+
+With `--real` it writes to one HubSpot test account, one Slack channel and one lemlist campaign: **at most one contact, one task,
+one lead and one message for each lead**, and it puts one or two of its own addresses on lemlist's unsubscribe list. The safeguards
+of the labs above all have to hold first, and it needs the same keys and settings as `three_lab.py`. Start with 10:
+
+```bash
+python examples/recovery-lab/batch_lab.py --size 10 --real --account <test account id> --owner <owner id> \
+  --channel <channel id> --campaign <campaign id> --earlier <the .leads.json files of earlier runs>
+```
+
+The campaign may only hold leads that the lab made: name the files of all earlier runs behind `--earlier`. In our runs 10 leads took
+about 6 minutes, 25 about 22 and 100 about an hour.
+
+Three programs keep an eye on each other:
+
+- `batch_lab.py` breaks the workflow, plays the person who changes things, and kills the process.
+- `counted.py` starts Dexraflow and notes every request in a `.requests.jsonl` file, without contents. It stops a write to
+  anything outside the lab, and then the lab fails.
+- `batch_check.py` uses **none of Dexraflow's code**. It reads HubSpot, lemlist and Slack at the end, and compares each lead with
+  what should be there: the right values, each thing once, and nothing for who opted out.
+
+It removes nothing. The three files that name what it made are the same as for `three_lab.py`.
 
 ## Afterwards
 

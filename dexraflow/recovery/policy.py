@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ VARIABLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
 NOT_VARIABLES = {"email", "campaign", "campaignid", "contactid", "contactowner", "crmid", "linkedinurl", "salesnavurl", "linkedinurlsalesnav", "picture",
                  "ispaused", "state", "status", "dexraflowrecovery"}
 MAX_WORDS, MAX_LINES = 200, 10
+MAX_BATCH = 1000                              # leads in one execution
 # Never set by a recovery: identity, system fields, the owner (it has its own action), and the
 # lifecycle stage, which HubSpot only lets an integration move forward.
 RESERVED = {"email", "hs_object_id", "hubspot_owner_id", "createdate", "lastmodifieddate", "lifecyclestage",
@@ -123,6 +125,7 @@ class Policy:
     path: str = field(default="", compare=False)
     message: MessageRule | None = None
     enrollment: EnrollmentRule | None = None
+    max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
 
     def kinds(self) -> list[str]:
         """In the order they are done. People are told last, when the record is right."""
@@ -164,7 +167,9 @@ def problems(text: str) -> list[Problem]:
     return _read(text)[1]
 
 
+@lru_cache(maxsize=16)
 def parse(text: str, path: str = "policy.yaml") -> Policy:
+    """The policy in this text. The same text is read once: a batch asks for it again for each lead."""
     policy, found = _read(text, path)
     if policy is None:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
@@ -393,7 +398,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         if e.get("step") and e.get("email"):
             enrollment = EnrollmentRule(words("outcome.enrollment.step", e["step"]), str(e.get("campaign") or ""), ref("outcome.enrollment.email", e["email"]), tuple(values))
 
-    message = None
+    message, own_line = None, []
     if o.get("message") is not None:
         m = section("outcome.message", ("destination", "step", "channel", "text", "about", "include"), ("destination", "step", "channel", "text", "about"), o["message"])
         if m.get("destination") not in (None, "", "slack"):
@@ -414,6 +419,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
             bad("outcome.message.step", "is a step that writes to HubSpot or lemlist. Name the n8n node that sends the Slack message")
         if m.get("step") and m.get("about"):
             message = MessageRule(words("outcome.message.step", m["step"]), str(m.get("channel") or ""), say, ref("outcome.message.about", m["about"]), tuple(rows))
+        own_line = [k for k, _ in rows if k.strip(" _").casefold() == "lead"]
     if not (rf or o.get("owner") or o.get("task") or o.get("enrollment") or o.get("message")) and o:
         bad("outcome", "names nothing to recover: add `required_fields`, `owner`, `task`, `enrollment` or `message`")
 
@@ -463,8 +469,11 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         if not on and kind in allowed:
             bad("recovery.allowed_actions", f"includes {kind}, but `outcome` has nothing for it")
     max_attempts = whole("recovery.max_attempts", r.get("max_attempts"), 1, 5, 1)
-    if whole("recovery.max_batch_size", r.get("max_batch_size"), 1, 10**6, 1) != 1:
-        bad("recovery.max_batch_size", "must be 1: a plan corrects one record")
+    max_batch = whole("recovery.max_batch_size", r.get("max_batch_size"), 1, MAX_BATCH, 1)
+    if max_batch > 1 and not correlation:
+        bad("subject.correlation", "is needed when `recovery.max_batch_size` is more than 1: the email address of each lead, in the step that hands on one item for each lead")
+    for k in own_line if max_batch > 1 else ():            # in a batch, that line says which lead the message is about
+        bad(f"outcome.message.include.{k}", "is the name of the line that Dexraflow writes itself. With several leads, choose another")
     expiry = whole("recovery.approval_expiry_minutes", r.get("approval_expiry_minutes"), 1, 1440, 30)
     settle = whole("recovery.settle_minutes", r.get("settle_minutes"), 1, 1440, 5)
     for k, only in (("on_conflict", "escalate"), ("on_unknown", "abstain")):
@@ -481,7 +490,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment), []
+                  digest(data), path, message, enrollment, max_batch), []
 
 
 # ---------------------------------------------------------------- values

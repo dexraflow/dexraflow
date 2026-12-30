@@ -263,7 +263,8 @@ dexraflow recovery demo        # made-up data: no account, no key, no network
 ```
 
 It is approval-based recovery of partially completed n8n-to-HubSpot workflows, for contact
-properties, the owner and one follow-up task. It repairs the HubSpot record. It does not resume or
+properties, the owner and one follow-up task. An execution may handle one lead or, if your policy allows it,
+several: then each is repaired by itself. It repairs the HubSpot record. It does not resume or
 change the n8n workflow. When it cannot prove what happened, it writes nothing and says why.
 
 On your own workflow, it goes like this (`policy.yaml` says what the workflow should have done; start
@@ -292,8 +293,9 @@ Dexraflow: the n8n workflow Lead qualification keeps failing in the same way. In
 The message has no contact data in it. It looks only while the command runs, and it sends nothing when
 n8n cannot be read, so no alert does not prove that all is well.
 
-So far this was tested on one real n8n and one HubSpot test account with made-up contacts, never on real
-leads. The alerts were tested on simulated servers only. Setup, policies, guarantees and limits:
+So far this was tested on one real n8n and one test account each of HubSpot, lemlist and Slack, with made-up
+leads: one at a time, and up to 100 in one execution. Never on real leads, and no email was ever sent. The alerts
+were tested in simulation only, and never sent to a real Slack channel. [What was tested on what](docs/recovery/validation.md). Setup, policies, guarantees and limits:
 [docs/recovery](docs/recovery/README.md).
 
 ## Customize the checks
@@ -453,7 +455,7 @@ but has not been confirmed against the real service.
 | `dexraflow report-bug` | Works | Holds no keys, account ids or lead data. |
 | `dexraflow rules init` | Works | Never overwrites a rules.yaml. |
 | Promise checks | Works | Part of every `dexraflow run`; not yet in `check` or `monitor`. |
-| `dexraflow recovery` | Experimental | Approval-based repair of a half-finished n8n-to-HubSpot workflow. Tested on a real n8n and a HubSpot test account, not on real leads. |
+| `dexraflow recovery` | Experimental | Approval-based repair of a half-finished n8n-to-HubSpot workflow. Tested on a real n8n and on test accounts of HubSpot, lemlist and Slack, with made-up leads only. |
 | `dexraflow recovery detect --notify` | Experimental | One Slack message when the same workflow step keeps failing. |
 
 The failure modes these commands detect are listed under [Example failure scenarios](#example-failure-scenarios).

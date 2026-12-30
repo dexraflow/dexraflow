@@ -1,32 +1,305 @@
 # What was tested on what
 
+The one report about `dexraflow recovery`, state of **2026-12-30**. It first says what holds now. The [records](#the-records)
+behind it follow, from 2026-12-29 on, as they were written.
+
+**In short.** On test accounts of HubSpot, lemlist and Slack, with a real self-hosted n8n and made-up leads only, recovery
+worked for one lead, across all three tools, and for batches of 10, 25 and 100 leads. In the batches the process was killed 11 times.
+Dexraflow wrote no change twice in any run. **Nothing was tried with real leads, and no email was ever sent.**
+
+- [Levels](#levels)
+- [Integrations](#integrations)
+- [Capabilities](#capabilities)
+- [Results](#results)
+- [Speed and requests](#speed-and-requests)
+- [What is not solved](#what-is-not-solved)
+- [Commits, and how to run it again](#commits-and-how-to-run-it-again)
+- [The records](#the-records)
+
+## Levels
+
 "It works" can mean very different things, so every claim here has a level:
 
 | Level | Meaning |
 |---|---|
 | 1. Implemented | The code exists, with unit tests |
 | 2. Simulation-validated | Works against simulated services with injected faults |
-| 3. Real-service validated | Works against the real service, in a test environment |
+| 3. Real-service validated | Works against the real service, in a test environment, and the outcome was checked there |
 | 4. Pilot validated | Works in someone's daily use |
 | 5. Production qualified | Proven over time, with monitoring and support |
 
-**Nothing is at level 4 or 5.**
+**Nothing is at level 4 or 5.** Level 3 means one test account of each service, on one or two days.
 
-| Part | Level | On what |
+## Integrations
+
+| Service | Tested on | What it is used for | Level | Not tried |
+|---|---|---|---|---|
+| n8n | 2.50.21, self-hosted, one process | Reading executions. Dexraflow never writes to n8n | **3** | n8n Cloud, queue mode, other versions, n8n's own HubSpot node |
+| HubSpot | One developer test account | Reading contacts, history, owners and tasks. Writing properties, the owner, a follow-up task | **3** | A production account, a second account, HubSpot workflows that react |
+| lemlist | One trial team, one draft campaign without steps | Finding a lead, adding a missing one, respecting opt-outs | **3** | A campaign that is running. Sending email |
+| Slack, bot token | One private channel | Finding a message, sending a missing one | **3** | Public, long or busy channels |
+| Slack, incoming webhook | A stand-in for the sender | Alerts when a step keeps failing | 1 | Any real channel |
+
+Two pairs are easy to mix up:
+
+- **A Slack alert is not a recovered Slack message.** An *alert* (`detect --notify`) tells your team that a workflow step keeps failing. It
+  names no lead, and Dexraflow does not check that it arrived. A *recovered message* is the one your workflow should have sent
+  about one lead. It needs an approval, is sent once, and is read back. Only the second was tested on a real Slack.
+- **Being in a campaign is not getting an email.** Dexraflow adds a missing lead to a lemlist campaign and finds it there. The test campaign was a
+  draft without steps, so lemlist sent nothing. Whether, when and what lemlist sends afterwards was **not tested**, and Dexraflow does not check it.
+
+## Capabilities
+
+"Last on real services" is the newest code with which it passed there. The code under review is `c891bc5`.
+Later corrections, made after the last real run, have only simulated tests: see [the review before the merge](#the-review-before-the-merge).
+
+| Capability | Level | Last on real services | Record | Where it ends |
+|---|---|---|---|---|
+| Read executions and batches of n8n | **3** | `c891bc5` | 1, 6, 8 | |
+| Read n8n's own retries, crashes and loops | **3** | earlier code | 2, 7 | Only read, nothing was written behind them. With `c891bc5` from recorded answers of a real n8n, in unit tests |
+| Tell a lost answer from a request that never arrived | **3** | `c891bc5` | 1, 4, 5, 6, 8 | The lab lost the answers, not the services |
+| Set contact properties, and read them back | **3** | `c891bc5` | 1, 6, 8 | Text properties |
+| Number and custom properties | 2 | never | | |
+| Dates and multi-select properties | not tested | never | | Do not use them yet: HubSpot may store them in another form, and a correct write then looks failed |
+| Assign the owner | **3** | `c891bc5` | 1, 6, 8 | One owner |
+| Create the follow-up task | **3** | `c891bc5` | 1, 6, 8 | One kind of task |
+| Send a missing Slack message | **3** | `c891bc5` | 4, 6, 8 | One channel, no threads |
+| Add a missing lead to a lemlist campaign | **3** | `c891bc5` | 5, 6, 8 | A draft campaign |
+| Delivery of a campaign's emails | not tested | never | | Outside of what Dexraflow does |
+| One recovery across HubSpot, lemlist and Slack | **3** | `c891bc5` | 6, 8 | One policy |
+| Hold back the lead and the message until the contact is right | **3** | `c891bc5` | 6, 8 | Owner and task are not held back |
+| Each lead of a batch by itself, up to 100 | **3** | `c891bc5` | 8 | One worker, a workflow in one straight line |
+| Batches with loops, pages, merges or Code nodes | 2 | never | 7 | |
+| Batches of more than 100 leads | 2 | never | 7 | 1,000 in simulation |
+| Go on after the process was killed | **3** | `c891bc5` | 8 | On the same computer, with the same file |
+| Several workers on one plan | **3** | `d1cad52` | 1, 4, 5, 6 | Four threads of one process |
+| Several workers on one batch | 2 | never | | Three threads of one process |
+| Two Dexraflow processes at the same moment | 1 | never | | The lock is in the code, but was only tried with threads. Not for several computers |
+| Keep the value a person has changed | **3** | `c891bc5` | 1, 6, 8 | The change was made through the API. A missing owner and task are still added |
+| Respect an opt-out in lemlist | **3** | `c891bc5` | 5, 8 | Opt-outs made through the API |
+| Respect an opt-out in HubSpot, or of a whole domain in lemlist | 2 | never | | |
+| Refuse an account, channel or campaign that is not allowed | **3** | `d1cad52` | 3, 4, 5, 6 | |
+| Alert: count the failures of a step and word the message | 2 | never | | Simulated n8n and HubSpot |
+| Alert: send it to Slack | 1 | never | | The tests replace the sender |
+| Several customers in one installation | does not exist | | 1 | Scenario 17 is blocked |
+| API, SDK, hosted service | does not exist | | | |
+
+**What was not repeated on the newest code.** Records 1, 3, 4, 5 and 6 ran on earlier commits, and the engine changed a lot since then. On `c891bc5`
+only the batches ran on real services. The scenarios of records 1, 4, 5 and 6 passed again on it with a real n8n and **simulated** services
+([record 9](#record-9-all-labs-again-on-the-newest-code)), record 3 was not repeated. So for `c891bc5` these are at level 2:
+
+- a lost answer to Dexraflow's own request, and a refusal of it,
+- HubSpot not readable after a write,
+- a later n8n run about the same lead,
+- a wrong key, and an account, channel or campaign that is not allowed,
+- another address in HubSpot,
+- four workers at once,
+- a lead or a message that somebody removed.
+
+## Results
+
+### One lead, and one lead in several tools
+
+| What | Real services | Passed | Failed | Blocked | Record |
+|---|---|---|---|---|---|
+| One lead, HubSpot | n8n, HubSpot | 14 of 18 | 0, after one part was run again | 4: Slack and lemlist came later, and there are no tenants | 1 |
+| Slack messages | n8n, Slack | 10 of 10 | 0 | 0 | 4 |
+| lemlist leads | n8n, lemlist | 11 of 11, in the second run | 0 | 0 | 5 |
+| HubSpot, lemlist and Slack in one recovery | all four | 9 of 9 | 0 | 0 | 6 |
+
+The first lemlist run failed in all eleven scenarios, because lemlist did not behave as documented. Record 5 says what was corrected.
+
+### Batches
+
+| | 10 leads | 25 leads | 100 leads |
+|---|---|---|---|
+| Ended as expected | 10 | 25 | 100 |
+| In the end complete | 6 | 17 | 87 |
+| Left to a person on purpose | 4 | 8 | 13 |
+| Changes written | 18 | 91 | 159 |
+| Properties, owners, tasks, leads, messages | 3, 5, 5, 3, 2 | 10, 23, 23, 18, 17 | 31, 36, 34, 30, 28 |
+| Written twice | 0 | 0 | 0 |
+
+"As expected" is not "recovered": a lead that opted out ends as expected when nobody adds it. Details: [record 8](#record-8-batches-in-a-real-hubspot-lemlist-and-slack).
+
+### Killed and started again
+
+| | What was done | Result |
 |---|---|---|
-| Reading n8n executions, retries, crashes, loops, batches | **3** | n8n 2.50.21, self-hosted |
-| Reading HubSpot contacts, history, owners, tasks | **3** | A HubSpot developer test account |
-| Refusing a write to an account that is not allowed | **3** | The same account |
-| Writing properties, owner and task, and reading them back | **3** | The same account: two text properties, one owner, one kind of task |
-| A whole recovery | **3** | Real n8n and the same account, made-up contacts |
-| Dates, numbers, multi-select and custom properties | 2 | Simulated HubSpot |
-| n8n Cloud, n8n in queue mode, other n8n versions | 1 | Not tried |
-| Sending a missing Slack message, and finding it again | **3** | One private test channel, one app, one day. HubSpot was simulated |
-| Slack's own refusals of Dexraflow, rate limits, long channels, other apps' message formats | 2 | Simulated Slack |
-| Adding a missing lead to a lemlist campaign, and finding it again | **3** | One trial team, one draft campaign without steps, one day. HubSpot was simulated |
-| lemlist campaigns that are running, that launch leads by themselves, or another campaign with the same lead | 2 | Simulated lemlist |
-| One recovery in HubSpot, lemlist and Slack | **3** | The three test accounts of the rows above, nine made-up leads, one run |
-| Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
+| `SIGKILL` right after the answer to a write, 8 times | Update, owner, 2 tasks, 2 leads, 2 messages | Found on the service, not written again |
+| `SIGKILL` right before a write, 3 times | Task, lead, message | Not there, and left to a person: Dexraflow cannot know that it was never sent |
+| An error raised in the same process (records 1, 4, 5, 6) | One time each | The next `apply` only read |
+
+These are the 11 kills in the last series, all on real services. The first series had the same 11. After each one the same command went on with the other leads.
+
+### Written twice
+
+| Record | Changes Dexraflow wrote on real services | Twice |
+|---|---|---|
+| 1 | 18 counted, and those of scenario 12, which were not | 0 |
+| 4 | 6 messages | 0 |
+| 5 | 6 leads | 0 |
+| 6 | 25 counted, and the 5 of a01 | 0 |
+| 8, last series | 268 | 0 |
+| 8, first series | 268 | 0 |
+
+Checked on the services, not only in Dexraflow's own list. On the same HubSpot, n8n's own retry made a second task in
+[one of two cases](#compared-with-n8ns-own-retry). **This is no promise of "exactly once"**: HubSpot and Slack have no key against a second request.
+
+### Who opted out
+
+- **lemlist, real:** nobody who had opted out was added: 1 in record 5, and 8 in the batches of record 8 (1, 2 and 1 in each series). The sales channel was not told
+  about those in the batches either. Their contact was still corrected in HubSpot. A script without Dexraflow's code confirmed it.
+- **lemlist, real:** a lead that a person had removed was not put back (record 5).
+- **Not on a real account:** HubSpot's own "unsubscribed from all email", a whole domain on lemlist's list, and a click on an unsubscribe link. The first two are tested in simulation.
+- Dexraflow looks before it adds a lead. Who opts out later is up to lemlist.
+
+### Order, and what depends on what
+
+The order is fixed: properties and owner, then the task, then the lead, then the message. **The lead and the message wait** until everything before
+them is right. The owner and the task do not wait: when a person changed a property, Dexraflow keeps that value and still adds a missing owner and task.
+
+| On real services | What happened | Record |
+|---|---|---|
+| The lab refused the lead in lemlist's place (403) | HubSpot was repaired, **nobody was told** in Slack | 6, a05 |
+| The answer about the lead was lost | The message was sent only after the lead had been found | 6, a03 |
+| The contact had another address in HubSpot | No lead, no message | 6, a07 |
+| Only the last two were missing | Nothing was written to HubSpot | 6, a02 |
+| A person had changed the contact | Their value was kept. Owner and task were still added. No lead and no message for it, and the other leads went on | 8 |
+| The process was killed before the lead was added | No message for that lead | 8 |
+
+## Speed and requests
+
+Measured on test accounts, with all of Dexraflow's waits. It says nothing about time saved, which was not measured. The batches ran twice, and the table shows
+the last series. The first one, on an earlier version, took 3 min 20 s, 18 min 35 s and 46 min 42 s, so expect the times to vary.
+
+| | One lead, three changes in HubSpot | One lead, five changes in three tools | 10 leads | 25 leads | 100 leads |
+|---|---|---|---|---|---|
+| Time | about 20 s | 39 s for `apply` | 3 min 33 s | 18 min 22 s | 38 min 15 s |
+| `apply` for each lead and round | | | 22 s | 27 s | 22 s |
+| Requests in all | about 40, HubSpot only | not counted | 490 | 2,345 | 4,968 |
+| HubSpot | about 40 | | 261 | 1,224 | 2,829 |
+| lemlist | | | 149 | 743 | 1,560 |
+| Slack | | | 17 | 102 | 164 |
+| n8n | | | 63 | 276 | 415 |
+| Most in one second: HubSpot, lemlist, Slack, n8n | | | 3, 5, 2, 8 | 3, 6, 2, 8 | 3, 5, 2, 8 |
+| Refused for too many requests | 0 | not counted | 0 | 0 | 0 |
+
+- The times of the batches are from the first `plan` until nothing was left, with the kills and the second round. n8n's own 25, 28 and 295 seconds are not in them.
+- `apply` sent about 28 to 35 requests to HubSpot and 13 to 18 to lemlist for each lead and round: it looks again before every write, and reads every write back.
+  A lead that needed a second round counts twice. For each different lead, `apply` took 22, 33 and 23 seconds.
+- "Most in one second" is over any stretch of one second. It was counted from the lab's request log, which is not in the repository.
+- About 10% of the requests with 100 leads asked again for settings that had not changed.
+- A [custom script](benchmark.md) needs about a quarter of the requests, in simulation. It got as many cases right, 6 of 8. In the other two it wrote something
+  wrong or twice. Dexraflow got one of those right and left the other to a person, and it also left one to a person that the script got right.
+
+## What is not solved
+
+**Not tried at all**
+
+- Real leads, daily use, a production account, a second account of any service.
+- Whether lemlist sends the right email after a lead was added. A running campaign, or one that launches leads by itself.
+- Alerts in a real Slack channel.
+- n8n Cloud, n8n in queue mode, versions other than 2.50.21.
+- n8n's own HubSpot node. Its Slack and lemlist nodes ran in one scenario each, always with a made-up key that was refused. All other steps were HTTP Request nodes.
+- Two Dexraflow processes at the same moment.
+- Dates and multi-select properties.
+- An opt-out in HubSpot, and an unsubscribe link.
+
+**Tried in simulation only**
+
+- Batches with loops, pages, merges or Code nodes, more than 100 leads, several workers on one batch.
+- A service that slows down, limits or refuses requests by itself. The lab injected every 429, 503, lost answer and outage, and the 403 of record 6.
+- The scenarios named under [Capabilities](#capabilities), with the newest code.
+
+**Cannot be solved here, by the services' design**
+
+- No "exactly once". HubSpot and Slack offer no key against a second request, and HubSpot has no conditional update: a change in the moment between the
+  last look and the write is overwritten.
+- After a kill, a task or a message that is not there stays with a person, also when it was never sent: a second request could make two. A lead does too, but by
+  choice. lemlist would refuse a second one, but somebody may have removed the lead on purpose.
+- n8n keeps no result of the other leads when a step stops at an error. What may have been made for them is left to a person.
+
+**Limits of Dexraflow today**
+
+- One computer, one SQLite file. Two computers do not know of each other.
+- The approver's name is not a login, and whoever can write to the file can forge an approval.
+- One HubSpot account, one campaign and one channel for each policy. No tenants, no API, no SDK.
+- **There is no undo.** Property values can be put back by hand from the plan.
+- n8n deletes finished runs after 14 days by default. After that, a lead that a person removed can be proposed again.
+- Runs that n8n does not save are not seen.
+- After a lost answer, a value that another integration wrote counts as Dexraflow's.
+- Leads are done one after the other. An approval of 30 minutes is enough for about 65.
+- One row without an address can hold back a whole batch when a Merge comes before the list. A Merge that joins two leads into one item cannot be seen.
+- **More mistakes are likely in unusual workflows.** Every review of batches found some, the last one too, each time in rarer ones.
+
+More: [what is guaranteed and what is not](README.md#what-is-guaranteed-and-what-is-not), the [limits of the design](capabilities.md#limits-of-the-design), and
+the limits under each record.
+
+## Commits, and how to run it again
+
+Pull requests are squashed, so most tested commits are not in the history of `main`. All can be fetched from their pull request.
+
+| Record | Commit that was tested | Pull request | On `main` as | Is the engine the same there? |
+|---|---|---|---|---|
+| 1, simulated | `a0298b28d7cfd635ee34a014a722012cc87d0b65` | [100](https://github.com/dexraflow/dexraflow/pull/100) | `e21830f` | yes |
+| 1, real | `dd07137b24b4bf5ef5170cf976c2a08ca44bba9a` | 100 | `e21830f` | yes |
+| 4 | `6b75e1c7753003724f3b5073102ec2ca05862318`, the lab came right after it | [105](https://github.com/dexraflow/dexraflow/pull/105) | `bec8ac8` | yes, only the simulator changed |
+| 5 | `c480bb682be9e046cf1d3de99c2ecaa15f8515f9` | [106](https://github.com/dexraflow/dexraflow/pull/106) | `52eda76` | no: one check was made stricter, see record 5 |
+| 6 | `d1cad5247d249d1313f39869b71bfdfcb1d1e494` | [107](https://github.com/dexraflow/dexraflow/pull/107) | `e7e732a` | yes |
+| 7, the lab with 5 leads | `78ed9a75315e11c5521656ceed68fc4ffd48a7f0` | [108](https://github.com/dexraflow/dexraflow/pull/108) | with pull request 108 | no: later reviews corrected it |
+| 8, first series | `566be698b3e82c576b960acb7d6241c91795015e` | 108 | with pull request 108 | no: see record 8 |
+| 8, last series, and 9 | `c891bc5b076cc732e7696eb34ea79177a19e6a2c` | 108 | with pull request 108 | no: corrected after the reviews before the merge, with simulated tests only |
+
+Records 2 and 3 have no commit: they looked at n8n and HubSpot, before record 1.
+
+```bash
+git clone https://github.com/dexraflow/dexraflow.git && cd dexraflow
+git fetch origin refs/pull/108/head && git checkout c891bc5b076cc732e7696eb34ea79177a19e6a2c
+python3 -m venv .venv && . .venv/bin/activate      # Python 3.10 or newer
+python -m pip install -e ".[dev]"
+python -m pytest -q                                                  # 1,884 tests, no account needed. 5 are skipped with this install
+DEXRAFLOW_LOAD_LEADS=1000 python -m pytest tests/test_recovery_batches.py -k large
+```
+
+The instructions for the batch lab came one commit later, so read them [here](../../examples/recovery-lab/README.md) and not in that checkout.
+
+With an n8n on the same computer and [its two keys](../../examples/recovery-lab/README.md#with-a-simulated-hubspot), everything else simulated. One exception: in the Slack and lemlist
+labs, n8n asks the real Slack or lemlist once with a made-up key, and is refused. For these two, `N8N_ADMIN_KEY` also needs `credential:create` and `credential:delete`.
+
+```bash
+python examples/recovery-lab/lab.py                                  # record 1, and the 5 leads of record 7. Its 100: --batch 100
+python examples/recovery-lab/slack_lab.py                            # record 4
+python examples/recovery-lab/lemlist_lab.py                          # record 5
+python examples/recovery-lab/three_lab.py                            # record 6
+python examples/recovery-lab/batch_lab.py --size 10                  # record 8. Then 25, then 100
+```
+
+On real test accounts, first set up the [test environment](test-environment.md). **These write, and most of it stays there
+until you delete it.** `slack_lab.py` deletes one of its own messages, `lemlist_lab.py` removes one or two of its own leads, and the lemlist and batch labs put one or two
+of their own made-up addresses on lemlist's unsubscribe list. Read [what each lab does](../../examples/recovery-lab/README.md) first.
+
+The labs do not read a `.env` file. Export in the same shell what the lab needs: `N8N_API_URL`, `N8N_API_KEY`, `N8N_ADMIN_KEY`, `HUBSPOT_ACCESS_TOKEN`,
+`SLACK_BOT_TOKEN`, `LEMLIST_API_KEY`, `ALLOWED_WRITE_PORTALS`, `ALLOWED_WRITE_CHANNELS`, `ALLOWED_WRITE_CAMPAIGNS`.
+
+```bash
+python examples/recovery-lab/lab.py --hubspot real --account <test account id> --owner <owner id>
+python examples/recovery-lab/slack_lab.py --slack real --channel <channel id>
+python examples/recovery-lab/lemlist_lab.py --lemlist real --campaign <campaign id>
+python examples/recovery-lab/lemlist_lab.py --lemlist real --campaign <campaign id> --remove <its .leads.json file>   # three_lab.py needs an empty campaign
+python examples/recovery-lab/three_lab.py --real --account <test account id> --owner <owner id> --channel <channel id> --campaign <campaign id>
+python examples/recovery-lab/batch_lab.py --size 10 --real --account <test account id> --owner <owner id> --channel <channel id> \
+  --campaign <campaign id> --earlier <the .leads.json files of earlier runs>
+```
+
+The labs check their results themselves. For batches, `batch_check.py` does it without Dexraflow's code. The scripts that counted everything in the accounts
+once more, in records 1, 4, 5, 6 and 8, are not in the repository, and neither are the thirteen workflows and the four generators of record 7. No test and no CI job starts any of this.
+
+# The records
+
+What was run on which day. The results, and the files with every scenario, are as they were on that day. Only pointers to later records
+were added, in records 1, 4, 5 and 7, and the checks at the end of record 7 were brought up to date. A later record can overtake an earlier one:
+"blocked" and "not supported" in record 1 were true on 2026-12-29.
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot
 
@@ -56,7 +329,7 @@ HubSpot developer test account**. The table holds for both.
 | 8 | Worker crash | pass | Broken off right after the first write. The next `apply` only read |
 | 9 | Concurrent manual update | pass | Refused, the newer value kept |
 | 10 | Newer workflow execution | pass | Refused while it was still running, and after it |
-| 11 | Batch failure | pass | Reported as not supported, nothing proposed |
+| 11 | Batch failure | pass | Reported as not supported then, nothing proposed. See record 7 |
 | 12 | Missing or invalid credentials | pass, see below | n8n's 401 repaired; a wrong n8n key stops with DX206, a wrong HubSpot key with DX201 |
 | 13 | Rate limiting | pass | One 429 from the lab, waited, written once |
 | 14 | Missing execution history | pass | The execution was deleted in n8n: DX603, nothing proposed |
@@ -233,6 +506,170 @@ Limits of this record:
 - Only a01 used the command line and Dexraflow's normal waits. In the others the lab let Dexraflow wait five times as
   long for a change to show up, so those say nothing about how often the normal waits are too short.
 - A contact that opted out in HubSpot was not tried on the real account.
+
+## Record 7: several leads in one execution
+
+**No real HubSpot, lemlist or Slack was written to** in this record; record 8 did that. n8n was real, everything it called was simulated.
+
+- Date: 2026-12-30. n8n 2.50.21 (real, self-hosted). Run by [the lab](../../examples/recovery-lab/), scenario 11.
+- Machine-readable: [5 leads, with all other scenarios](validation/2026-12-30-n8n-2.50.21-batch-simulated-hubspot.json).
+
+**What n8n records about a batch.** Thirteen workflows ran with four leads each, one of them refused by a server on the same
+computer. For the first three that server also counted the requests that arrived.
+
+| Workflow | Requests that arrived | What n8n kept |
+|---|---|---|
+| The step stops on an error | all four | One failed item named, nothing about the other three |
+| The same, with batching of one item | all four | the same |
+| The same, with Retry On Fail | all four, twice | the same |
+| Continue on fail, or an error output | not counted | A result for each |
+| A loop, one or two leads a round | not counted | A result for each round before the failure, nothing after it |
+| A Code node that sorts in front of it | not counted | Links that point to the wrong leads |
+| A Code node that filters, or forgets the links | not counted | No links |
+
+Dexraflow placed every lead right in all of them, or called it unknown. Nine are test data in
+[tests/data/n8n](../../tests/data/n8n/).
+
+**A recovery.** One execution about 5 leads, and once more with 100. Two updates were refused, of which n8n named one. A person
+changed one contact after the approval, and Dexraflow was broken off right after its first write.
+
+| Checked | Result |
+|---|---|
+| Updates that had worked were found in HubSpot and not written again | pass: 3 of 5, and 98 of 100 |
+| After the crash, `apply` went on with the other leads | pass |
+| The changed contact was passed over, and the change is still there | pass |
+| A second batch did what was left | pass |
+| Writes in all: an owner and a task for each lead, the properties of one | pass: 11 for 5 leads, 201 for 100. None twice |
+
+**Simulated load.** `DEXRAFLOW_LOAD_LEADS=1000 python -m pytest tests/test_recovery_batches.py -k large`, everything
+simulated: 700 leads complete, 200 with a missing update, 80 with invalid data, 20 whose contact has another address. All were
+sorted right, 200 got one write each, and nothing else was touched. This says that the bookkeeping holds, and
+nothing about a real service's speed or limits.
+
+**Other checks, all simulated.** Several reviews looked for ways to write something wrong, to write it twice, or to refuse too much.
+Each found real mistakes, some of them serious: a value of one lead could reach another, a message could be sent a second time, and a normal batch could be refused as
+a whole. They were corrected, and each has a test. The last ones needed rarer and rarer workflows, but the last review still found some, so more may exist.
+Four generators, written by different reviewers, compared random workflows with what their simulator
+had really sent. In about 40,000 with the last version, no lead got a value of another and nothing that had worked was proposed again, except
+in two where the workflow itself had merged two leads into one item. The number of items refused in front of the list was wrong in about 1 of 25.
+Where a loop or a merge leaves open whether a step was wanted, the lead is left to a person or, in a loop, shown as "should have run" (see the [limits](README.md)). For a policy with `max_batch_size: 1`, 1,764 results were the same as before batches were added.
+
+### The review before the merge
+
+After the last real run, an independent review went through the whole change once more, on simulated services only. It tried about 636 ways to crash
+or disturb a batch, some by really killing the process, and about 52,800 generated workflows. It also compared 1,900 single-lead results with `main`.
+No lead was written twice, none got a value of another, and nothing was called done that was not. All single-lead results were the same.
+
+It confirmed nine smaller mistakes. Eight are corrected, each with a test: what the approver of a batch is told about one lead (five), a crash or a switched-off
+step that all leads share (two), and a workflow label from before batches that was refused (one). The ninth is a documented limit: a loop that can be
+entered in two ways. The corrections change what is shown and which leads are proposed, not how something is written. They were **not** run on real services.
+
+Two more independent reviews, of these corrections, found one serious mistake, made partly by them, and that its first repair was not enough. A retry in n8n keeps the results
+of the steps that worked, next to the workflow of today. When a step was switched off, replaced, or no longer set to "Execute Once" in between, the old results were read as
+today's workflow describes them. Leads could then get each other's values proposed, in that step and in the ones behind it, and an approval would have written them. Now such
+a retry is not taken apart at all: nothing is proposed for it, and the reason names the step that was changed, or the one behind a changed link. A step that stopped the
+execution and was repaired before the retry has no old result, so it is no obstacle, unless an earlier run of it kept one, in a loop or when two ways lead to it, or it was set to go on after an error. Settings
+such as "Retry On Fail" and "On Error" can be changed. Each case has a test that fails without the correction. That n8n keeps the old results next to the changed workflow was read from its
+records and was not tried again on a real n8n for this. One limit is known: when n8n shows nothing of one execution in a chain of retries, and the clocks of its
+servers differ by more than the time between them, a change can be missed.
+The review before the merge found the same kind of mistake in the ways between the steps: when somebody turned an IF round, moved the outputs of a Switch, or added a link past it before
+the retry, a lead that the workflow had sent elsewhere was proposed for the correction, with its own values. Now results from before a retry are followed only on the ways they went then.
+This holds for one lead too, also when the IF, Switch or Filter that decided was taken out or renamed before the retry: a second review found that this case was still missed. It was tested in simulation only.
+One limit is known for a retry of one lead: a step that was switched off when it ran, and was switched on before the retry, counts as missing and is proposed. With several leads this is refused.
+
+Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
+
+Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an
+owner, a task and for some the properties.
+
+Limits of this record:
+
+- No provider limited, delayed or refused a request by itself. The lab injected the 429, the 503 and the crash.
+- In n8n the steps were HTTP Request nodes. Its HubSpot, Slack and lemlist nodes were read in n8n's source, not run with a batch.
+- Slack messages and lemlist leads for a batch have tests against the simulated services only.
+
+## Record 8: batches in a real HubSpot, lemlist and Slack
+
+One execution about 10 leads, then one about 25, then one about 100, each recovered on the command line with `plan`,
+`approve` and `apply`.
+
+- Date: 2026-12-30. Code: `v0.4.0-64-gc891bc5`. Run by [the batch
+  lab](../../examples/recovery-lab/README.md#one-batch-about-10-25-or-100-leads).
+- n8n 2.50.21 (real, self-hosted). One HubSpot developer test account, one lemlist campaign (a draft without steps),
+  one private Slack channel.
+- Made-up leads at `example.com` only. No email was sent. Nothing was deleted.
+- Machine-readable, with the outcome of every lead: [three
+  runs](validation/2026-12-30-n8n-2.50.21-batch-hubspot-lemlist-slack.json).
+
+| | 10 leads | 25 leads | 100 leads |
+|---|---|---|---|
+| After a failed request the workflow | goes on | stops (n8n's default) | goes on |
+| Expected: each lead ends as its case demands, nothing twice | **pass**, 10 of 10 | **pass**, 25 of 25 | **pass**, 100 of 100 |
+| Found at first: complete, can be recovered, a person has to look | 3, 6, 1 | 0, 23, 2 | 38, 57, 5 |
+| In the end: complete, left to a person | 6, 4 | 17, 8 | 87, 13 |
+| Changes written by Dexraflow | 18 | 91 | 159 |
+| The same change written twice for a lead | 0 | 0 | 0 |
+| Process killed (`SIGKILL`) and started again | not tried | 6 times | 5 times |
+| Rounds of `plan` and `apply` | 1 | 2 | 2 |
+| From the first plan to nothing left, with all waiting | 3 min 33 s | 18 min 22 s | 38 min 15 s |
+| Requests to HubSpot, lemlist, Slack, n8n | 261, 149, 17, 63 | 1,224, 743, 102, 276 | 2,829, 1,560, 164, 415 |
+| Refused for too many requests | 0 | 0 | 0 |
+
+**What was mixed.** Requests that arrived, that were refused (429, 503), that arrived without an answer, and that
+never arrived, for all five kinds of change. Contacts that a person changed before the plan and after the approval,
+leads that opted out, a value the policy does not allow, and an address that is in the batch twice.
+
+**What was left to a person, on purpose.** In the run with 100: two leads changed before the plan and two after the
+approval, one opt-out, one value that is not allowed, two with the same address, and five whose task, lead or message
+may have been made but is not there.
+
+**The kills.** Right after the answer to a write (8 times: update, owner, two tasks, two leads, two messages) and
+right before a write (3 times: task, lead, message). The next `apply` went on with the other leads each time. After a
+kill the new process does not know whether the request went out. In the 8 cases where the change was there, it was
+found and not made again. In the 3 cases where the request had never left, the task, lead or message was not there. It
+was left to a person, with what would have come after it, and not sent: Dexraflow cannot tell this from a request that
+is still on its way.
+
+**How it was checked.** A script that uses none of Dexraflow's code read HubSpot, lemlist and Slack after each run,
+and compared the values, owner, task, lead and message of every lead with what its case demands. Each lead had a title
+and a region of its own, so a value that went to the wrong lead would have been seen. A third script then counted
+everything in the accounts, also from the three earlier runs below: 294 contacts, 281 tasks, 237 leads and 241
+messages, exactly what was there before plus what should have been added.
+
+**Repeated operations.** No write was repeated. Reads are, by design: Dexraflow looks again before every write. About
+10% of all requests (496 of 4,968 with 100 leads) asked again for settings that had not changed: the owners, the
+campaign and the opt-out of the whole domain. That costs time and is safe.
+
+**Two series.** The same three runs had passed on `v0.4.0-61-g566be69`. A review then found mistakes in unusual
+workflows, which were corrected, so all three were repeated. n8n's records of the first series gave the same answers
+with both versions.
+
+Limits of this record:
+
+- One day, one account of each service, one n8n on the same computer. At most 100 leads, not the 1,000 that a policy
+  can allow.
+- The lab injected all failures between n8n and the services. No service refused, delayed or limited a request by
+  itself.
+- In n8n the steps were HTTP Request nodes, in one straight line behind the list. Loops, pages, merges and Code nodes
+  were tried in simulation only.
+- One process at a time. Several workers on one batch were tried in simulation only.
+- The campaign was a draft: whether lemlist would have sent the right email was not tried.
+- `apply` took about 20 to 27 seconds for each lead. Real leads can have more tasks and a longer history.
+
+## Record 9: all labs again on the newest code
+
+- Date: 2026-12-30. Code: `v0.4.0-64-gc891bc5`. n8n 2.50.21 (real, self-hosted). **HubSpot, lemlist and Slack were simulated.**
+  Only n8n itself asked the real Slack and the real lemlist once each, with a made-up key, and was refused.
+- Machine-readable: [all four labs](validation/2026-12-30-n8n-2.50.21-all-labs-simulated-final-code.json).
+
+| Lab | Result |
+|---|---|
+| One lead, HubSpot | 14 of 18 passed. 3, 4 and 5 are in the labs below, and 17 is blocked: there are no tenants |
+| Slack messages | 10 of 10 passed |
+| lemlist leads | 11 of 11 passed |
+| HubSpot, lemlist and Slack | 9 of 9 passed |
+
+It says that batches broke nothing in the scenarios of records 1, 4, 5 and 6. It says nothing new about the real services.
 
 ## Compared with n8n's own retry
 

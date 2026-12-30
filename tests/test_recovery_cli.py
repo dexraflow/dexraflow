@@ -142,7 +142,7 @@ def test_the_example_policies_are_valid(path):
 @pytest.mark.parametrize("old,new,why", [
     ("mode: approval_required", "mode: automatic", "Unattended writing does not exist"), ("connector: n8n", "connector: zapier", "Only n8n"),
     ("source.qualification_score", "\"{{ $json.score }}\"", "Expressions are not supported"), ("source.qualification_score", "other.score", "not listed under"),
-    ("max_batch_size: 1", "max_batch_size: 50", "must be 1"), ("on_conflict: escalate", "on_conflict: overwrite", "must be escalate"),
+    ("max_batch_size: 1", "max_batch_size: 5000", "from 1 to 1000"), ("on_conflict: escalate", "on_conflict: overwrite", "must be escalate"),
     ("verification_required: true", "verification_required: false", "must be true"), ("approval_expiry_minutes: 30", "approval_expiry_minutes: 0", "from 1 to 1440"),
     ("allowed_fields: [lead_score, ", "allowed_fields: [", "exactly the fields"), ("  max_attempts: 2", "  max_attempts: 2\n  max_attempts: 3", "given twice"),
     ("version: 1", "version: !!python/object/apply:os.system [ls]", "cannot be read"), ("    qualification_status:", "    email:", "may not be set"),

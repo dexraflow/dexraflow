@@ -6,6 +6,8 @@ plan a person approved. It repairs the CRM outcome. It never resumes or retries 
 from __future__ import annotations
 
 import time
+from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
@@ -16,10 +18,11 @@ from . import classify as c
 from . import ledger as L
 from . import policy as policies
 from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, target_of, words_of)
+from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
+                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
+from .items import Split, address_of, addresses, may_be_one, rerouted, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -37,6 +40,7 @@ REPLACED = "was closed or taken over while this command was suspended, so it sto
 MAY_ARRIVE = "it is there, but nothing shows that Dexraflow made it, and its request may still be on its way. Run this again after the settle time"
 NOT_ALONE = {TASK: "Dexraflow's task is in HubSpot, but please look at the contact", ENROLL: "Dexraflow added the lead to the campaign, but please look there",
              MESSAGE: "Dexraflow's message is in the channel, but please look there"}
+NOT_KNOWN = "How the contact stands now is not known"
 THING, WHERE = {TASK: "the task", ENROLL: "the lead", MESSAGE: "the message"}, {TASK: "HubSpot", ENROLL: "the campaign", MESSAGE: "the channel"}
 MAYBE_DONE = {TASK: "an earlier attempt may have created the task. Creating it again could make a second one",
               ENROLL: "an earlier attempt may have added the lead. If someone removed it since, adding it again would be wrong",
@@ -63,6 +67,29 @@ STANDS = "Nothing was written, and the approval still stands until it expires. T
 SIGNED = "Sent by Dexraflow, because the workflow did not send it."
 
 
+class _Once:
+    """A service of which some reads are made once and kept, while the leads of a batch are looked at. Never while anything is written."""
+
+    def __init__(self, service: Any, *names: str):
+        self._service, self._names, self._known = service, names, {}
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(self._service, name)
+        if name not in self._names:
+            return real
+
+        def read(*args: Any) -> Any:
+            if (name, args) not in self._known:
+                self._known[name, args] = real(*args)
+            return self._known[name, args]
+        return read
+
+
+def to_look_at(results: list[dict]) -> str:
+    """What was recovered, but leaves something for a person to look at: the first reason."""
+    return next((r["why"] for r in results if r["outcome"] == "recovered" and (NOT_KNOWN in r["why"] or r["why"].startswith(tuple(NOT_ALONE.values())))), "")
+
+
 class _NotNow(Exception):
     """The last look before a write did not give a clear answer, and nothing was sent."""
 
@@ -82,13 +109,88 @@ class RecoveryEngine:
         self.outreach = outreach
         self._account_ok = False
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
+        self.refused = ""                            # what kind of failure the last write met, if it did
         self._looked, self._said = clock(), ""      # when n8n was last asked for later executions; HubSpot's words about a refusal
-        self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`
+        self._recent: tuple[str, datetime, datetime, list[Execution]] | None = None     # read once per `detect`, and per look at a batch
+        self._read_at = clock()                      # when that list was read
+        self._kept: dict[str, Execution] | None = None                                  # while a batch is applied: its execution, which has ended and stays as it is
         self._history: tuple[str, datetime, Listing] | None = None                      # the runs of the last month, for a lead
         self._begun: dict[str, tuple[datetime | None, str | None]] = {}                  # when an execution started, and what it retries
 
     # ------------------------------------------------------------ looking
     def evidence(self, execution_id: str) -> Execution:
+        if self._kept is None:
+            return self._evidence(execution_id)
+        if execution_id not in self._kept:
+            found = self._evidence(execution_id)
+            if not found.readable:                  # n8n may answer again for the next lead
+                return found
+            self._kept[execution_id] = found
+        return self._kept[execution_id]
+
+    def split(self, policy: Policy, execution: Execution) -> Split | None:
+        """The leads of an execution that handled several, each with what its retries show of it. None when it had one, or the policy is for one."""
+        if policy.max_batch_size == 1 or not policy.correlation or execution.workflow_id != policy.workflow_id or not execution.finished:
+            return None
+        if execution.leads is not None:
+            return execution.leads
+        step, path = policy.sources[policy.correlation.source], policy.correlation.path
+        size = len(execution.step(step).items)
+        out = split(execution, step, path, execution.earlier) if size <= policy.max_batch_size else Split(size=size)
+        execution.refused = out.refused
+        if out.size <= 1 and not (out.size and out.problem):
+            return None
+        if out.size > policy.max_batch_size:
+            out = Split(size=out.size, problem=f"it handled {out.size} leads, and the policy allows {policy.max_batch_size} (`recovery.max_batch_size`)")
+        for e in execution.earlier if out.leads else []:
+            before = split(e, step, path, [x for x in execution.earlier if x is not e and x.started_at and e.started_at and x.started_at <= e.started_at])
+            by = {x.item: x for x in before.leads}
+            for lead in out.leads:
+                if lead.item in by:
+                    lead.earlier.append(by[lead.item])
+                elif not before.size:               # it did not get as far as the list of leads, or n8n does not show it
+                    lead.earlier.append(e)
+                else:
+                    lead.readable, lead.why_unreadable = False, f"it is a retry, and what execution {e.id} did for this lead cannot be told"
+        self._mark_the_same(policy, execution, out)
+        execution.leads = out
+        return out
+
+    @staticmethod
+    def _mark_the_same(policy: Policy, execution: Execution, out: Split) -> None:
+        """Two leads can lead to one contact, by a second address of it, and a message can name only their company."""
+        plain = lambda value: " ".join(str(value).split()).casefold()     # noqa: E731
+        listed = lambda ref: Counter(plain(at_path(i, ref.path)) for i in execution.step(policy.sources[ref.source]).items)     # noqa: E731
+        contacts, told = listed(policy.subject_ref), Counter()             # of all items, also those whose lead is not clear
+        around = listed(policy.message.about) if policy.message else Counter()
+        about: list[tuple[Execution, str]] = []
+        for lead in out.leads:
+            try:
+                lead.same_contact = contacts[plain(subject_of(policy, lead))] > 1
+            except Unresolved:
+                pass
+            try:
+                if policy.message:
+                    about.append((lead, plain(value_of(policy.message.about, policy, lead))))
+                    told[about[-1][1]] += 1
+            except Unresolved:
+                pass
+        mine = {w: _plain(w) for w in {*told, *around}}           # as the message is looked for: a message that names the other one would count as sent for this one
+        batch = {_plain(f"Lead: {w}") for w in {*mine, *(x.address for x in out.leads)}} if policy.message else set()
+        for lead, words in about:
+            lead.told_apart = batch
+            lead.same_about = max(told[words], around[words]) > 1 or any(mine[words] in x and _about(x, mine[words]) == "yes" for w, x in mine.items() if w != words)
+
+    def lead(self, policy: Policy, execution: Execution, item: str) -> Execution:
+        """The part of the execution that is about this lead."""
+        found = self.split(policy, execution) if item else None
+        if not item:
+            return execution
+        mine = next((x for x in found.leads if x.item == item), None) if found and execution.readable else None
+        return mine or replace(
+            execution, item=item, readable=False, why_unreadable=execution.why_unreadable or found and found.problem or "it does not show this lead any more")
+
+    def _evidence(self, execution_id: str) -> Execution:
         ex = self.source.execution(execution_id)
         at, ex.root_id = ex, ex.id
 
@@ -124,10 +226,15 @@ class RecoveryEngine:
                     family.add(e.id)
                     if e.started_at is None or e.started_at <= ex.started_at:
                         ex.earlier.append(e)
+            ex.rerouted = rerouted(ex, ex.earlier)
+            if ex.rerouted:                      # which steps were still to come is worked out with the workflow of today
+                ex.due, ex.likely, ex.blocked = set(), {}, {}
         return ex
 
     def _since(self, workflow_id: str, start: datetime) -> Listing:
         """Every execution of the workflow since `start`, with its detail."""
+        if self._kept is not None and not (self._recent and self._recent[0] == workflow_id and start >= self._recent[1] and self.clock() - self._read_at <= FRESH):
+            self._read_ahead(workflow_id, start)
         if self._recent and self._recent[0] == workflow_id and start >= self._recent[1]:
             _, _, complete_from, rows = self._recent
             return Listing([e for e in rows if e.started_at is None or e.started_at >= start], start >= complete_from)
@@ -135,6 +242,7 @@ class RecoveryEngine:
 
     def _read_ahead(self, workflow_id: str, start: datetime) -> None:
         """Read the list once for a whole `detect`, instead of once for each execution."""
+        self._recent, self._read_at = None, self.clock()
         try:
             found = self.source.executions(workflow_id, start, NEWER_LIMIT, detail=True)
         except EvidenceUnavailable:
@@ -149,9 +257,10 @@ class RecoveryEngine:
     def _in_order(executions: list[Execution]) -> list[Execution]:
         return sorted(executions, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0, e.id.zfill(20)))
 
-    def inspect(self, policy: Policy, execution_id: str) -> Reconciliation:
-        """What succeeded, what did not, and what HubSpot, lemlist and Slack show. Writes only to the local ledger."""
-        return self.examine(policy, self.evidence(execution_id))
+    def inspect(self, policy: Policy, execution_id: str, item: str = "") -> Reconciliation:
+        """What succeeded, what did not, and what HubSpot, lemlist and Slack show. Writes only to the local ledger.
+        `item` names one lead of a batch."""
+        return self.examine(policy, self.lead(policy, self.evidence(execution_id), item))
 
     def examine(self, policy: Policy, execution: Execution) -> Reconciliation:
         self._check_account()
@@ -179,7 +288,7 @@ class RecoveryEngine:
                 continue
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
                                policy_digest=policy.digest, connector=execution.connector, destination=(self._other(f.kind) or self.destination).name,
-                               account=self.destination.account_id, object="contact", object_id=result.object_id, root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
+                               account=self.destination.account_id, object="contact", object_id=result.object_id, **({"item": execution.item} if execution.item else {}), root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
         return result
 
     def _reconcile(self, policy: Policy, execution: Execution, skip: tuple[str, ...] = ()) -> Reconciliation:
@@ -228,11 +337,11 @@ class RecoveryEngine:
             words = words_of(f.expected)
             family = {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}
             if any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(self.destination.account_id, execution.workflow_id, family, f.step, words, f.kind,
-                                                                                                 target_of(f.kind, f.expected)))):
+                                                                                                 target_of(f.kind, f.expected), execution.item))):
                 return UNKNOWN, MAYBE_DONE[f.kind], c.UNSUPPORTED
             if known.get("verification") == COMPLETE and (words_of(known.get("expected") or {}) or words) == words:
                 self.ledger.saw(f.key, words, f.kind)        # an older version noted only the state, which this look replaces
-            if self.ledger.seen(f.key, words, (f.kind, f.step, self.destination.account_id, execution.workflow_id, family)):
+            if self.ledger.seen(f.key, words, (f.kind, f.step, self.destination.account_id, execution.workflow_id, family, execution.item)):
                 return UNKNOWN, f"{THING[f.kind]} was in {WHERE[f.kind]} {WAS_SEEN}", c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
@@ -260,7 +369,7 @@ class RecoveryEngine:
             if e.id in family:
                 continue
             there = UNKNOWN, f"execution {e.id} added this lead, {gone}", c.UNSUPPORTED
-            if c.lead_in(e, f.expected["campaign"], us):        # that is proof also in a run that is no evidence otherwise
+            if c.lead_in(e, f.expected["campaign"], us, policy.max_batch_size > 1):        # that is proof also in a run that is no evidence otherwise
                 return there
             step, ours = e.step(f.step), self._same_lead(policy, execution, e)
             if ours is False or f.step in e.steps and f.step not in e.known_steps:
@@ -270,10 +379,10 @@ class RecoveryEngine:
                     doubt.append(e.id)
                 continue
             added = c.added_lead(step)
-            if not added and not c.may_have_added(step):
-                continue                        # it never ran, or was clearly refused
+            if not added and not c.may_have_added(step) and not (policy.max_batch_size > 1 and step.batch and step.state == FAILED and may_be_one(step, f.expected["campaign"], us)):
+                continue                        # it never ran, or was clearly refused. An error of several items is about one of them
             if step.state == REPORTED_SUCCESS and step.items:
-                here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
+                here = [x for x in c.answers(step.items, policy.max_batch_size > 1) if x.get("campaignId") in (None, f.expected["campaign"])]
                 whom = {str(x.get("email") or "").strip().casefold() for x in here}
                 if us in whom:
                     return there
@@ -292,13 +401,43 @@ class RecoveryEngine:
     @staticmethod
     def _same_lead(policy: Policy, mine: Execution, other: Execution) -> bool | None:
         """Is the other run about the same person? By the address alone: the other values may be missing there."""
+        if mine.item:
+            return RecoveryEngine._has_lead(policy, mine, other)
+        if RecoveryEngine._several(policy, other):
+            return RecoveryEngine._among(policy, mine, other)
         for ref in (policy.enrollment.email, policy.correlation):
             try:
                 if ref:
                     return str(value_of(ref, policy, mine)).strip().casefold() == str(value_of(ref, policy, other)).strip().casefold()
             except Unresolved:
                 pass
-        return None
+        return RecoveryEngine._among(policy, mine, other)
+
+    @staticmethod
+    def _several(policy: Policy, other: Execution) -> bool:
+        """Did the other run have a list of leads, or could it have, so that one item of a later step is only one of them?"""
+        if policy.max_batch_size == 1 or not policy.correlation:
+            return False
+        step = other.step(policy.sources[policy.correlation.source])
+        return step.batch or step.name in other.cut and step.name in other.steps
+
+    @staticmethod
+    def _among(policy: Policy, mine: Execution, other: Execution) -> bool | None:
+        """Is this run's one lead in the list of the other run?"""
+        if policy.max_batch_size == 1 or not policy.correlation:
+            return None
+        found = addresses(other, policy.sources[policy.correlation.source], policy.correlation.path)
+        try:
+            us = address_of(value_of(policy.correlation, policy, mine))
+        except Unresolved:
+            return None
+        return us in found if us and found is not None else None
+
+    @staticmethod
+    def _has_lead(policy: Policy, lead: Execution, other: Execution) -> bool | None:
+        """Is this lead among those of the other run? None when not all of them are known."""
+        found = addresses(other, policy.sources[policy.correlation.source], policy.correlation.path)
+        return None if found is None else lead.address in found
 
     def _newer(self, policy: Policy, execution: Execution) -> tuple[str, str, str]:
         """("", "", "") when no later execution is about the same record, else the state and why."""
@@ -366,6 +505,10 @@ class RecoveryEngine:
         name = policy.sources[policy.correlation.source]
         if name in other.known_steps and name not in other.steps:
             return f"it did not get to {name!r}, where `subject.correlation` points. Point it at the first step"
+        if policy.max_batch_size > 1 and name in other.cut and name in other.steps:
+            return f"it stopped before all leads got to the step {name!r}. Point `subject.correlation` at an earlier step"
+        if execution.item and name in other.steps:
+            return f"not every item of its step {name!r} has an email address where `subject.correlation` points"
         for e, which in ((other, ""), (execution, f"in execution {execution.id}, ")):
             try:
                 value_of(policy.correlation, policy, e)
@@ -381,6 +524,14 @@ class RecoveryEngine:
 
     @staticmethod
     def _same_subject(policy: Policy, execution: Execution, subject: str, other: Execution) -> bool | None:
+        if policy.max_batch_size > 1:           # a contact can have several addresses
+            ref = policy.subject_ref
+            if subject.casefold() in {str(at_path(i, ref.path)).strip().casefold() for i in other.step(policy.sources[ref.source]).items}:
+                return True
+        if execution.item:
+            return RecoveryEngine._has_lead(policy, execution, other)
+        if RecoveryEngine._several(policy, other):      # the one contact it shows can be that of another of its leads
+            return RecoveryEngine._among(policy, execution, other)
         try:
             return subject_of(policy, other).casefold() == subject.casefold()
         except Unresolved:
@@ -391,7 +542,7 @@ class RecoveryEngine:
                 return mine == theirs
             except Unresolved:
                 pass
-        return None
+        return RecoveryEngine._among(policy, execution, other)
 
     def detect(self, policy: Policy, lookback_hours: int, limit: int, include_success: bool = False) -> tuple[list[Reconciliation], bool]:
         """Every unfinished outcome among recent executions, and whether the list was complete."""
@@ -420,14 +571,14 @@ class RecoveryEngine:
                     if e.retry_success_id in seen:
                         continue
                     try:
-                        out.append(self.inspect(policy, e.retry_success_id))
+                        out += self.survey(policy, e.retry_success_id)
                         seen.add(e.retry_success_id)
                         continue
                     except EvidenceUnavailable:
                         pass
                 seen.add(e.id)
                 try:
-                    out.append(self.inspect(policy, e.id))
+                    out += self.survey(policy, e.id)
                 except EvidenceUnavailable as why:
                     e.readable, e.why_unreadable, e.fetched = False, str(why), False
                     e.root_id = first(e)
@@ -437,10 +588,42 @@ class RecoveryEngine:
             self._recent = None
         return out, found.complete
 
+    def survey(self, policy: Policy, execution_id: str) -> list[Reconciliation]:
+        """`inspect` for every lead of an execution: one result, or for a batch one for each lead, in its order."""
+        execution = self.evidence(execution_id)
+        found = self.split(policy, execution)
+        if found is None:
+            return [self.examine(policy, execution)]
+        if found.problem:
+            return [self.examine(policy, replace(execution, readable=False, why_unreadable=found.problem))]
+        self.ledger.note_unclear(execution.root_id or execution.id, found.unclear)
+        for kind in policy.kinds():         # what was noted while it could not be taken apart is replaced by what is found for each lead
+            old = self.ledger.operation(operation_key(self.destination.account_id, execution, policy.name, kind)) or {}
+            if old.get("verification") in (UNKNOWN, CONFLICTED) and old["recovery"] == NONE and not self.ledger.attempts(old["key"]):
+                self.ledger.set_recovery(old["key"], NONE, OUT_OF_SCOPE, "looked at lead by lead since")
+        services, before = (self.destination, self.channel, self.outreach), self._recent
+        start = execution.baseline - timedelta(seconds=1) if execution.baseline else None
+        if start and (before is None or before[0] == policy.workflow_id and start < before[1]):      # a retry can be of a run from before the list of `detect`
+            self._read_ahead(policy.workflow_id, start)
+        # What is the same for every lead is read once. `apply` reads it again, for each lead.
+        once: Any = _Once
+        self.destination, self.channel, self.outreach = (once(self.destination, "active_owners"), self.channel and once(self.channel, "messages"),
+                                                         self.outreach and once(self.outreach, "campaign"))
+        try:
+            # Those that cannot be told apart have no identity, so nothing about them is noted in the ledger.
+            rows = found.leads + [replace(execution, item=f"unclear {n}", position=n, of=found.size, readable=False, why_unreadable=why, root_known=False, whole=execution)
+                                  for n, why in found.unclear]
+            return [self.examine(policy, x) for x in sorted(rows, key=lambda x: x.position)]
+        finally:
+            self.destination, self.channel, self.outreach = services
+            self._recent = before
+
     # ------------------------------------------------------------ proposing
     def plan(self, policy: Policy, execution_id: str) -> tuple[dict | None, Reconciliation, bool]:
-        """(the plan or None, what was found, whether the plan is new)."""
-        result = self.inspect(policy, execution_id)
+        """(the plan or None, what was found, whether the plan is new). For an execution about one lead."""
+        return self.propose(policy, self.inspect(policy, execution_id))
+
+    def propose(self, policy: Policy, result: Reconciliation) -> tuple[dict | None, Reconciliation, bool]:
         todo = [f for f in result.findings if f.recoverable]
         if not todo:
             return None, result, False
@@ -458,12 +641,14 @@ class RecoveryEngine:
         body = {
             "policy": {"name": policy.name, "version": policy.version, "digest": policy.digest, "path": str(Path(policy.path).resolve()), "mode": policy.mode},
             "workflow": {"connector": ex.connector, "id": ex.workflow_id, "name": ex.workflow_name, "version": ex.workflow_version, "fingerprint": ex.fingerprint,
-                         "execution_id": ex.id, "status": ex.status, "started_at": ex.started_at.isoformat()},
+                         "execution_id": ex.id, "status": ex.status, "started_at": ex.started_at.isoformat(),
+                         **({"item": ex.item, "lead": ex.position, "of": ex.of} if ex.item else {})},
             "record": {"destination": self.destination.name, "account": self.destination.account_id, "object": "contact", "id": result.object_id},
             "succeeded": [s.name for s in ex.steps.values() if s.state == REPORTED_SUCCESS] + [f"{f.label} (verified in {place(f.kind)})" for f in result.findings if f.verification == COMPLETE],
             "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
             "not_covered": result.not_covered, "actions": actions, "preconditions": [list(p) for p in policy.preconditions],
             "approval_expiry_minutes": policy.approval_expiry_minutes,
+            **({"refused_before_the_list": ex.refused} if ex.refused else {}),      # the one lead on the list: whoever decides has to know that there were others
         }
         if self.channel and policy.message and any(f.kind == MESSAGE for f in todo):
             body["channel"] = {"destination": self.channel.name, "account": self.channel.account_id, "id": policy.message.channel}
@@ -501,23 +686,19 @@ class RecoveryEngine:
         self._same_policy(plan)
         approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"],
                     "expires_at": (now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])).isoformat()}
-        if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, by=approval["by"], digest=plan["digest"]):
+        if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, operations=APPROVED, by=approval["by"], digest=plan["digest"]):
             raise Refused(f"RP-{plan_id} was decided by someone else in the meantime")
-        for a in plan["body"]["actions"]:
-            self.ledger.set_recovery(a["key"], APPROVED)
         return self.ledger.plan(plan_id)
 
-    def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False) -> dict:
-        """Reject a proposal, or cancel an approval that was not applied yet."""
+    def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False, started: bool = True) -> dict:
+        """Reject a proposal, or cancel an approval that was not applied yet. `started`: also close one that was interrupted."""
         plan = self.ledger.plan(plan_id)
-        if cancel and plan["status"] == L.APPLYING:
+        if cancel and started and plan["status"] == L.APPLYING:
             return self._give_up(plan, by, why)
         to, start = (L.CANCELLED, (L.WAITING, L.APPROVED)) if cancel else (L.REJECTED, (L.WAITING,))
-        if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), by=by):
+        if not self.ledger.move(plan_id, to, start, why or ("cancelled" if cancel else "rejected"), operations=NONE if cancel else REJECTED, by=by):
             raise DexraflowError("DX602", f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be {to}",
                                  fix="An approved plan can be cancelled until it is applied." if not cancel else None)
-        for a in plan["body"]["actions"]:
-            self.ledger.set_recovery(a["key"], REJECTED if not cancel else NONE)
         return self.ledger.plan(plan_id)
 
     def _give_up(self, plan: dict, by: str, why: str) -> dict:
@@ -546,10 +727,7 @@ class RecoveryEngine:
         return policy
 
     def _close(self, plan: dict, status: str, why: str, state: str) -> None:
-        if self.ledger.move(plan["id"], status, (L.WAITING, L.APPROVED), why):
-            for a in plan["body"]["actions"]:
-                if (self.ledger.operation(a["key"]) or {}).get("recovery") != RECOVERED:
-                    self.ledger.set_recovery(a["key"], state)
+        self.ledger.move(plan["id"], status, (L.WAITING, L.APPROVED), why, operations=state)
 
     # ------------------------------------------------------------ writing
     def check_apply(self, plan_id: int) -> tuple[dict, list[dict], str]:
@@ -570,7 +748,7 @@ class RecoveryEngine:
             return plan, [], f"its policy cannot be read: {e}"
         if policy.digest != body["policy"]["digest"]:
             return plan, [], "its policy was changed"
-        fresh = self.inspect(policy, body["workflow"]["execution_id"])
+        fresh = self.inspect(policy, body["workflow"]["execution_id"], body["workflow"].get("item", ""))
         rows = [{"label": a["label"], "state": state, "why": why + self._words(a, fresh)} for a in body["actions"] for state, why in [self._compare(a, plan, fresh)]]
         return plan, rows, next((r["why"] for r in rows if r["state"] not in ("ready", "done")), "")
 
@@ -621,7 +799,9 @@ class RecoveryEngine:
                 except DestinationError as e:
                     raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._looked = self.clock()
-            fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"])
+            fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""))
+            if self._kept is not None:
+                self._looked = min(self._looked, self._read_at)        # the list can be some seconds old, from the lead before
             there = set()
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
@@ -695,18 +875,19 @@ class RecoveryEngine:
         """`there` holds what HubSpot already had when this began."""
         results: list[dict] = []
         for a in plan["body"]["actions"]:
-            self._said = ""
+            self._said = self.refused = ""
             try:
                 outcome, why, wrote = self._perform(a, plan, policy, execution, token, a["key"] in there)
             except _NotNow as e:
                 if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
-                                                                                      held=(plan["id"], token), why=str(e)):
-                    for x in plan["body"]["actions"]:
-                        self.ledger.set_recovery(x["key"], APPROVED)
+                                                                                      held=(plan["id"], token), operations=APPROVED, why=str(e)):
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}", False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
+            wrote_late = wrote and not self.ledger.holds((plan["id"], token))
+            if wrote_late:
+                raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      UNKNOWN if outcome in ("unverified", "unresolved") or why.endswith(WAS_THERE) else None, why)
             if outcome not in ("recovered", "not_needed"):
@@ -723,7 +904,7 @@ class RecoveryEngine:
         else:
             status = (L.UNRESOLVED if "unresolved" in outcomes else L.FAILED if "failed" in outcomes else
                       L.FAILED if "not_attempted" in outcomes else L.DONE if "recovered" in outcomes else L.NOT_NEEDED)
-            why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None)
+            why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None) or next((r["why"] for r in results if NOT_KNOWN in r["why"]), None)
             if not self.ledger.move(plan["id"], status, (L.APPLYING,), why, held=(plan["id"], token)):
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
@@ -735,6 +916,8 @@ class RecoveryEngine:
             if self.clock() - self._looked > FRESH:
                 self._looked = self.clock()
                 state, why, _ = self._newer(policy, execution)
+                if self._kept is not None:
+                    self._looked = min(self._looked, self._read_at)
                 if state:
                     return "changed" if state == CONFLICTED else "unknown", why
             before = self.clock()
@@ -752,6 +935,7 @@ class RecoveryEngine:
             state, why = self._last_look(a, plan, policy, execution)
             if state == "unknown":
                 raise _NotNow(why)
+            self.refused = ""                               # the service answers again: what stops this lead now is its own
             if state == "done":
                 return "not_needed", why, wrote         # only refused tries came before, so someone else did it
             if state != "ready":
@@ -781,6 +965,7 @@ class RecoveryEngine:
                     self.destination.set_fields(plan["body"]["record"]["id"], {x["field"]: x["after"] for x in a["changes"]})
             except DestinationError as e:
                 said, self._said = mask(str(e), emails=True)[:200], e.detail       # the detail is shown, never stored
+                self.refused = e.kind
                 if e.ambiguous:
                     self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)
                     return (*self._verify(a, plan, policy, execution, sure=False), True)
@@ -848,7 +1033,7 @@ class RecoveryEngine:
         by_hand = f"Look at {' and '.join(LOOK_AT[x] for x in dict.fromkeys(('HubSpot', *(place(a['kind']) for a in plan['body']['actions']))))}, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
         try:
             policy = policies.load(plan["body"]["policy"]["path"])
-            execution = self.evidence(plan["body"]["workflow"]["execution_id"])
+            execution = self.lead(policy, self.evidence(plan["body"]["workflow"]["execution_id"]), plan["body"]["workflow"].get("item", ""))
         except (policies.PolicyError, EvidenceUnavailable) as e:
             raise DexraflowError(e.code, f"RP-{plan['id']} was interrupted, and it cannot be checked now: {e}", fix="Try again. If this stays so: " + by_hand) from e
         if policy.digest != plan["body"]["policy"]["digest"]:
@@ -875,8 +1060,11 @@ class RecoveryEngine:
                 outcome = "not_needed"
             elif not mine:
                 outcome, why = "not_attempted", "the earlier run stopped before this correction. Plan again for what is left"
-            elif state == "unknown":
-                outcome = "unverified"
+            elif state == "unknown":                # it can stay so for ever, after what a person changed. Our own mark still tells
+                ours = self._ours(a, plan) if once else None
+                outcome, why = (("recovered", f"found in {at} after an interruption. {NOT_KNOWN}: {why}") if ours else
+                                ("unresolved", f"the earlier run was interrupted, and {at} does not show the change") if ours is False and settled else
+                                ("unverified", why))
             elif state == "changed" and once and self._ours(a, plan):
                 outcome, why = "recovered", f"{NOT_ALONE[a['kind']]}: {why}"
             elif not settled:
@@ -888,8 +1076,8 @@ class RecoveryEngine:
                     self.ledger.finish_attempt(mine[-1]["id"], L.UNCERTAIN, why="interrupted")
             if outcome == "recovered" and mine[-1]["result"] == L.INTENT:
                 self.ledger.finish_attempt(mine[-1]["id"], L.ACCEPTED, why="confirmed after an interruption")
-            results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": False})
+            results.append({"label": a["label"], "outcome": outcome, "why": why + (f". If this stays so: {by_hand}" if outcome == "unverified" and settled else ""), "wrote": False})
             self._mark(plan, token, a["key"], {"recovered": RECOVERED, "not_needed": NONE, "not_attempted": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED),
-                                     CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
-                                     None if outcome == "not_attempted" else UNKNOWN, "" if outcome == "not_attempted" else why)
+                                     CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else None if outcome == "not_attempted" else
+                                     COMPLETE if outcome in ("recovered", "not_needed") and state != "unknown" else UNKNOWN, "" if outcome == "not_attempted" else why)
         return self._settle(plan, results, token)

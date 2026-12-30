@@ -6,7 +6,7 @@ and of the Slack message that tells your team about the lead.
 
 > **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
 > contacts. The Slack message was tested in one private Slack channel, and adding a lead in one
-> lemlist test campaign that could not send. Nobody has used it on real leads yet. See
+> lemlist test campaign that could not send, for one lead and for up to 100 in one execution. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)
@@ -17,6 +17,7 @@ and of the Slack message that tells your team about the lead.
 - [Add a missing lead to a lemlist campaign](#add-a-missing-lead-to-a-lemlist-campaign)
 - [Send a missing Slack message](#send-a-missing-slack-message)
 - [From detection to a verified repair](#from-detection-to-a-verified-repair)
+- [Several leads in one execution](#several-leads-in-one-execution)
 - [Get an alert when a step keeps failing](#get-an-alert-when-a-step-keeps-failing)
 - [Commands](#commands)
 - [What is guaranteed, and what is not](#what-is-guaranteed-and-what-is-not)
@@ -45,6 +46,7 @@ them. The cause in the workflow stays too: `dexraflow recovery report` lists wha
 ## What it can recover
 
 HubSpot contacts, one record per plan, and for the same lead one lemlist enrollment and one Slack message.
+An execution that handled [several leads](#several-leads-in-one-execution) gets one plan for each.
 
 | Situation | What Dexraflow does |
 |---|---|
@@ -57,7 +59,7 @@ HubSpot contacts, one record per plan, and for the same lead one lemlist enrollm
 | The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it. [How it works](#send-a-missing-slack-message) |
 
 **Not supported**, and reported as such: other destinations and objects, creating contacts,
-associations, emails, loops and steps that handled several items, looking into sub-workflows, test runs with
+associations, emails, several leads in one execution without `max_batch_size`, looking into sub-workflows, test runs with
 pinned data, anything n8n no longer has the data of.
 
 ## See it work, offline
@@ -107,6 +109,7 @@ Dexraflow may correct. It is separate from the promises Dexraflow checks, which 
 - [full-handoff.yaml](../../examples/recovery/full-handoff.yaml): properties, owner and task.
 - [slack-message.yaml](../../examples/recovery/slack-message.yaml): a property and a Slack message.
 - [lemlist-enrollment.yaml](../../examples/recovery/lemlist-enrollment.yaml): a property and a lemlist enrollment.
+- [batch-handoff.yaml](../../examples/recovery/batch-handoff.yaml): several leads in one execution.
 
 ```bash
 dexraflow recovery validate policy.yaml
@@ -127,6 +130,7 @@ dexraflow recovery validate policy.yaml
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
+| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. [How it works](#several-leads-in-one-execution) |
 | `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
 | `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
 | `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
@@ -305,6 +309,102 @@ What that plan wrote then stays unknown, so look at the contact first.
 The approver's name is the computer's user name or what `--by` says. It is a record, not a login:
 anyone who can run the command and read the keys can approve.
 
+## Several leads in one execution
+
+A workflow often gets a list of leads, and only some of them fail. Dexraflow then looks at each lead by itself:
+its own evidence, its own plan, its own result.
+
+> Tested with up to 100 made-up leads on a real n8n and test accounts of HubSpot, lemlist and Slack, see
+> [record 8](validation.md#record-8-batches-in-a-real-hubspot-lemlist-and-slack). Not used on real leads yet. Start with a few.
+
+n8n does not say what became of every lead. When the request for one item fails, n8n has usually sent the requests of
+the others too, keeps no result of any, and names only one that failed. So Dexraflow never takes a failed step to mean
+that every lead failed: it calls the others unknown, and reads HubSpot, lemlist and Slack for each.
+
+**Allow it in the policy.** Two settings, as in [batch-handoff.yaml](../../examples/recovery/batch-handoff.yaml):
+
+```yaml
+sources:
+  lead: Split leads                # the node that hands on one item for each lead
+subject:
+  correlation: lead.email          # the email address of each lead, in that node
+recovery:
+  max_batch_size: 200              # an execution with more leads is left to a person
+```
+
+Take the **first** node that hands on one item for each lead: outside of any loop, before the first one that writes, and
+before the workflow branches. What a branch that starts earlier did cannot be linked to a lead, and is left to a person. An execution with one lead works as before.
+
+```bash
+dexraflow recovery plan --execution-id 7001 --policy policy.yaml    # one plan for each lead, together RB-1
+dexraflow recovery reject RP-1003                                   # leave one lead out, if you want to
+dexraflow recovery approve RB-1                                     # shows every value, for every lead
+dexraflow recovery apply RB-1 --max-leads 5                         # start with a few
+dexraflow recovery apply RB-1                                       # go on with the rest
+```
+
+| A lead is | When | What happens |
+|---|---|---|
+| complete | Everything is there | Nothing |
+| recoverable | Something is proven missing | It gets a plan. What the plan cannot correct is under `not fixed`, and is left to a person |
+| with invalid data | A value is empty or outside the policy's limits, and nothing else can be corrected | Listed, with the reason |
+| in conflict | Someone changed the contact, or there are duplicates, and nothing else can be corrected | Listed. A person has to look |
+| not known | n8n and the services do not settle it | Listed, and never written to |
+
+- **The approval** covers exactly the plans that `approve RB-1` shows. If one is rejected or replaced in between, the code is
+  no longer right and you look again.
+- **One lead after the other.** Before each, the contact is read again, and n8n's later runs when that list is older than 10
+  seconds. A lead that changed, or that another command is working on, is passed over. The others go on.
+- **It stops by itself** when the cause is not the lead: a rejected key, a missing permission, a rate limit that does not
+  end, an outage, or three leads in a row that could not be done. The rest stays approved. A lead that could not be started
+  comes last in the next run.
+- **After a stop or a crash**, run `apply RB-1` again. Finished leads are skipped. What was sent and not verified is only read.
+  A lead that was interrupted half-way needs a new plan for what is left: run `plan` again. `PARTLY DONE` means that some
+  corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
+  such as a second message, or a contact that was deleted before the next `apply` could look at it again.
+- **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
+  HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
+- **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and
+  the contact's email address in HubSpot has to be the lead's own. After a Code node that sorts or filters, n8n's links can be
+  wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`
+  (or as `properties.email`), and the address of no other lead of the batch. So let a Code node hand the address on.
+- **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So are a lead that
+  n8n's links show to be in the list a second time without its address, or may be there a second time, for example because a step
+  before the list had its address twice, two leads that lead to the same contact, and a message whose `about` fits two leads,
+  such as their company.
+- **One row without an address can hold back a whole batch.** That is so when it is not known whose row it is, and it could be a
+  second one of a lead on the list: a Code node, or a node with "Execute Once" such as one lookup of all owners, comes before the
+  list together with a Merge, or with a loop that has two ways in or two ways back. Or a second list without addresses is put
+  behind the leads. Drop such rows before the Merge.
+- **A Merge that joins two different leads into one item**, by position or by a field that they share, mixes them in the workflow
+  itself. Dexraflow goes by the address that is left in the item, and cannot see that the rest is about somebody else.
+- **What the workflow does once for all leads** is never made for each: a node with "Execute Once", what comes after an
+  Aggregate or Summarize node, and a step beside the list that gets one item for all of them, or for several, such as one for each page.
+  The same holds for a task, an enrollment or a message of a step in front of the list.
+- **A lead that waited for a later round of a loop** counts as "should have run". n8n starts the next round only when the round
+  before hands something on. If a filter, an If or a lookup inside the loop can hand on nothing, the loop could have ended
+  without this lead, and n8n does not record that. Look at such a plan before you approve it.
+  The same holds when two ways lead into one loop and the workflow failed before the loop began: n8n would have let only the
+  first way's leads through it.
+- **Leads that never got to the list** cannot be seen there. When the workflow stopped before all of them did, for example in
+  the second branch of an If in front of it, nothing of that execution is proposed.
+  Items that a step in front of the list refused are counted by `detect`, `inspect` and `plan`, and shown again before the approval,
+  also when only one lead is left on the list: check in n8n that no lead is missing. The number is a
+  hint: when n8n's links do not say what became of an item, it can be too high, and in rare cases too low.
+- **Two items of one lead in the step a value comes from**, for example behind a Merge that puts two branches one after the other: when
+  they disagree, no value is taken.
+- **Take each value from the step that lists the leads, or from one after it.** A place in a list from before it, such as
+  `source.body.leads.0.score`, would be the first lead's for everyone, or for everyone on the same page, and is refused.
+- **`cancel RB-1`** stops every lead that was not started yet, also while `apply` runs. `reject RB-1` is only for plans that
+  still wait for a decision.
+- A task or a message that failed for a batch is proposed only for the lead that n8n names. For the others it may have been
+  made, so when it is not there a person has to look. If you can, set the step's "On Error" in n8n to **Continue**: then
+  n8n keeps a result for each lead, and the others go on.
+- **"Continue (using error output)"** also keeps a result for each lead, but one that fails leaves the main path there. Only
+  the step that failed is proposed for it. Whether the later steps were wanted is not known, so a person decides.
+- **A Slack message that n8n sent and that names two leads of the batch**, such as a lead and who referred it, counts only
+  for the one n8n's record names with Slack's id. For the other a person has to look.
+
 ## Get an alert when a step keeps failing
 
 Repairing a contact does not fix the workflow. To hear about a step that keeps failing, add
@@ -356,14 +456,17 @@ are still told.
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
 | `dexraflow recovery reject <plan>`, `cancel <plan>` | never | Turns it down, or withdraws the approval. `--reason` |
 | `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction, also the lemlist enrollment and the Slack message in it, and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
-| `dexraflow recovery status`, `history [<plan>]` | never | Counts and open plans, or every event |
+| `show`, `approve`, `reject`, `cancel`, `apply` with `RB-1` | only `apply` | The same for all plans of a [batch](#several-leads-in-one-execution). `apply RB-1 --max-leads <n>` starts at most that many |
+| `dexraflow recovery status`, `history [<plan> or <batch>]` | never | Counts and open plans, or every event |
 | `dexraflow recovery report` | never | Records repaired, what is still open, what to fix in n8n |
 | `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries, with their outcome and the reasons in their history, also those given with `--reason` |
 
 All but `demo` take `--json`.
 
 **Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
-4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found.
+4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found, or leads of a batch still waiting.
+`apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
+and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.
 
 ## What is guaranteed, and what is not
 
@@ -379,7 +482,8 @@ Guaranteed by the code, and tested:
 - The approver sees every value whole. One that is longer than 1000 characters, or that looks like a
   password or key, is not proposed.
 - An attempt is stored before it is sent. After a crash, `apply` only reads.
-- On one computer, two workers cannot correct the same record at the same time.
+- On one computer, two workers cannot correct the same record at the same time, also when both work on one batch.
+- In a batch, what fails for one lead changes nothing for another, and a lead that cannot be told from the others is never written to.
 - An empty search, a failed or malformed read, a missing scope or a cut-off list never counts as
   "missing".
 - A step that did not run counts as "missing" only when the workflow was certainly on its way to it. A
@@ -424,7 +528,7 @@ Not guaranteed:
 
 **What is stored**, until `recovery purge` removes the values, in the same local SQLite file as the rest of Dexraflow: ids, states, times,
 workflow and step names, error text with secrets masked, the approver's name, and for the properties in the policy the
-expected values and the ones HubSpot had. `inspect`, `detect` and `plan` all store them. The rest of
+expected values and the ones HubSpot had. For a lead of a batch also a hash of its address. `inspect`, `detect` and `plan` all store them. The rest of
 the payload is not stored. For a Slack message, its text and the values in it are stored too, but no other
 message of the channel. For lemlist, the address, the values in the policy and the names of the campaigns the
 person is in. HubSpot's own words about a refused write are shown, but not stored. Nothing is sent anywhere but to your n8n and HubSpot,
@@ -482,7 +586,16 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
 | "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |
-| "several items" | A step handled a batch | Repair by hand |
+| "several items" | A step handled a batch | Allow it with [`max_batch_size`](#several-leads-in-one-execution), or repair by hand |
+| "the policy allows 200" | The execution had more leads | Raise `max_batch_size` if that is right |
+| "is in a loop" | `subject.correlation` points into a loop, where leads that did not get there would be missing | Point it at the node before the loop |
+| "before all leads got to the step" | The workflow stopped while some leads were still on their way to the list | Point `subject.correlation` at an earlier node |
+| "was changed after it ran" | n8n keeps the results of the steps that worked, and somebody changed such a step, or a link into it, before the retry. They could now be read as another lead's | Repair this batch by hand. "Retry On Fail" and "On Error" can be changed without this |
+| "what comes after the step … was changed" | Somebody led a step that had already worked to another one before the retry, for example by turning an IF round. n8n does not run that step again, so its leads went the old ways | Repair by hand. A new step in between, or one beside it that leads nowhere else, is fine |
+| "are from another execution, which n8n does not name" | The run holds results of another one, and n8n shows nothing of that one, so what they were made with is not known | Repair this batch by hand |
+| "once for all leads" | The missing step runs one time for the whole batch | Repair by hand |
+| "leads to the same contact", "has the same `message.about`" | Two leads cannot be told apart in HubSpot, or in Slack | Repair by hand. For messages use the email address in `about` |
+| "has another email address in HubSpot than this lead" | n8n's link may lead to another lead, or someone changed the address | Repair by hand |
 | `DX303` | No valid approval | Plan and approve again |
 | `DX302` | The write guard | Add the account to `ALLOWED_WRITE_PORTALS`, the channel to `ALLOWED_WRITE_CHANNELS`, or the campaign to `ALLOWED_WRITE_CAMPAIGNS` |
 | `DX208` | Slack rejected the bot token | Copy it again into `SLACK_BOT_TOKEN` |

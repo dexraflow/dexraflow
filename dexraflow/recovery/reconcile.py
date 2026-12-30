@@ -13,8 +13,8 @@ from datetime import datetime, timedelta
 from ..errors import mask
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
-                    Change, Execution, FieldState, Finding, Message, Snapshot, Step, operation_key, place)
+from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
+                    Change, Execution, FieldState, Finding, Message, Snapshot, Step, at_path, operation_key, place)
 from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
@@ -57,7 +57,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
     if name not in execution.known_steps:
         raise Unresolved(f"this version of the workflow has no step named {name!r}", c.UNSUPPORTED)
     if step.state != REPORTED_SUCCESS:
-        raise Unresolved(f"the step {name!r}, which holds {ref.text()}, did not finish")
+        raise Unresolved(f"the step {name!r}, which holds {ref.text()}, did not finish", c.UNSUPPORTED)
     if step.batch:
         raise Unresolved(f"the step {name!r} handled several items, so Dexraflow cannot tell which belongs to which record", c.UNSUPPORTED)
     if not step.items:
@@ -67,11 +67,15 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
         if isinstance(here, dict) and part in here:
             here = here[part]
         elif isinstance(here, list) and part.isdigit() and int(part) < len(here):
+            if name in execution.common and len(here) > 1:
+                raise Unresolved(f"{ref.text()} is one place in a list that is for several leads. Take the value from the step that lists the leads, or from one after it", c.UNSUPPORTED)
             here = here[int(part)]
         else:
             raise Unresolved(f"{ref.text()} is not in the output of {name!r}")
     if here is None or here == "" or isinstance(here, (dict, list)):
         raise Unresolved(f"{ref.text()} is empty" if here in (None, "") else f"{ref.text()} is not a single value")
+    if any(at_path(item, ref.path) not in (None, "", here) for item in execution.twins.get(name, ())):
+        raise Unresolved(f"the step {name!r} has another value of {ref.text()} that can be this lead's too", c.UNSUPPORTED)
     return here
 
 
@@ -132,8 +136,8 @@ def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]
     return out
 
 
-def needed_fields(policy: Policy) -> list[str]:
-    return list(dict.fromkeys([f.name for f in policy.fields] + ([OWNER_FIELD] if policy.owner or policy.task else [])
+def needed_fields(policy: Policy, one_of_many: bool = False) -> list[str]:
+    return list(dict.fromkeys((["email"] if one_of_many else []) + [f.name for f in policy.fields] + ([OWNER_FIELD] if policy.owner or policy.task else [])
                               + (["email", OPTED_OUT] if policy.enrollment else [])
                               + [k for k, _ in policy.preconditions]))
 
@@ -168,6 +172,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         f.recoverable = state == INCOMPLETE and bool(known and known.recoverable)
         if step.error:
             f.evidence.append(f"n8n: {step.name!r} failed: {step.error.message}" + (f" (HTTP {step.error.http_status})" if step.error.http_status else ""))
+        elif step.state == UNKNOWN and execution.whole and execution.whole.step(step.name).state == FAILED:
+            f.evidence.append(f"n8n: {step.name!r} failed at another lead of the batch, and n8n does not say what became of this one")
         else:
             f.evidence.append({"NOT_EXECUTED": f"n8n: {step.name!r} did not run", REPORTED_SUCCESS: f"n8n: {step.name!r} reported success"}
                               .get(step.state, f"n8n: no reliable record of {step.name!r}"))
@@ -195,7 +201,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         match = destination.find(policy.subject_key, subject, policy.subject_property)
         if match.state == "one":
             out.object_id = match.object_id
-            snapshot = destination.read(match.object_id, needed_fields(policy))
+            snapshot = destination.read(match.object_id, needed_fields(policy, bool(execution.item)))
         if match.state != "one" or snapshot is None:
             why = match.why or "HubSpot has no such contact"
             out.subject_problem = why
@@ -206,6 +212,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
         return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail)
+
+    if execution.item and (snapshot.fields["email"].value or "").strip().casefold() != execution.address:       # n8n's links can be wrong. This is the proof
+        out.object_id, out.subject_problem = None, "the contact that n8n's record leads to has another email address in HubSpot than this lead"
+        return all_unknown(out.subject_problem)
+
+    if execution.same_contact:
+        return all_unknown("another lead of the batch leads to the same contact, so it is not clear which values it should have")
 
     owner = snapshot.fields.get(OWNER_FIELD)
     out.owner_id = owner.value or None if owner else None
@@ -224,8 +237,12 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         except Unresolved as e:
             out.findings.append(finding(kind, UNKNOWN, f"what should be there is not known: {e.why}", e.failure_class))
             continue
+        if kind == MESSAGE and execution.same_about:
+            out.findings.append(finding(kind, UNKNOWN, "another lead of the batch has the same `message.about`, so no message can say which of them it is about", c.UNSUPPORTED, expected=expected))
+            continue
         cls, ambiguous = c.classify_step(step, kind)
-        ambiguous |= execution.reuses_old_steps or any(c.classify_step(e.step(step.name), kind)[1] for e in execution.earlier)     # a retry inherits every doubt
+        ambiguous |= execution.reuses_old_steps or any(
+            c.classify_step(e.step(step.name), kind)[1] or e.step(step.name).batch and e.step(step.name).state == FAILED for e in execution.earlier)     # a retry inherits every doubt, and an error of several items is about one of them
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
         detail = ""
         try:
@@ -245,10 +262,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             if maybe:
                 f.evidence.append(f"please check: {maybe!r} " + ("failed" if maybe in execution.steps else "comes before it and did not run") +
                                   ", and had it returned nothing, the workflow would have ended there without this step")
-            if step.name not in execution.steps and step.name not in execution.due and not maybe:
+            together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
+                        or kind in CREATES and step.name in execution.common - execution.own)   # one message for several leads was refused
+            if together or step.name not in execution.steps and step.name not in execution.due and not maybe:
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                f.reason = f"{place(kind)} shows it is missing, but the workflow does this step once for all leads together, not for each" if together else f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
+                    f"it is a retry, and what comes after the step {execution.rerouted!r} was changed after it ran" if execution.rerouted else
                     f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
@@ -366,7 +386,7 @@ def _judge_enrollment(execution: Execution, step: Step, expected: dict[str, str]
     # A lost answer is no obstacle, because lemlist refuses a second one. A run that did add the lead is: then someone removed it.
     runs = (execution, *execution.earlier)
     chain = [e.step(step.name) for e in runs]
-    if execution.reuses_old_steps or any(c.added_lead(s) for s in chain) or any(c.lead_in(e, campaign, email) for e in runs) or any(e.retry_success_id not in (None, execution.id) for e in runs):
+    if execution.reuses_old_steps or any(c.added_lead(s) for s in chain) or any(c.lead_in(e.whole or e, campaign, email) for e in runs) or any(e.retry_success_id not in (None, execution.id) for e in runs):
         return UNKNOWN, "n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it", c.UNSUPPORTED, []
     if any(c.classify_step(s, ENROLL)[0] == c.DUPLICATE for s in chain):
         return UNKNOWN, "lemlist refused n8n's request, because the address was in use there already. A person has to look", c.DUPLICATE, []
@@ -423,18 +443,34 @@ def _about(says: str, value: str) -> str:
     return "yes" if alone and _mentions(says, value) else "maybe"
 
 
-def _is_it(m: Message, expected: dict[str, str], key: str) -> str:
+def _is_it(m: Message, expected: dict[str, str], key: str, others: set[str] | frozenset[str] = frozenset()) -> str:
     """Is this the message? "yes", "maybe" (a person has to look) or "". Only an app's message can be a "yes" by its
-    words: a person who writes the same ones may as well be asking where it is."""
+    words: a person who writes the same ones may as well be asking where it is. One that also names one of `others`, the
+    other leads of the batch, can be about that one."""
     if m.key == key or marker(key) in m.text:
         return "yes"
     says, text, about = _plain(m.text), _plain(expected["text"]), _plain(expected["about"])
     if text not in " ".join(says.split()):
         return ""
     if m.key or marker("") in m.text:        # Dexraflow's own, under another key: only its own line says who it is about
-        return "yes" if _plain(f"Lead: {expected['about']}") in says.split("\n") else ""
-    told = _about(re.sub(r"\s+".join(re.escape(w) for w in text.split()), "|", says), about)
+        return "yes" if _plain(f"Lead: {expected['about']}") == _own_line(says, text) else ""
+    rest = re.sub(r"\s+".join(re.escape(w) for w in text.split()), "|", says)
+    told = _about(rest, about)
+    if told == "yes" and any(x in rest and _about(rest, x) == "yes" for x in others):
+        told = "maybe"
     return "yes" if told == "yes" and m.by_app and _mentions(says, text) else "maybe" if told else ""
+
+
+def _own_line(says: str, text: str) -> str:
+    """The line in which Dexraflow says who its message is about: the first one after the policy's text. A policy can add another called Lead."""
+    lines = [x for x in says.split("\n") if x.startswith("lead: ")][sum(x.startswith("lead: ") for x in text.split("\n")):]
+    return lines[0] if lines else ""
+
+
+def _of_another(m: Message, expected: dict[str, str], execution: Execution) -> bool:
+    """Did Dexraflow send this about another lead of this batch? Its own line says who it is about."""
+    line, mine = _own_line(_plain(m.text), _plain(expected["text"])), {_plain(f"Lead: {x}") for x in (expected["about"], execution.address)}
+    return bool(m.key or marker("") in m.text) and line not in mine and line in execution.told_apart
 
 
 def _judge_message(execution: Execution, step: Step, expected: dict[str, str], channel: MessageDestination | None, key: str,
@@ -445,21 +481,27 @@ def _judge_message(execution: Execution, step: Step, expected: dict[str, str], c
     # What Slack told n8n, when this step says so: n8n's own node calls the id `message_timestamp`.
     said = step.items[0] if step.state == REPORTED_SUCCESS and len(step.items) == 1 else {}
     sent, where = str(said.get("message_timestamp") or said.get("ts") or ""), said.get("channel")
-    there = [m for m in messages if _is_it(m, expected, key) == "yes" or (sent and m.id == sent and where in (None, expected["channel"]))]
+    # One message that the workflow sends for all leads together names them all, and tells of each.
+    others = set() if step.name in execution.once else {x.removeprefix("lead: ") for x in execution.told_apart} - {_plain(expected["about"]), _plain(execution.address)}
+    two = step.name in execution.twins                       # then the one id that is known can be that of another message about this lead
+    there = [m for m in messages if _is_it(m, expected, key, others) == "yes" or (sent and not two and m.id == sent and where in (None, expected["channel"]))]
     if len(there) > 1:
         return CONFLICTED, f"the channel has {len(there)} such messages already", c.DUPLICATE, []
     if there:
         return COMPLETE, "the channel already has the message", "", []
     if sent and isinstance(where, str) and where != expected["channel"]:
         return UNKNOWN, f"n8n sent a message to the channel {where[:30]}, which is not the one in the policy", c.UNSUPPORTED, []
+    if sent and two:
+        return UNKNOWN, "n8n sent a message about this lead, but this step had several items, so it can have been another message. A person has to look", c.UNSUPPORTED, []
     if sent:
         return UNKNOWN, "n8n sent the message, and it is not in the channel now. Someone may have deleted it", c.UNSUPPORTED, []
     if ambiguous:
         return UNKNOWN, ("n8n may have sent the message, and the channel shows none that fits. "
                          "Sending it could tell people twice, so a person has to look"), c.AMBIGUOUS, []
-    if any(_is_it(m, expected, key) for m in messages):
+    if any(_is_it(m, expected, key, others) for m in messages):
         return UNKNOWN, "a message in the channel may already tell it, or be about another lead. A person has to look", c.UNSUPPORTED, []
     # Counted, because the approver has to know: one more of them after the approval stops the plan.
-    near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages)
+    # Not those Dexraflow sent about another lead of a batch: applying one lead would stop the approved plan of the next.
+    near = sum(bool(_about(_plain(f"{m.text}\n{m.quoted}"), _plain(expected["about"]))) for m in messages if not (execution.item and _of_another(m, expected, execution)))
     return INCOMPLETE, ("the channel has no such message, and n8n never got to send it"
                         + (f". Please check: {near} other message{'s' if near > 1 else ''} there mention{'' if near > 1 else 's'} this lead" if near else "")), "", [Change("message", None, expected["message"])]

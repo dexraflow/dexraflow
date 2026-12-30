@@ -1,22 +1,23 @@
 # Recovery: what exists, what is missing
 
-State of 2026-12-30. For the evidence behind each line see [validation.md](validation.md).
+State of 2026-12-30. The level of each capability, and the evidence behind it, is in [validation.md](validation.md#capabilities).
 
 ## Capabilities and gaps
 
 | Capability | State | Gap |
 |---|---|---|
 | Find failed n8n executions | Works | Polls. n8n does not list what it does not save |
-| Rebuild what each step did | Works | Loops and batches are recognised and left to a person. What happens inside a sub-workflow is not seen |
+| Rebuild what each step did | Works | Also for each lead of a batch, when the policy allows several. What happens inside a sub-workflow is not seen |
 | Check the outcome in HubSpot | Works | Contacts only |
 | Tell a lost answer from a failure | Works | |
-| Propose the smallest correction | Works | One contact per plan |
-| Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads |
+| Propose the smallest correction | Works | One contact per plan, one plan for each lead |
+| Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
-| Recover an outreach enrollment | Works in a real lemlist test campaign | No email was sent there. One campaign per policy |
-| Recover part of a batch | Missing | One item per step |
+| Recover an outreach enrollment | Works in a real lemlist test campaign | That is being in the campaign, not getting an email: none was sent there. One campaign per policy |
+| Tell a Slack channel that a step keeps failing | Counting and wording work in simulation | Sending was tried only with a stand-in, never in a real channel. It is not the message about a lead above, and nobody checks that it arrived |
+| Recover part of a batch | Works on test accounts of HubSpot, lemlist and Slack, with up to 100 leads | Not on real leads yet. A policy can allow 1000, one after the other. Loops, pages and merges in the workflow only in simulation |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
 | Evidence from Make, Zapier or others | Missing | n8n only |
 | Developer API or SDK | Missing | Command line only |
@@ -62,6 +63,12 @@ associations, emails, launching or removing a lead in lemlist, changing or resum
 - **A plan is about one HubSpot contact.** `Destination` in
   [destinations.py](../../dexraflow/recovery/destinations.py) speaks of fields, tasks and owners, and
   `MessageDestination` of messages, `OutreachDestination` of enrollments. The lead is always the contact's email.
+- **What n8n keeps about a batch is little.** When a step fails, it names one lead and keeps no result of the others. They
+  are read from the services. A task or a message that is not there is then left to a person, although it often was never sent.
+- **A batch is not faster than its leads.** They are done one after the other, by design: no more requests at once than for
+  one lead. 100 leads, 57 of them to recover, took 38 minutes on the test accounts, with five kills. About 10% of the requests ask again for
+  settings that did not change, such as the owners: they could be kept for one run. With 1,000 simulated leads, the plan took 3 requests to HubSpot for each lead, and a recovery with an owner, a task and
+  sometimes properties about 24.
 - **HubSpot has no conditional write.** A change in the moment between the last read and the write is
   overwritten.
 - **The simulator accepts what the real HubSpot may convert**, such as dates and multi-select values.
@@ -84,6 +91,6 @@ attempt that is stored before the request, and the read-back do not depend on n8
 |---|---|
 | 1. Existing recovery, proven | Done on a HubSpot test account. A pilot with real leads comes later |
 | 2. Several tools | Done on test accounts of HubSpot, lemlist and Slack, also in one recovery. One campaign and one channel per policy |
-| 3. Batches | One operation per item, with a key that identifies it, and partial results |
+| 3. Batches | Done on test accounts, with 10, 25 and 100 made-up leads. A pilot with real leads comes later |
 | 4. API and SDK | A login for approvers, a policy that is not a local file |
 | 5. Hosted pilot | A tenant on every row, another database, encrypted keys, an audit log that cannot be edited |

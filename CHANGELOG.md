@@ -20,6 +20,7 @@ All notable changes to this project are recorded here. The format follows
   - the follow-up task can be recovered after a retry in n8n that failed too
   - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
   - a follow-up task that was seen in HubSpot and is gone is not made again, also after the policy is renamed
+  - a lead whose data is fine is no longer reported as invalid data when an earlier n8n step failed
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
   - a task HubSpot accepted but does not list yet stays open instead of failed, and renaming the
@@ -45,6 +46,13 @@ All notable changes to this project are recorded here. The format follows
   - an approved plan with only a Slack message is closed when a person changes the contact after the approval
   - a Slack message is not sent when something before it in the plan is no longer right
   - `recovery purge` also removes the outcome of old plans and the reasons in their history
+- `dexraflow recovery` (experimental) can recover an execution that handled several leads. Each lead is looked at,
+  proposed, corrected and checked by itself: what worked for one is not written again, and what fails for one stops
+  none of the others. A policy allows it with `recovery.max_batch_size`; the default stays 1, and then nothing
+  changes. `plan` puts the plans together as `RB-1`, which `show`, `approve`, `reject`, `cancel` and `apply` accept.
+  `apply RB-1` stops by itself when the cause is not the lead, goes on after a stop or a crash, and takes `--max-leads`.
+  Tested with 10, 25 and 100 made-up leads on test accounts of HubSpot, lemlist and Slack, with the process killed on the way:
+  nothing was written twice. Not used on real leads yet.
 - `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
   A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
   again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one
@@ -55,7 +63,8 @@ All notable changes to this project are recorded here. The format follows
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
   ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads: eleven of
-  eleven passed in a real test campaign.
+  eleven passed in a real test campaign. `batch_lab.py` does it for one execution about 10, 25 or 100 leads, kills the process on the way, and has a
+  separate script without Dexraflow's code check every lead. All results are in one report: `docs/recovery/validation.md`.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

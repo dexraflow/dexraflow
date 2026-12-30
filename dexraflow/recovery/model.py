@@ -68,6 +68,18 @@ def when(value: Any) -> datetime | None:
     return at
 
 
+def at_path(value: Any, path: tuple[str, ...]) -> Any:
+    """What is there, or None."""
+    for part in path:
+        if isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return value
+
+
 def canonical(data: Any) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
 
@@ -97,6 +109,7 @@ class Step:
     credential_kind: str = ""
     retried: bool = False                # the tool may have tried it several times and kept only the last result
     several: bool = False                # it was handed several items, or is part of a loop, whatever its own output shows
+    by_item: bool = False                # FAILED only because an item it handed on has a field `error`: a request that failed, or a lead's own data
     opaque: bool = False                 # it can do several things inside, such as a sub-workflow: a failure does not say none was done
 
     @property
@@ -126,6 +139,9 @@ class Execution:
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    rerouted: str = ""                   # a step that ran before a retry, and whose results would go another way in the workflow of today: see `items.rerouted`
+    cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
+    looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items
     unsaved: str = ""                    # which executions of this workflow the tool was told not to keep, if any
@@ -135,6 +151,22 @@ class Execution:
     why_unreadable: str = ""
     pinned: bool = False                 # a test run: some output was typed in by hand
     fetched: bool = True                 # False: the tool did not hand out the detail this time, which says nothing about the workflow
+    raw: dict = field(default_factory=dict, repr=False, compare=False)        # the tool's own record, in memory only, to tell the leads of a batch apart
+    # For one lead of an execution that handled several. The other fields are then as that lead alone saw them.
+    item: str = ""                       # which lead: a digest of the address, never the address itself
+    address: str = ""                    # in memory only
+    position: int = 0                    # its place in the batch, from 1
+    once: set[str] = field(default_factory=set)               # steps the workflow does one time for all leads together
+    common: set[str] = field(default_factory=set)             # steps whose item is for several leads: a place in a list of theirs is not this lead's
+    own: set[str] = field(default_factory=set)                # those of them whose item has the address of this lead alone: only a list that was made of it later has more
+    twins: dict[str, list[dict]] = field(default_factory=dict, repr=False)    # step -> items without a known lead, one of which can be a second one of this lead
+    same_contact: bool = False           # another lead of the batch leads to the same contact
+    same_about: bool = False             # a message could not say which of two leads it is about
+    told_apart: set[str] = field(default_factory=set, repr=False)             # the line that says who a message is about, for every lead of the batch
+    of: int = 0                          # how many leads the batch has
+    whole: "Execution | None" = field(default=None, repr=False, compare=False)
+    leads: Any = field(default=None, repr=False, compare=False)               # of the whole execution: what `items.split` made of it
+    refused: dict[str, int] = field(default_factory=dict, repr=False, compare=False)     # of the whole execution, with a policy for batches: `Split.refused`, also when one lead or none is on the list
 
     @property
     def baseline(self) -> datetime | None:
@@ -242,6 +274,6 @@ class Finding:
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:
     """The same business operation always gets the same key: an execution seen twice, or its
-    n8n retry, is not a second operation."""
+    n8n retry, is not a second operation. In a batch each lead has its own, wherever it stands in the list."""
     root = execution.root_id or execution.retry_of or execution.id
-    return digest([account, execution.connector, execution.instance, execution.workflow_id, root, policy_name, kind])[:24]
+    return digest([account, execution.connector, execution.instance, execution.workflow_id, root, policy_name, kind, *([execution.item] if execution.item else [])])[:24]

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -167,16 +168,9 @@ def _handed(runs: dict, run: dict, feeds: list[tuple[str, int]]) -> int | None:
     return max((n for n in counts if n is not None), default=None)
 
 
-def _several(workflow: dict, runs: dict) -> set[str]:
-    """The steps that work on more than one record. One that failed has no output to count, and in
-    the first round of a loop every step has one item, so its own output does not tell."""
-    links = _links(workflow)
+def _looped(links: dict[str, list[list[str]]]) -> set[str]:
+    """The nodes that lead back to themselves."""
     after = {a: {b for out in outs for b in out} for a, outs in links.items()}
-    feeds: dict[str, list[tuple[str, int]]] = {}
-    for a, outs in links.items():
-        for i, out in enumerate(outs):
-            for b in out:
-                feeds.setdefault(b, []).append((a, i))
 
     def reach(start: str) -> set[str]:
         seen, queue = set(), list(after.get(start, ()))
@@ -186,10 +180,67 @@ def _several(workflow: dict, runs: dict) -> set[str]:
                 seen.add(n)
                 queue += after.get(n, ())
         return seen
-    inside = {n for n in after if n in reach(n)}                  # the nodes of a loop lead back to themselves
+    return {n for n in after if n in reach(n)}
+
+
+def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
+    seen, queue = set(), [start]
+    while queue:
+        n = queue.pop()
+        if n not in seen:
+            seen.add(n)
+            queue += [x for nexts in links.get(n, []) for x in nexts]
+    return end in seen
+
+
+def _cut(links: dict[str, list[list[str]]], runs: dict, nodes: dict[str, dict]) -> set[str]:
+    """The steps that something was still on its way to when the execution stopped. One error ends all of n8n's branches."""
+    feeds = [(b, a, i) for a, outs in links.items() for i, out in enumerate(outs) for b in out]
+    took = set()
+    for b, rows in runs.items():
+        for r in rows or []:
+            named = [s for s in r.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            took |= {(b, str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), int(s.get("previousNodeRun") or 0)) for s in named}
+            into = [] if named else [(a, i) for x, a, i in feeds if x == b]
+            if len(into) == 1:                      # after a crash n8n does not name it, but there is one way in
+                took |= {(b, *into[0], n) for n in range(len(runs.get(into[0][0]) or ()))}
+    way = {(b, a) for b, a, _ in feeds}
+    moved = {(b, a) for b, a, _, _ in took if (b, a) not in way}          # a retry with a workflow that was changed since: the runs are from before
+    new = {(b, a) for b, a in way if b not in runs and any(a == before and _leads(links, b, x) for x, before in moved)}
+    queue = [b for b, a, i in feeds if (b, a) not in new for n, r in enumerate(runs.get(a) or []) if (b, a, i, n) not in took and _put_out({a: [r]}, a, i) != 0]
+
+    def empty(name: str, output: int) -> bool:
+        """Has this loop handed on all it was given, so that no other round comes?"""
+        rows = runs.get(name) or []
+        if not rows or _loops(nodes.get(name, {}), output, 1):
+            return False
+        given = _handed(runs, rows[0], [])
+        return given is not None and sum(_put_out({name: [r]}, name, output) or 0 for r in rows) >= given
+
+    out: set[str] = set()
+    while queue:
+        b = queue.pop()
+        if b not in out:
+            out.add(b)
+            queue += [x for i, nexts in enumerate(links.get(b, [])) if not empty(b, i) for x in nexts]
+    return out
+
+
+def _several(workflow: dict, runs: dict, one: bool = False) -> set[str]:
+    """The steps that work on more than one record. `one`: these are the runs of a single lead, so a loop is no sign of others. One that failed has no output to count, and in
+    the first round of a loop every step has one item, so its own output does not tell."""
+    links = _links(workflow)
+    after = {a: {b for out in outs for b in out} for a, outs in links.items()}
+    feeds: dict[str, list[tuple[str, int]]] = {}
+    for a, outs in links.items():
+        for i, out in enumerate(outs):
+            for b in out:
+                feeds.setdefault(b, []).append((a, i))
+
+    inside = _looped(links)
     entries = [_handed(runs, r, feeds.get(n, [])) for n in inside for r in (runs.get(n) or [])[:1]
                if not any(isinstance(s, dict) and s.get("previousNode") in inside for s in r.get("source") or [])]
-    out = set() if entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
+    out = set() if one or entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
     for name, rows in runs.items():
         for r in rows:
             n = _handed(runs, r, feeds.get(name, []))
@@ -235,7 +286,7 @@ def _step(name: str, runs: list[dict]) -> Step:
     # "Continue on fail" reports success and puts the error in the output.
     failed = next((i["error"] for i in items if i.get("error")), None)
     if failed and step.state == REPORTED_SUCCESS:
-        step.state, step.error = FAILED, _error(failed)
+        step.state, step.error, step.by_item = FAILED, _error(failed), True
     return step
 
 
@@ -251,7 +302,15 @@ def _ended_by(nodes: dict[str, dict], runs: dict, steps: dict[str, Step]) -> str
     return ""
 
 
-def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
+def _loops(node: dict, output: int, else_: int) -> int:
+    """A loop hands every item it is given on to its rounds. When it ends, or whether it starts over, is another matter."""
+    if _kind(node) != "splitInBatches" or (_parameters(node).get("options") or {}).get("reset"):
+        return else_
+    return 0 if output == (1 if (node.get("typeVersion") or 3) >= 3 else 0) else else_
+
+
+def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: bool = False,
+         joins: Collection[tuple[str, str]] = ()) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """The nodes that did not run although the workflow was on its way to them when it stopped.
     Three groups: those certainly wanted; those behind a request that could also have returned
     nothing (with its name); and those behind a node that can choose not to go on, or did (with its
@@ -259,7 +318,11 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tup
 
     A node that ended well shows what it handed on, output by output: what follows an output with an
     item was next in line, what follows an empty one was not wanted. Of a node that failed or never
-    ran only its type tells. After one that may have ended the execution on purpose nothing was."""
+    ran only its type tells. After one that may have ended the execution on purpose nothing was.
+
+    `one`: these are the runs of one lead of a batch. A loop hands each of its items on, and "always
+    output data" says nothing: n8n adds the empty item only when no lead at all had a result.
+    `joins`: links over which one item for all leads comes to a step. They do not tell that it was wanted for this one."""
     if status == "success":
         return set(), {}, {}
     links = _links(workflow)
@@ -273,6 +336,8 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tup
         while queue:
             name, culprit = queue.pop()
             node, outputs = nodes.get(name, {}), links.get(name) or []
+            if one and node.get("alwaysOutputData"):
+                node = {**node, "alwaysOutputData": False}
             if node.get("disabled"):                    # n8n hands everything straight through, on the first output
                 outputs = outputs[:1]
                 likely = 0
@@ -280,20 +345,20 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str) -> tup
                 likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
             for i, nexts in enumerate(outputs):
                 gave = _gave(runs, name, i)
-                now = max(rank, likely if gave is None else 0 if gave else 2)
+                now = max(rank, (_loops(node, i, likely) if one else likely) if gave is None else 0 if gave else 2)
                 for after in nexts:
-                    if after not in steps and (after not in found or now < found[after][0]):
+                    if (name, after) not in joins and after not in steps and (after not in found or now < found[after][0]):
                         found[after] = now, name if now > rank else culprit
                         queues[now].append((after, found[after][1]))
     found = {n: x for n, x in found.items() if not nodes.get(n, {}).get("disabled")}
     return {n for n, (r, _) in found.items() if r == 0}, {n: who for n, (r, who) in found.items() if r == 1}, {n: who for n, (r, who) in found.items() if r == 2}
 
 
-def normalize(raw: dict, instance: str) -> Execution:
+def normalize(raw: dict, instance: str, one: bool = False, joins: Collection[tuple[str, str]] = ()) -> Execution:
     """One execution as the public API returns it -> `Execution`. One that is not in the
     documented shape is unreadable, which is never the same as "nothing happened"."""
     try:
-        return _normalize(raw, instance)
+        return _normalize(raw, instance, one, joins)
     except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError):
         try:
             started = when(raw.get("startedAt"))
@@ -303,7 +368,7 @@ def normalize(raw: dict, instance: str) -> Execution:
                          retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None, readable=False, why_unreadable="n8n sent it in a shape that is not the documented one")
 
 
-def _normalize(raw: dict, instance: str) -> Execution:
+def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str, str]]) -> Execution:
     workflow = raw.get("workflowData") if isinstance(raw.get("workflowData"), dict) else {}
     nodes = [n for n in workflow.get("nodes") or [] if isinstance(n, dict) and not n.get("disabled")
              and not str(n.get("type", "")).endswith(".stickyNote")]
@@ -314,7 +379,7 @@ def _normalize(raw: dict, instance: str) -> Execution:
                    status=status, created_at=when(raw.get("createdAt")), started_at=when(raw.get("startedAt")), stopped_at=when(raw.get("stoppedAt")),
                    retry_of=str(raw["retryOf"]) if raw.get("retryOf") else None,
                    retry_success_id=str(raw["retrySuccessId"]) if raw.get("retrySuccessId") else None,
-                   known_steps=[str(n.get("name")) for n in nodes])
+                   known_steps=[str(n.get("name")) for n in nodes], raw=raw)
     settings = workflow.get("settings") if isinstance(workflow.get("settings"), dict) else {}
     ex.unsaved = " and ".join(word for word, key in (("successful", "saveDataSuccessExecution"), ("failed", "saveDataErrorExecution")) if settings.get(key) == "none")
 
@@ -327,9 +392,11 @@ def _normalize(raw: dict, instance: str) -> Execution:
     runs = result.get("runData") if isinstance(result, dict) else None
     if isinstance(runs, dict):
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
-        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status)
+        ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one, joins)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
-        ex.several = _several(workflow, runs)
+        ex.several = _several(workflow, runs, one)
+        ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
+        ex.looped = _looped(_links(workflow))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
         for n in nodes:
@@ -352,7 +419,7 @@ def _normalize(raw: dict, instance: str) -> Execution:
         return unreadable("n8n did not return the workflow it ran")
     if status == "error" and not ex.steps:
         return unreadable("n8n says it failed, but kept no record of any step")
-    if any(_PLACEHOLDER in i for s in ex.steps.values() for i in s.items):
+    if any(i == {_PLACEHOLDER: True} for s in ex.steps.values() for i in s.items):
         return unreadable("n8n crashed, and kept only placeholders for what the steps produced "
                           "(turn on `Save execution progress` in the workflow's settings)")
     start = data.get("startData") if isinstance(data.get("startData"), dict) else {}
@@ -417,6 +484,8 @@ class N8nEvidence(EvidenceSource):
             body = r.json()
         except ValueError:
             body = None
+        except RecursionError as e:                     # Python 3.10 and 3.11 stop at about 1,000 levels
+            raise EvidenceUnavailable("n8n sent an execution whose data is nested too deep to be read") from e
         if not isinstance(body, dict):
             raise EvidenceUnavailable("n8n sent an answer that is not the documented JSON. Check that N8N_API_URL ends in /api/v1")
         return body
@@ -455,7 +524,10 @@ class N8nEvidence(EvidenceSource):
                 raise EvidenceUnavailable("n8n sent a list of executions without its rows")
             if not all(isinstance(r, dict) and str(r.get("id")).isdigit() for r in rows):
                 raise EvidenceUnavailable("n8n sent a list of executions with unreadable rows")
-            out.executions += [normalize(r, self.instance) for r in rows]
+            for r in rows:
+                e = normalize(r, self.instance)
+                e.raw = e.raw if e.retry_of else {}          # only the retries of one run are taken apart from a list. Up to 1,000 whole records would fill the memory
+                out.executions.append(e)
             cursor = body.get("nextCursor")
             if cursor and (cursor in seen or len(seen) >= MAX_PAGES):
                 raise EvidenceUnavailable("n8n repeated a page of the list of executions, or never ended it")

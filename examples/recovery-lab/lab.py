@@ -29,6 +29,7 @@ import requests
 from dexraflow.crm.hubspot import API, HubSpotCRM, HubSpotError
 from dexraflow.errors import DexraflowError
 from dexraflow.recovery import policy as policies
+from dexraflow.recovery.batch import Batches, counts
 from dexraflow.recovery.destinations import DestinationError
 from dexraflow.recovery.engine import RecoveryEngine
 from dexraflow.recovery.hubspot import HubSpotDestination
@@ -38,6 +39,7 @@ from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import Crash, SimHubSpot
 
 PORT = 5691
+MOST_REAL = 10                                      # leads in the batch, when HubSpot is the real one
 TITLE, COMPANY, SUBJECT = "Head of Testing", "Dexraflow test data", "Dexraflow test follow-up"
 STEPS = (("Create contact", "contact"), ("Update qualification", "qualify"), ("Assign owner", "owner"), ("Create follow-up task", "task"))
 BLOCKED = {3: ("missing downstream notification", "in a lab of its own: slack_lab.py"),
@@ -246,7 +248,8 @@ class Lab:
         return server
 
     # -- n8n ----------------------------------------------------------------------
-    def workflow(self, name: str, batch: bool = False, steps: tuple = STEPS, last: dict | None = None) -> None:
+    def workflow(self, name: str, batch: bool = False, steps: tuple = STEPS, last: dict | None = None, go_on: bool = False) -> None:
+        """`go_on`: n8n goes on after a request that fails. By default the first one ends the execution, for every lead."""
         def node(title: str, kind: str, version: float, **parameters: Any) -> dict:
             return {"id": title, "name": title, "type": f"n8n-nodes-base.{kind}", "typeVersion": version, "position": [200 * len(nodes), 0], "parameters": parameters}
 
@@ -254,7 +257,7 @@ class Lab:
             lead = "$json" if path == "contact" else "$('Score lead').item.json"
             contact = "null" if path == "contact" else "$('Create contact').item.json.id"
             return node(title, "httpRequest", 4.2, method="POST", url=f"http://127.0.0.1:{PORT}/{path}", sendBody=True, specifyBody="json",
-                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 60000})        # many leads at once wait for one HubSpot account
+                        jsonBody=f"={{{{ JSON.stringify({{lead: {lead}, contact: {contact}}}) }}}}", options={"timeout": 60000 * (5 if go_on else 1)})        # many leads at once wait for one HubSpot account
         path, nodes = f"dxlab-{name}-{self.run}", []
         nodes.append({**node("Webhook", "webhook", 2, httpMethod="POST", path=path, responseMode="onReceived", options={}), "webhookId": path})
         if batch:
@@ -262,7 +265,7 @@ class Lab:
         else:
             nodes.append(node("Score lead", "set", 3.4, mode="raw", jsonOutput="={{ JSON.stringify($json.body) }}", options={}))
         for title, step in steps:
-            nodes.append(call(title, step))
+            nodes.append(call(title, step) | ({"onError": "continueRegularOutput"} if go_on else {}))
         if last:
             nodes.append({**last, "position": [200 * len(nodes), 0]})
         made = requests.post(f"{self.n8n}/workflows", headers=self.admin, timeout=30, json={
@@ -284,9 +287,9 @@ class Lab:
     def lead(self, tag: str, **more: str) -> dict:
         return {"email": f"dxlab-{self.leads}-{tag}@example.com", "title": TITLE, "company": COMPANY, "region": "emea", **more}
 
-    def ended(self, want: int, name: str = "handoff") -> dict[str, list[dict]]:
+    def ended(self, want: int, name: str = "handoff", minutes: int = 3) -> dict[str, list[dict]]:
         """Every ended execution by the lead it was about, oldest first."""
-        for _ in range(720):
+        for _ in range(240 * minutes):
             r = requests.get(f"{self.n8n}/executions", headers={"X-N8N-API-KEY": self.reader}, timeout=30,
                              params={"workflowId": self.workflows[name], "limit": 100, "includeData": "true"})
             rows = r.json()["data"]
@@ -294,7 +297,7 @@ class Lab:
                 break
             time.sleep(0.25)
         else:
-            raise SystemExit(f"Only {len(rows)} of {want} executions of the {name} workflow ended in three minutes")
+            raise SystemExit(f"Only {len(rows)} of {want} executions of the {name} workflow ended in {minutes} minutes")
         out: dict[str, list[dict]] = {}
         for e in reversed(rows):
             body = e["data"]["resultData"]["runData"]["Webhook"][0]["data"]["main"][0][0]["json"]["body"]
@@ -328,7 +331,10 @@ class Case:
         folder.mkdir(exist_ok=True)
         self.path, self.db = folder / "policy.yaml", folder / "ledger.db"
         if not self.path.exists():
-            self.path.write_text(POLICY.format(workflow=lab.workflows[name], owner=lab.owner, company=COMPANY), encoding="utf-8")
+            text = POLICY.format(workflow=lab.workflows[name], owner=lab.owner, company=COMPANY)
+            if name == "batch":                     # the step that hands on one item for each lead
+                text = text.replace("lead: Webhook", "lead: Score lead").replace("lead.body.email", "lead.email").replace("max_attempts", "max_batch_size: 1000\n  max_attempts")
+            self.path.write_text(text, encoding="utf-8")
 
     def engine(self, writes: bool = True) -> RecoveryEngine:
         return RecoveryEngine(N8nEvidence(self.lab.n8n, self.lab.reader), HubSpotDestination(self.lab.crm(self.tap), read_only=not writes), Ledger(self.db))
@@ -436,10 +442,51 @@ def newer_execution(lab: Lab) -> tuple:
 
 
 def batch(lab: Lab) -> tuple:
-    x = lab.case("s11", "batch")
-    seen = x.look()
-    assert not any(v.startswith("VERIFIED") for v in seen.values()), seen
-    return x, "a step that handled several leads is reported as not supported, and nothing is proposed", "; ".join(seen.values())
+    """One execution about several leads. The update of the second and fourth is refused: n8n names only the second."""
+    x, policy_leads = lab.case("s11", "batch"), [lab.lead(f"b{i}")["email"] for i in range(lab.a.batch)]
+    n, ids = len(policy_leads), [lab.contacts[e] for e in policy_leads]
+
+    def states() -> list:
+        out = []
+        for x.contact in ids:
+            out.append(x.state())
+        x.contact = ""
+        return out
+
+    def propose() -> dict:
+        many = Batches(x.engine(False))
+        found = many.engine.survey(policies.load(x.path), x.execution)
+        made = many.propose(policies.load(x.path), found)[0]
+        assert made, counts(found)
+        many.approve(made["id"], "Lab", many.code(made)[0][:12])
+        return made | {"written": sum(f.kind == "update_contact_properties" and f.verification == "VERIFIED_COMPLETE" for r in found for f in r.findings)}
+    first = propose()
+    assert first["written"] == n - 2 and len(first["plans"]) == n, first
+    lab.relay_crm.write("PATCH", f"{API}/crm/v3/objects/contacts/{ids[3]}", action="lab", json={"properties": {"jobtitle": "Changed meanwhile"}})
+    x.tap.trouble = "crash"
+    try:
+        Batches(x.engine()).apply(first["id"])
+        raise AssertionError("the crash did not happen")
+    except Crash:
+        pass
+    began = time.monotonic()
+    r = Batches(x.engine()).apply(first["id"])          # goes on after the crash
+    seconds = time.monotonic() - began
+    status = [row["status"] for row in r["rows"]]
+    assert status[3] == "invalidated" and status.count("recovered") == n - 2 and not r["stopped"], (status, r["stopped"])
+    second = propose()                                  # what is left: the first lead's task, and the owner and the task of the changed contact
+    assert len(second["plans"]) == 2, second
+    Batches(x.engine()).apply(second["id"])
+    want = [DONE] * n
+    want[3] = ("Changed meanwhile", None, "ours", [SUBJECT])
+    writes = 2 * n + 1                                  # an owner and a task for each, and the properties of the second
+    assert states() == want and x.tap.writes == writes, (states(), x.tap.writes)
+    again = Batches(x.engine()).apply(first["id"])["rows"] + Batches(x.engine()).apply(second["id"])["rows"]
+    assert not again and x.tap.writes == writes
+    return x, "each lead is recovered by itself: what worked is not written again, a person's change is kept, and a crash stops no other lead", (
+        f"{n} leads, n8n named one failure of two. HubSpot showed {first['written']} updates that had worked. After a crash the next apply went on, "
+        f"and stopped only for the lead a person had changed. A second batch did what was left. {writes} writes in all, none twice; a further apply wrote nothing. "
+        f"{seconds / (n - 1):.1f} s for each lead")
 
 
 def wrong_hubspot_key(lab: Lab, x: Case) -> str:
@@ -560,6 +607,7 @@ def main() -> int:
     p.add_argument("--account", default="", help="the HubSpot test account to write to; needed with --hubspot real")
     p.add_argument("--owner", default="", help="the HubSpot owner id the test contacts get; needed with --hubspot real, as that person can be notified")
     p.add_argument("--contacts", type=Path, help="the .cleanup.json of a run that broke off: use its contacts and make no new ones")
+    p.add_argument("--batch", type=int, default=5, metavar="N", help=f"leads in the batch of scenario 11, from 5. At most {MOST_REAL} with --hubspot real")
     p.add_argument("--n8n-version", default="not stated")
     p.add_argument("--out", type=Path, default=Path("recovery-lab-results.json"))
     a = p.parse_args()
@@ -569,6 +617,8 @@ def main() -> int:
         only_a_test_account(p, a)
         if a.contacts and not a.contacts.is_file():
             p.error("--contacts must name the .cleanup.json file of an earlier run")
+    if not 5 <= a.batch <= (MOST_REAL if a.hubspot == "real" else 1000):
+        p.error("--batch is out of range")
     lab = Lab(a)
     if lab.real:                                    # before the first write: without this list nothing starts
         try:
@@ -588,9 +638,9 @@ def main() -> int:
             lead = lab.lead(f"s{n:02}", **({"company": "Not on the list"} if n == 15 else {}))
             lab.faults[(lead["email"], step)] = fault
             lab.fire(lead)
-        three = [lab.lead(f"b{i}") for i in range(3)]
-        lab.faults[(three[1]["email"], "qualify")] = 429
-        lab.fire({"leads": three}, "batch")
+        many = [lab.lead(f"b{i}") for i in range(a.batch)]
+        lab.faults[(many[1]["email"], "qualify")], lab.faults[(many[3]["email"], "qualify")] = 429, 503
+        lab.fire({"leads": many}, "batch")
         lab.ran = {"handoff": lab.ended(lab.fired), "batch": lab.ended(1, "batch")}
         ended = time.monotonic()
         print(f"n8n ran {lab.fired + 1} executions.", flush=True)
@@ -605,7 +655,7 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001  one broken scenario must not hide the others
                 row |= {"result": "fail", "observed": f"{type(e).__name__}: {str(e)[:400]}"}
             return row | {"seconds": round(time.monotonic() - began, 1)}
-        lost = {6, 7}
+        lost = {6, 7, 11}                           # in 11 nothing is known of the leads n8n does not name
         with ThreadPoolExecutor(6) as pool:
             rows = list(pool.map(one, [n for n in SCENARIOS if n != 10 and n not in lost]))
             lab.fired -= 1                          # scenario 14 deleted one
@@ -626,7 +676,7 @@ def main() -> int:
     rows.sort(key=lambda r: r["scenario"])
     report = {"date": datetime.now(timezone.utc).isoformat(timespec="seconds"), "commit": commit, "n8n": {"real": True, "version": a.n8n_version},
               "hubspot": {"real": lab.real, "environment": "developer test account" if lab.real else "simulated in this process"},
-              "verification": "job title, company, owner and tasks read from HubSpot after each scenario, except 11, where no single contact belongs to the plan", "scenarios": rows, "comparison": comparison}
+              "verification": "job title, company, owner and tasks read from HubSpot after each scenario, in 11 for every lead", "scenarios": rows, "comparison": comparison}
     a.out.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     for r in rows:
         print(f"{r['scenario']:>3} {r['result']:<8} {r['name']} ({r.get('seconds', 0)} s): {r['observed'][:170]}")

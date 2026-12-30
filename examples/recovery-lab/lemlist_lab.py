@@ -39,6 +39,7 @@ from dexraflow.testing.recovery_sim import Crash, SimLemlist
 from lab import COMPANY, STEPS, TITLE, Case, Lab, refused
 
 ADD, LIMIT, OURS = "Add to campaign", 12, re.compile(r"dxlab-\d+-[a-z]\d+@example\.com", re.I)
+LIST = "/v2/unsubscribes/variables/"
 
 POLICY = """policy: dxlab_enrollment
 version: 1
@@ -87,6 +88,9 @@ class Simulated(SimLemlist):
                 self.unsubscribed.add(m[3])
                 self.contacts[m[3]]["fields"]["unsubEmail"] = True
             return FakeResponse(200, {"_id": lead["_id"]})
+        if method == "POST" and (m := re.fullmatch(r"/api/v2/unsubscribes/variables/(.+)", path)):
+            self.unsubscribed.add(m[1])
+            return FakeResponse(200, {"_id": "uns_1", "value": m[1], "source": "api"})
         return super().answer(method, path, kw)
 
 
@@ -95,7 +99,7 @@ class OneCampaign:
 
     def __init__(self, base: Any, campaign: str, note: Path, pause: float = 0):
         self.base, self.campaign, self.note, self.pause = base, campaign, note, pause
-        self.tried, self.lock, self.last, self.open = 0, threading.Lock(), 0.0, False
+        self.tried, self.most, self.lock, self.last, self.open = 0, LIMIT, threading.Lock(), 0.0, False
         self.emails: set[str] = set()
         self.made: dict[str, str] = {}          # lead id -> address
 
@@ -111,10 +115,14 @@ class OneCampaign:
                 who = re.fullmatch(r"/(?:leads|v2/unsubscribes/variables)/(.+)", path) or path == "/contacts" and (path, str(kw["params"]["idsOrEmails"]))
                 must(path in ("/team", here, f"{here}/settings", f"{here}/sequences", f"{here}/leads/") or who and (OURS.fullmatch(who[1]) or who[1].lower() == "example.com"),
                      "the lab only reads its own campaign and leads")
+            elif method == "POST" and path.startswith(LIST):
+                must(self.open and OURS.fullmatch(path.removeprefix(LIST)), "the lab only puts its own made-up addresses on the unsubscribe list")
+                self.emails.add(path.removeprefix(LIST))
+                self.keep()
             elif method == "POST":
                 must(self.open, "the campaign was not checked yet")
                 must(path == f"{here}/leads/" and OURS.fullmatch(str(body.get("email"))), "the lab only adds its own made-up leads to its own campaign")
-                must(self.tried < LIMIT, f"the lab adds at most {LIMIT} leads")
+                must(self.tried < self.most, f"the lab adds at most {self.most} leads")
                 self.tried += 1
                 self.emails.add(body["email"])
                 self.keep()                     # before the request: the list has to survive a lost answer
@@ -123,7 +131,7 @@ class OneCampaign:
             time.sleep(max(0, self.last + self.pause - time.monotonic()))
             self.last = time.monotonic()
             r = self.base.request(method, url, **kw)
-            if method == "POST" and r.status_code == 200:
+            if method == "POST" and not path.startswith(LIST) and r.status_code == 200:
                 self.made[str(r.json()["_id"])] = body["email"]
                 self.keep()
         return r

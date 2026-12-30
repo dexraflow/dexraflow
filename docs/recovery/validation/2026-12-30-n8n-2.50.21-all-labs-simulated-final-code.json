@@ -1,0 +1,362 @@
+{
+ "commit": "v0.4.0-64-gc891bc5",
+ "n8n": {
+  "real": true,
+  "version": "2.50.21"
+ },
+ "hubspot, lemlist and slack": "simulated",
+ "labs": {
+  "one lead, HubSpot": {
+   "date": "2026-12-30T13:47:05+00:00",
+   "scenarios": [
+    {
+     "scenario": 1,
+     "name": "missing CRM qualification",
+     "result": "pass",
+     "expected": "the missing title, company, owner and task are proposed, written once and read back",
+     "observed": "recovered with 3 write(s), read back; a second apply wrote nothing"
+    },
+    {
+     "scenario": 2,
+     "name": "missing owner",
+     "result": "pass",
+     "expected": "only the owner and the task are written, not the properties that worked",
+     "observed": "recovered with 2 write(s), read back; a second apply wrote nothing"
+    },
+    {
+     "scenario": 3,
+     "name": "missing downstream notification",
+     "result": "blocked",
+     "observed": "in a lab of its own: slack_lab.py"
+    },
+    {
+     "scenario": 4,
+     "name": "missing outreach enrollment",
+     "result": "blocked",
+     "observed": "in a lab of its own: lemlist_lab.py"
+    },
+    {
+     "scenario": 5,
+     "name": "duplicate enrollment",
+     "result": "blocked",
+     "observed": "in a lab of its own: lemlist_lab.py"
+    },
+    {
+     "scenario": 6,
+     "name": "lost successful response",
+     "result": "pass",
+     "expected": "HubSpot shows that the write arrived, so it is not repeated",
+     "observed": "properties: VERIFIED_COMPLETE: HubSpot already has every expected value; recovered with 2 write(s), read back; a second apply wrote nothing"
+    },
+    {
+     "scenario": 7,
+     "name": "lost unsuccessful response",
+     "result": "pass",
+     "expected": "after the settle time HubSpot shows nothing, so the write is proposed",
+     "observed": "recovered with 3 write(s), read back; a second apply wrote nothing"
+    },
+    {
+     "scenario": 8,
+     "name": "worker crash",
+     "result": "pass",
+     "expected": "after a crash right behind the first write, the next apply only reads",
+     "observed": "first write found in HubSpot, nothing sent again, plan failed: the rest needs a new plan"
+    },
+    {
+     "scenario": 9,
+     "name": "concurrent manual update",
+     "result": "pass",
+     "expected": "a change between approval and apply is kept",
+     "observed": "refused, DX303: RP-1001 no longer fits: jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    },
+    {
+     "scenario": 10,
+     "name": "newer workflow execution",
+     "result": "pass",
+     "expected": "a later execution about the same contact stops the plan, while it runs and after it",
+     "observed": "while it ran: refused, DX303: RP-1001 no longer fits: execution 934 is later and about the same contact. Look at that one instead; after it: CONFLICTED: execution 934 is later and about the same contact. Look at that one instead"
+    },
+    {
+     "scenario": 11,
+     "name": "batch failure",
+     "result": "pass",
+     "expected": "each lead is recovered by itself: what worked is not written again, a person's change is kept, and a crash stops no other lead",
+     "observed": "5 leads, n8n named one failure of two. HubSpot showed 3 updates that had worked. After a crash the next apply went on, and stopped only for the lead a person had changed. A second batch did what was left. 11 writes in all, none twice; a further apply wrote nothing. 0.0 s for each lead"
+    },
+    {
+     "scenario": 12,
+     "name": "missing or invalid credentials",
+     "result": "pass",
+     "expected": "a 401 in n8n is recovered with Dexraflow's own key; a wrong key of Dexraflow's stops it",
+     "observed": "n8n's own 401: recovered with 3 write(s), read back; a second apply wrote nothing. A wrong n8n key: refused, DX206: n8n rejected the API key (HTTP 401)"
+    },
+    {
+     "scenario": 13,
+     "name": "rate limiting",
+     "result": "pass",
+     "expected": "a refused write is tried once more after the wait HubSpot asks for",
+     "observed": "429, then recovered with 3 accepted writes"
+    },
+    {
+     "scenario": 14,
+     "name": "missing execution history",
+     "result": "pass",
+     "expected": "without n8n's record nothing is proposed",
+     "observed": "refused, DX603: n8n does not have that execution. It may have been pruned, never saved, or belong to another project"
+    },
+    {
+     "scenario": 15,
+     "name": "policy violation",
+     "result": "pass",
+     "expected": "a value outside the policy's limits is never proposed",
+     "observed": "UNKNOWN: what should be there is not known: source.company is not one of the values the policy allows"
+    },
+    {
+     "scenario": 16,
+     "name": "concurrent recovery workers",
+     "result": "pass",
+     "expected": "of four workers one writes",
+     "observed": "3 writes in all: ['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503']"
+    },
+    {
+     "scenario": 17,
+     "name": "cross-tenant isolation",
+     "result": "blocked",
+     "observed": "Dexraflow has no tenants. One installation serves one HubSpot account"
+    },
+    {
+     "scenario": 18,
+     "name": "provider unavailable during verification",
+     "result": "pass",
+     "expected": "a write that cannot be read back is not called recovered",
+     "observed": "first applying; after HubSpot was back, read without another write, plan failed"
+    }
+   ]
+  },
+  "Slack messages": {
+   "date": "2026-12-30T13:48:08+00:00",
+   "scenarios": [
+    {
+     "scenario": "t01",
+     "name": "a failed update kept the message from being sent",
+     "result": "pass",
+     "expected": "the fields are repaired first, then the message is sent once; without the channel in the guard nothing is written",
+     "observed": "guard empty: refused, DX302: Write refused (send_channel_message): the Slack channel the channel is not in ALLOWED_WRITE_CHANNELS; then recovered, 1 message, word for word as approved, with its id in the metadata; a second apply posted nothing"
+    },
+    {
+     "scenario": "t02",
+     "name": "Slack refused n8n's message",
+     "result": "pass",
+     "expected": "n8n's own Slack node was refused by Slack (made-up token), so the message is sent once",
+     "observed": "n8n recorded: Slack error response: \"invalid_auth\"; recovered, 1 message"
+    },
+    {
+     "scenario": "t03",
+     "name": "n8n's message arrived, its answer was lost",
+     "result": "pass",
+     "expected": "n8n's message arrived although its answer was lost, so nothing is sent",
+     "observed": "VERIFIED_COMPLETE: the channel already has the message"
+    },
+    {
+     "scenario": "t04",
+     "name": "n8n's message was lost",
+     "result": "pass",
+     "expected": "n8n may have sent it and the channel shows nothing: a person has to look, also after the settle time",
+     "observed": "UNKNOWN: n8n may have sent the message, and the channel shows none that fits. Sending it could tell people twice, so a person has to look"
+    },
+    {
+     "scenario": "t05",
+     "name": "the answer to Dexraflow's post is lost",
+     "result": "pass",
+     "expected": "Slack's answer to Dexraflow is lost: the message is found by its id and not sent again",
+     "observed": "first apply recovered, second recovered, 1 message"
+    },
+    {
+     "scenario": "t06",
+     "name": "crash right after the post",
+     "result": "pass",
+     "expected": "after a crash right behind the post, the next apply only reads",
+     "observed": "recovered, 1 message"
+    },
+    {
+     "scenario": "t07",
+     "name": "four workers at once",
+     "result": "pass",
+     "expected": "of four workers one posts",
+     "observed": "['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503'], 1 message"
+    },
+    {
+     "scenario": "t08",
+     "name": "a mention and a link in a value",
+     "result": "pass",
+     "expected": "a mention and a labelled link in a value arrive as plain characters",
+     "observed": "recovered, 1 message. Slack stored: Region: &lt;!here&gt; &amp; &lt;<https://example.com>|click here&gt;"
+    },
+    {
+     "scenario": "t09",
+     "name": "the message was deleted",
+     "result": "pass",
+     "expected": "a message that was deleted is not sent again, also when its thread keeps a placeholder",
+     "observed": "Slack shows ['tombstone'] in its place; UNKNOWN: n8n sent the message, and it is not in the channel now. Someone may have deleted it"
+    },
+    {
+     "scenario": "t10",
+     "name": "Dexraflow's own request never arrives",
+     "result": "pass",
+     "expected": "Dexraflow's own request is lost: it is not called recovered, and not sent a second time",
+     "observed": "first apply unresolved, second refused, DX303, no message"
+    }
+   ]
+  },
+  "lemlist leads": {
+   "date": "2026-12-30T13:49:12+00:00",
+   "scenarios": [
+    {
+     "scenario": "l01",
+     "name": "a failed update kept the lead from being added",
+     "result": "pass",
+     "expected": "the fields are repaired first, then the lead is added once; without the campaign in the guard nothing is written",
+     "observed": "guard empty: refused, DX302: Write refused (enroll_in_campaign): the lemlist campaign the campaign is not in ALLOWED_WRITE_CAMPAIGNS; then recovered after 1 apply, 1 lead; a second apply added nothing"
+    },
+    {
+     "scenario": "l02",
+     "name": "lemlist refused n8n's request",
+     "result": "pass",
+     "expected": "n8n's own lemlist node was refused by lemlist (made-up key), so the lead is added once",
+     "observed": "n8n recorded: Authorization failed - please check your credentials; recovered, 1 lead"
+    },
+    {
+     "scenario": "l03",
+     "name": "n8n's request arrived, its answer was lost",
+     "result": "pass",
+     "expected": "n8n's request arrived although its answer was lost, so nobody is added",
+     "observed": "VERIFIED_COMPLETE: the lead is in the campaign"
+    },
+    {
+     "scenario": "l04",
+     "name": "n8n's request was lost",
+     "result": "pass",
+     "expected": "n8n's request never arrived: added once after the settle time, because lemlist refuses a second one",
+     "observed": "recovered, 1 lead"
+    },
+    {
+     "scenario": "l05",
+     "name": "the answer to Dexraflow's request is lost",
+     "result": "pass",
+     "expected": "lemlist's answer to Dexraflow is lost: the lead is found by its mark and not added again",
+     "observed": "recovered after 1 apply, 1 request, 1 lead"
+    },
+    {
+     "scenario": "l06",
+     "name": "crash right after the request",
+     "result": "pass",
+     "expected": "after a crash right behind the request, the next apply only reads",
+     "observed": "recovered, 1 request, 1 lead"
+    },
+    {
+     "scenario": "l07",
+     "name": "four workers at once",
+     "result": "pass",
+     "expected": "of four workers one adds the lead",
+     "observed": "['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503'], 1 request, 1 lead"
+    },
+    {
+     "scenario": "l08",
+     "name": "a person removed the lead",
+     "result": "pass",
+     "expected": "a lead that a person removed is not put back",
+     "observed": "UNKNOWN: n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it"
+    },
+    {
+     "scenario": "l09",
+     "name": "the address in capitals",
+     "result": "pass",
+     "expected": "a lead that is there in small letters is found, although the workflow wrote capitals",
+     "observed": "VERIFIED_COMPLETE: the lead is in the campaign"
+    },
+    {
+     "scenario": "l10",
+     "name": "the person opted out",
+     "result": "pass",
+     "expected": "somebody who opted out in lemlist is not added",
+     "observed": "CONFLICTED: the contact is unsubscribed in lemlist, so the lead is not added"
+    },
+    {
+     "scenario": "l11",
+     "name": "Dexraflow's own request never arrives",
+     "result": "pass",
+     "expected": "Dexraflow's own request is lost: it is not called recovered, and not sent a second time",
+     "observed": "['unresolved', 'refused, DX303'], no lead"
+    }
+   ]
+  },
+  "HubSpot, lemlist and Slack": {
+   "date": "2026-12-30T13:49:17+00:00",
+   "scenarios": [
+    {
+     "scenario": "a01",
+     "name": "everything is missing, on the command line",
+     "result": "pass",
+     "expected": "plan, approve and apply on the command line: contact, owner, task, lead and message, each once; with one of the three guards empty nothing is written anywhere",
+     "observed": "refused before the approval, and three times for an empty guard, with DX302; then 5 of 5 recovered with 1 plan(s); a second apply wrote nothing"
+    },
+    {
+     "scenario": "a02",
+     "name": "only the lead and the message are missing",
+     "result": "pass",
+     "expected": "HubSpot is right already, so only the lead and the message are written",
+     "observed": "recovered; writes: lemlist, Slack"
+    },
+    {
+     "scenario": "a03",
+     "name": "lemlist's answer is lost half-way",
+     "result": "pass",
+     "expected": "lemlist's answer is lost half-way: the lead is found by its mark, and only then the message is sent",
+     "observed": "recovered; writes: HubSpot, HubSpot, HubSpot, lemlist, Slack"
+    },
+    {
+     "scenario": "a04",
+     "name": "crash between lemlist and Slack",
+     "result": "pass",
+     "expected": "a crash between lemlist and Slack: the next apply only reads, and a new plan has only the message",
+     "observed": "first plan failed, the lead was found; second plan recovered with 1 message"
+    },
+    {
+     "scenario": "a05",
+     "name": "lemlist refuses half-way",
+     "result": "pass",
+     "expected": "lemlist refuses the lead: nobody is told about a lead that is not there, and a new plan has only what is left",
+     "observed": "first plan failed, no message; second plan recovered"
+    },
+    {
+     "scenario": "a06",
+     "name": "a person changed the contact after the approval",
+     "result": "pass",
+     "expected": "a person changed the contact after the approval: nothing is written in any of the three",
+     "observed": "refused, DX303: RP-1001 no longer fits: jobtitle was changed in HubSpot after the execution started (INTEGRATION). The newer value is kept"
+    },
+    {
+     "scenario": "a07",
+     "name": "another email address in HubSpot",
+     "result": "pass",
+     "expected": "the contact has another address in HubSpot now: it is repaired, but nobody is added and nobody is told",
+     "observed": "recovered in HubSpot; the lead: the contact has another email address in HubSpot than the one the workflow used"
+    },
+    {
+     "scenario": "a08",
+     "name": "four workers at once",
+     "result": "pass",
+     "expected": "four workers at once, with an address in capitals: each change is made once, and a new look finds all of it",
+     "observed": "['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503']; writes: HubSpot, HubSpot, HubSpot, lemlist, Slack; then Update contact properties: VERIFIED_COMPLETE; Assign the owner: VERIFIED_COMPLETE; Create the follow-up task: VERIFIED_COMPLETE; Add the lead to the lemlist campaign: VERIFIED_COMPLETE; Send the Slack message: VERIFIED_COMPLETE"
+    },
+    {
+     "scenario": "a09",
+     "name": "all of it arrived, the last answer was lost",
+     "result": "pass",
+     "expected": "everything arrived, and only the last answer was lost: nothing is proposed",
+     "observed": "Update contact properties: VERIFIED_COMPLETE; Assign the owner: VERIFIED_COMPLETE; Create the follow-up task: VERIFIED_COMPLETE; Add the lead to the lemlist campaign: VERIFIED_COMPLETE; Send the Slack message: VERIFIED_COMPLETE"
+    }
+   ]
+  }
+ }
+}

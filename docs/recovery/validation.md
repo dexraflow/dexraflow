@@ -23,6 +23,7 @@
 | n8n Cloud, n8n in queue mode, other n8n versions | 1 | Not tried |
 | Sending a missing Slack message, and finding it again | **3** | One private test channel, one app, one day. HubSpot was simulated |
 | Slack's own refusals of Dexraflow, rate limits, long channels, other apps' message formats | 2 | Simulated Slack |
+| Adding a missing lead to a lemlist campaign, and finding it again | 2 | Simulated lemlist, built from its documentation. No real account was used |
 | Alerts to Slack | 1 | Not tried from `recovery detect` on a real channel |
 
 ## Record 1: recovery scenarios on a real n8n and a real HubSpot

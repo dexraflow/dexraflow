@@ -12,18 +12,21 @@ from datetime import datetime, timedelta
 
 from ..errors import mask
 from . import classify as c
-from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination
-from .model import (COMPLETE, CONFLICTED, CREATES, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, Change,
-                    Execution, FieldState, Finding, Message, Snapshot, Step, operation_key, place)
+from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
+from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
+                    Change, Execution, FieldState, Finding, Message, Snapshot, Step, operation_key, place)
 from .policy import Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
+OPTED_OUT = "hs_email_optout"            # HubSpot: "Unsubscribed from all email"
 MAX_SHOWN = 1000                        # an approver has to be able to read every value whole
 SKEW = timedelta(minutes=2)             # the two services' clocks may differ by this much
 READ_CLASS = {AUTH: c.AUTHENTICATION, PERMISSION: c.PERMISSION}
 LABEL = {UPDATE: "Update contact properties", OWNER: "Assign the owner", TASK: "Create the follow-up task",
-         MESSAGE: "Send the Slack message"}
-TOO_OLD = timedelta(days=30)            # Slack can hide or delete old messages, and nobody needs that news any more
+         ENROLL: "Add the lead to the lemlist campaign", MESSAGE: "Send the Slack message"}
+TOO_OLD = timedelta(days=30)            # Slack can hide or delete old messages, and nobody needs that news, or a first email, any more
+GOES_ON = ("running", "paused", "draft")          # a lemlist campaign that still takes leads
+_EMAIL = re.compile(r"[^\s@/<>,;\"']+@[^\s@/<>,;\"']+\.[^\s@/<>,;\"'.]+")
 
 
 class Unresolved(Exception):
@@ -98,6 +101,18 @@ def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]
             raise Unresolved(f"{rule.about.text()} is too short to tell which lead a message is about")
         lines = [rule.text, f"Lead: {about}", *(f"{name}: {value}" for (name, _), value in zip(rule.include, rest))]
         return {"channel": rule.channel, "text": rule.text, "about": about, "message": "\n".join(lines)}
+    if kind == ENROLL:
+        plan = policy.enrollment
+        email = str(value_of(plan.email, policy, execution)).strip()
+        if not _EMAIL.fullmatch(email):
+            raise Unresolved(f"{plan.email.text()} is not an email address")
+        values = {name: normalize(value_of(r, policy, execution), "string") for name, r in plan.include}
+        for name, value in values.items():
+            if not value:
+                raise Unresolved(f"the value for {name} is empty")
+            if "{{" in value or "{%" in value:          # lemlist would read it as a part of the email's template
+                raise Unresolved(f"the value for {name} looks like a template")
+        return {"campaign": plan.campaign, "email": email, **values}
     if kind == OWNER:
         raw = normalize(value_of(policy.owner.ref, policy, execution), "string")
         if policy.owner.routes:
@@ -119,6 +134,7 @@ def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]
 
 def needed_fields(policy: Policy) -> list[str]:
     return list(dict.fromkeys([f.name for f in policy.fields] + ([OWNER_FIELD] if policy.owner or policy.task else [])
+                              + (["email", OPTED_OUT] if policy.enrollment else [])
                               + [k for k, _ in policy.preconditions]))
 
 
@@ -137,7 +153,7 @@ def _wrote_it(step: Step, name: str, fs: FieldState) -> bool:
 
 
 def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
-              skip: tuple[str, ...] = ()) -> Reconciliation:
+              skip: tuple[str, ...] = (), outreach: OutreachDestination | None = None) -> Reconciliation:
     """One finding per operation the policy describes, except those in `skip`."""
     out = Reconciliation(execution)
     kinds = [k for k in policy.kinds() if k not in skip]
@@ -215,6 +231,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         try:
             key = operation_key(destination.account_id, execution, policy.name, kind)
             state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous) if kind == MESSAGE else
+                                         _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
                                          _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous))
         except DestinationError as e:
             state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
@@ -236,9 +253,9 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             elif ambiguous and now < settled:
                 f.verification, f.recoverable, f.wait_until, f.changes = UNKNOWN, False, settled, []
                 f.reason = "the write may still be on its way. Look again after the settle time"
-            elif kind == MESSAGE and now - execution.baseline > TOO_OLD:
+            elif kind in HELD and now - execution.baseline > TOO_OLD:
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
-                f.reason = f"the execution is more than {TOO_OLD.days} days old, and Slack may no longer show a message from then"
+                f.reason = f"the execution is more than {TOO_OLD.days} days old, " + ("and Slack may no longer show a message from then" if kind == MESSAGE else "and a person has to say whether to start writing to this lead now")
             elif not f.recoverable:
                 f.reason += f". {c.CLASSES[cls].title}: {c.CLASSES[cls].strategy}"
             elif wrong:
@@ -246,17 +263,18 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.reason = f"{place(kind)} shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
         out.findings.append(f)
     _task_owner(out, destination)
-    hold_message(out)
+    hold(out)
     return out
 
 
-def hold_message(out: Reconciliation) -> None:
-    """People are told only about a record that is right, or that the same plan puts right first."""
-    message = next((f for f in out.findings if f.kind == MESSAGE and f.recoverable), None)
-    other = next((f for f in out.findings if f.kind != MESSAGE and f.verification != COMPLETE and not f.recoverable), None)
-    if message and other:
-        message.verification, message.reason, message.failure_class = UNKNOWN, f"nobody is told yet, because this is not settled: {other.label}. {other.reason}", other.failure_class
-        message.recoverable, message.human_required, message.changes, message.wait_until = False, other.human_required, [], other.wait_until
+def hold(out: Reconciliation) -> None:
+    """The lead is written to, and people are told, only when everything before that is right, or the same plan puts it right first."""
+    for i, f in enumerate(out.findings):
+        other = next((x for x in out.findings[:i] if x.verification != COMPLETE and not x.recoverable), None)
+        if f.kind in HELD and f.recoverable and other:
+            not_yet = "nobody is told yet" if f.kind == MESSAGE else "the lead is not added yet"
+            f.verification, f.reason, f.failure_class = UNKNOWN, f"{not_yet}, because this is not settled: {other.label}. {other.reason}", other.failure_class
+            f.recoverable, f.human_required, f.changes, f.wait_until = False, other.human_required, [], other.wait_until
 
 
 def _task_owner(out: Reconciliation, destination: Destination) -> None:
@@ -328,6 +346,43 @@ def _judge_task(execution: Execution, expected: dict[str, str], snapshot: Snapsh
         return UNKNOWN, ("n8n may have created the task, and HubSpot shows none on the contact. "
                          "Creating it could make a second one, so a person has to look"), c.AMBIGUOUS, []
     return INCOMPLETE, "the contact has no such task, and n8n never got to create it", "", [Change("task", None, expected["subject"])]
+
+
+def _judge_enrollment(execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot, outreach: OutreachDestination | None,
+                      ambiguous: bool) -> tuple[str, str, str, list[Change]]:
+    if outreach is None:
+        return UNKNOWN, "no lemlist connection is set up here", c.UNSUPPORTED, []
+    campaign, email = expected["campaign"], expected["email"]
+    there = outreach.enrollments(email)
+    if any(e.campaign == campaign for e in there):
+        return COMPLETE, "the lead is in the campaign", "", []
+    if step.state == REPORTED_SUCCESS:
+        said = step.items[0] if len(step.items) == 1 else {}
+        if said.get("campaignId") not in (None, campaign):
+            return UNKNOWN, f"n8n added the lead to the campaign {str(said['campaignId'])[:40]}, which is not the one in the policy", c.UNSUPPORTED, []
+    # A lost answer is no obstacle, because lemlist refuses a second one. A run that did add the lead is: then someone removed it.
+    if execution.reuses_old_steps or any(e.step(step.name).state == REPORTED_SUCCESS or c.classify_step(e.step(step.name), ENROLL)[0] == c.DUPLICATE or
+                                         e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier)):
+        return UNKNOWN, "n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it", c.UNSUPPORTED, []
+    if there:                               # two campaigns would write to the same person at the same time
+        names = ", ".join(sorted({e.campaign_name[:60] or e.campaign for e in there}))
+        return UNKNOWN, f"the lead is already in another lemlist campaign: {names}. A person has to decide", c.UNSUPPORTED, []
+    has, out = snapshot.fields["email"], snapshot.fields[OPTED_OUT]
+    if (has.value or "").strip().casefold() != email.casefold():
+        return UNKNOWN, "the contact has another email address in HubSpot than the one the workflow used", c.UNSUPPORTED, []
+    if not out.defined:
+        return UNKNOWN, "HubSpot does not show whether the contact opted out of email", c.UNSUPPORTED, []
+    why = "the contact has opted out of email in HubSpot" if (out.value or "").strip().lower() not in ("", "false") else outreach.opted_out(email)
+    if why:
+        return UNKNOWN, f"{why}, so the lead is not added", c.UNSUPPORTED, []
+    now = outreach.campaign(campaign)
+    if now.status not in GOES_ON:
+        return UNKNOWN, f"the lemlist campaign is not going on (its status is {now.status[:20]})", c.UNSUPPORTED, []
+    # All of this is part of what is approved: a campaign that is started or set to launch by itself afterwards stops the plan.
+    starts = {True: "launches new leads by itself, so emails to this person can start at once", False: "keeps a new lead for review, until someone launches it in lemlist",
+              None: "may launch new leads by itself: lemlist did not say. Expect emails to this person to start at once"}[now.launches]
+    late = ". n8n got no clear answer when it tried, so someone may have removed the lead since: please check" if ambiguous else ""
+    return INCOMPLETE, f"the lead is in no lemlist campaign. The campaign {now.name[:80]!r} has the status {now.status}, and {starts}{late}", "", [Change("campaign", None, campaign)]
 
 
 def _plain(text: str) -> str:

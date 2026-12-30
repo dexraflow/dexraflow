@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .model import FAILED, MESSAGE, NOT_EXECUTED, REPORTED_SUCCESS, Step
+from .model import ENROLL, FAILED, MESSAGE, NOT_EXECUTED, PLACE, REPORTED_SUCCESS, Step
 
 TRANSIENT, RATE_LIMIT, AMBIGUOUS, AUTHENTICATION, PERMISSION, INVALID_INPUT = (
     "temporary_api_failure", "rate_limiting", "ambiguous_timeout", "authentication_failure", "permission_failure", "invalid_input")
@@ -76,6 +76,8 @@ SLACK_REFUSED = {
 _SLACK = re.compile(r'Slack error response: (?:"?|\{.*?"error":")([a-z_]+)"')
 _SLACK_STATUS = {"The service is receiving too many requests from you": RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
                  "Forbidden - perhaps check your credentials?": PERMISSION}
+# lemlist: 409 since 2026-12-01, 400 with the same words before
+_IN_CAMPAIGN = re.compile(r"already in (?:the|other|another) campaign|LEAD_ALREADY_IN", re.I)
 _SLACK_SCOPE = re.compile(r"Slack credential is missing required|Slack operation requires a user token", re.I)
 
 
@@ -85,7 +87,13 @@ def defect(cls: str, kind: str) -> str:
         return "Check the text the step sends, and that the channel is not archived"
     if kind == MESSAGE and cls == PERMISSION:
         return "Check that the Slack app n8n uses has the scope chat:write and is in the channel"
-    return CLASSES[cls].defect.replace("the HubSpot credential", "the Slack credential") if kind == MESSAGE else CLASSES[cls].defect
+    if kind == ENROLL and cls == INVALID_INPUT:
+        return "Check the campaign's id and the address and values the step sends"
+    if kind == ENROLL and cls == PERMISSION:
+        return "Check that the lemlist user whose key n8n uses may create contacts and companies"
+    if kind == ENROLL and cls == AMBIGUOUS:
+        return "A retry on this node is safe: lemlist refuses a lead that is in the campaign already"
+    return CLASSES[cls].defect.replace("the HubSpot credential", f"the {PLACE[kind]} credential") if kind in PLACE else CLASSES[cls].defect
 
 
 def _slack_reason(step: Step, kind: str) -> str | None:
@@ -104,7 +112,7 @@ def classify_step(step: Step, kind: str = "") -> tuple[str, bool]:
     """(class, ambiguous). Ambiguous: the write may have reached HubSpot, whatever n8n says.
     With Retry On Fail n8n keeps only the last try, so an earlier one may have worked. A sub-workflow
     or a script can have done its work before the part that failed."""
-    refused = _slack_reason(step, kind)
+    refused = _slack_reason(step, kind) or (DUPLICATE if kind == ENROLL and step.state == FAILED and step.error and _IN_CAMPAIGN.search(step.error.message) else None)
     cls, ambiguous = (refused, False) if refused else _classify(step)
     return cls, ambiguous or (step.state == FAILED and (step.retried or step.opaque))
 

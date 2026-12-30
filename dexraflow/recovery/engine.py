@@ -15,11 +15,11 @@ from ..util import parse_ts, utcnow
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .destinations import RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination
-from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, INCOMPLETE, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, words_of)
+from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
+from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
+                    REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, digest, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold_message, marker, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, hold, marker, reconcile, subject_of, value_of
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 NEWER_LIMIT = 1000             # later executions read to make sure none is about the same record
@@ -34,8 +34,12 @@ WAS_THERE = "was there when this began, and is not listed now. Someone may have 
 WAS_SEEN = "at an earlier look, and is not listed now. Someone may have deleted it, so Dexraflow does not make it again"
 REPLACED = "was closed or taken over while this command was suspended, so it stopped"
 MAY_ARRIVE = "someone else made it, and Dexraflow's may still be on its way. Run this again after the settle time"
-NOT_ALONE = {TASK: "Dexraflow's task is in HubSpot, but please look at the contact", MESSAGE: "Dexraflow's message is in the channel, but please look there"}
-THING = {TASK: "the task", MESSAGE: "the message"}
+NOT_ALONE = {TASK: "Dexraflow's task is in HubSpot, but please look at the contact", ENROLL: "Dexraflow added the lead to the campaign, but please look there",
+             MESSAGE: "Dexraflow's message is in the channel, but please look there"}
+THING, WHERE = {TASK: "the task", ENROLL: "the lead", MESSAGE: "the message"}, {TASK: "HubSpot", ENROLL: "the campaign", MESSAGE: "the channel"}
+MAYBE_DONE = {TASK: "an earlier attempt may have created the task. Creating it again could make a second one",
+              ENROLL: "an earlier attempt may have added the lead. If someone removed it since, adding it again would be wrong",
+              MESSAGE: "an earlier attempt may have sent the message. Sending it again could tell people twice"}
 
 EFFECTS = {
     UPDATE: ("The contact's update time changes. HubSpot workflows that watch these properties can start.",
@@ -43,6 +47,8 @@ EFFECTS = {
     OWNER: ("The new owner can get a HubSpot notification. HubSpot workflows that watch the owner can start.",
             "Yes, by hand: clear the owner. Dexraflow does not undo it."),
     TASK: ("The owner sees a new task and can get a reminder.", "Yes, by hand: delete the task."),
+    ENROLL: ("lemlist can start to email this person: now, or when someone launches the lead there. It makes a contact with these values if it has none.",
+             "Only in part: remove the lead from the campaign in lemlist. An email that was sent stays sent."),
     MESSAGE: ("Everyone in the channel sees the message and can get a notification.",
               "No. An admin can delete the message in Slack, but people may have read it."),
 }
@@ -68,8 +74,10 @@ class Refused(DexraflowError):
 
 class RecoveryEngine:
     def __init__(self, source: EvidenceSource, destination: Destination, ledger: L.Ledger, *,
-                 clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None):
+                 clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
+                 outreach: OutreachDestination | None = None):
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
+        self.outreach = outreach
         self._account_ok = False
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
         self._looked, self._said = clock(), ""      # when n8n was last asked for later executions; HubSpot's words about a refusal
@@ -139,18 +147,19 @@ class RecoveryEngine:
         return sorted(executions, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0, e.id.zfill(20)))
 
     def inspect(self, policy: Policy, execution_id: str) -> Reconciliation:
-        """What succeeded, what did not, and what HubSpot and Slack show. Writes only to the local ledger."""
+        """What succeeded, what did not, and what HubSpot, lemlist and Slack show. Writes only to the local ledger."""
         return self.examine(policy, self.evidence(execution_id))
 
     def examine(self, policy: Policy, execution: Execution) -> Reconciliation:
         self._check_account()
-        if policy.message:
-            self._check_channel()
+        for kind in HELD:
+            if kind in policy.kinds():
+                self._check_other(kind)
         result = self._reconcile(policy, execution)
         newer: tuple[str, str, str] | None = None
         for f in result.findings:
-            if f.kind == MESSAGE:               # the others are decided by now
-                hold_message(result)
+            if f.kind in HELD:                  # those before it are decided by now
+                hold(result)
             if f.verification == INCOMPLETE and f.recoverable:
                 stop = self._already_tried(f, policy, execution)
                 if stop is None:
@@ -166,14 +175,14 @@ class RecoveryEngine:
             if not execution.root_known:        # under the wrong key it would stay open for good
                 continue
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
-                               policy_digest=policy.digest, connector=execution.connector, destination=self.channel.name if f.kind == MESSAGE and self.channel else self.destination.name,
+                               policy_digest=policy.digest, connector=execution.connector, destination=(self._other(f.kind) or self.destination).name,
                                account=self.destination.account_id, object="contact", object_id=result.object_id, root_id=execution.root_id or execution.id, side_effect=SIDE_EFFECTS[f.kind])
         return result
 
     def _reconcile(self, policy: Policy, execution: Execution, skip: tuple[str, ...] = ()) -> Reconciliation:
-        """Compare with HubSpot and Slack now, and remember a task or message that is there: when a later
-        look does not list it, a person deleted it or the list lags, and neither is a reason to make it."""
-        result = reconcile(policy, execution, self.destination, self.clock(), self.channel, skip)
+        """Compare with HubSpot, lemlist and Slack now, and remember what is there of a kind that is created:
+        when a later look does not list it, a person deleted it or the list lags, and neither is a reason to make it."""
+        result = reconcile(policy, execution, self.destination, self.clock(), self.channel, skip, self.outreach)
         for f in result.findings:
             if f.kind in CREATES and execution.root_known and f.expected and (f.verification == COMPLETE or f.verification == CONFLICTED and f.failure_class == c.DUPLICATE):
                 self.ledger.saw(f.key, words_of(f.expected), f.kind)
@@ -187,12 +196,17 @@ class RecoveryEngine:
                 raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._account_ok = True
 
-    def _check_channel(self, must_answer: bool = False) -> None:
-        """A missing or refused key stops everything. An outage of Slack leaves only the message open."""
-        if self.channel is None:
+    def _other(self, kind: str) -> OutreachDestination | MessageDestination | None:
+        """The service besides HubSpot that this kind of action writes to."""
+        return self.outreach if kind == ENROLL else self.channel if kind == MESSAGE else None
+
+    def _check_other(self, kind: str, must_answer: bool = False) -> None:
+        """A missing or refused key stops everything. An outage of lemlist or Slack leaves only what waits for it open."""
+        service = self._other(kind)
+        if service is None:
             return
         try:
-            self.channel.check_account()
+            service.check_account()
         except DestinationError as e:
             if must_answer or e.kind not in (RATE_LIMITED, UNAVAILABLE):
                 raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
@@ -211,13 +225,12 @@ class RecoveryEngine:
             words = words_of(f.expected)
             family = {execution.root_id or execution.id, execution.id, *(e.id for e in execution.earlier)}
             if any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(self.destination.account_id, execution.workflow_id, family, f.step, words, f.kind,
-                                                                                                 (f.expected.get("channel"), f.expected.get("about"))))):
-                return UNKNOWN, ("an earlier attempt may have created the task. Creating it again could make a second one" if f.kind == TASK else
-                                 "an earlier attempt may have sent the message. Sending it again could tell people twice"), c.UNSUPPORTED
+                                                                                                 target_of(f.kind, f.expected)))):
+                return UNKNOWN, MAYBE_DONE[f.kind], c.UNSUPPORTED
             if known.get("verification") == COMPLETE and (words_of(known.get("expected") or {}) or words) == words:
                 self.ledger.saw(f.key, words, f.kind)        # an older version noted only the state, which this look replaces
             if self.ledger.seen(f.key, words, (f.kind, f.step, self.destination.account_id, execution.workflow_id, family)):
-                return UNKNOWN, f"{THING[f.kind]} was in {'HubSpot' if f.kind == TASK else 'the channel'} {WAS_SEEN}", c.UNSUPPORTED
+                return UNKNOWN, f"{THING[f.kind]} was in {WHERE[f.kind]} {WAS_SEEN}", c.UNSUPPORTED
         if tried and tried[-1]["result"] in (L.INTENT, L.UNCERTAIN):
             until = parse_ts(tried[-1]["started_at"]) + timedelta(minutes=policy.settle_minutes)
             if self.clock() < until:
@@ -394,6 +407,8 @@ class RecoveryEngine:
         }
         if self.channel and policy.message and any(f.kind == MESSAGE for f in todo):
             body["channel"] = {"destination": self.channel.name, "account": self.channel.account_id, "id": policy.message.channel}
+        if self.outreach and policy.enrollment and any(f.kind == ENROLL for f in todo):
+            body["outreach"] = {"destination": self.outreach.name, "account": self.outreach.account_id, "id": policy.enrollment.campaign}
         plan, new = self.ledger.add_plan(body)
         for f in todo:
             f.recovery = AWAITING if plan["status"] == L.WAITING else APPROVED
@@ -479,7 +494,7 @@ class RecoveryEngine:
     # ------------------------------------------------------------ writing
     def check_apply(self, plan_id: int) -> tuple[dict, list[dict], str]:
         """What `apply` would do now (`apply --dry-run`): the plan, each action, and what stands in
-        the way ("" when nothing does). Changes neither HubSpot, Slack nor the plan."""
+        the way ("" when nothing does). Changes neither HubSpot, lemlist, Slack nor the plan."""
         plan = self.ledger.plan(plan_id)
         body = plan["body"]
         if plan["status"] != L.APPROVED:
@@ -519,11 +534,12 @@ class RecoveryEngine:
         if plan["body"]["record"]["account"] != self.destination.account_id:
             raise Refused(f"RP-{plan_id} is for another HubSpot account")
         self._check_account()
-        told = plan["body"].get("channel")
-        if told and self.channel:
-            self._check_channel(must_answer=True)
-            if told["account"] != self.channel.account_id:
-                raise Refused(f"RP-{plan_id} is for another Slack workspace")
+        for kind, meant, what in ((ENROLL, plan["body"].get("outreach"), "lemlist team"), (MESSAGE, plan["body"].get("channel"), "Slack workspace")):
+            service = self._other(kind)
+            if meant and service:
+                self._check_other(kind, must_answer=True)
+                if meant["account"] != service.account_id:
+                    raise Refused(f"RP-{plan_id} is for another {what}")
         with self.ledger.claim(self._record(plan), plan_id) as token:
             plan = self._intact(self.ledger.plan(plan_id))          # read again: now nobody else can move it on
             if plan["status"] == L.APPLYING:
@@ -538,6 +554,8 @@ class RecoveryEngine:
                 try:
                     if a["kind"] == MESSAGE:
                         self._channel().check_writable(MESSAGE, a["expected"]["channel"])
+                    elif a["kind"] == ENROLL:
+                        self._outreach().check_writable(ENROLL, a["expected"]["campaign"])
                     else:
                         self.destination.check_writable(a["kind"])
                 except DestinationError as e:
@@ -563,6 +581,11 @@ class RecoveryEngine:
             raise DestinationError(UNAVAILABLE, "no Slack connection is set up here", code="DX102")
         return self.channel
 
+    def _outreach(self) -> OutreachDestination:
+        if self.outreach is None:
+            raise DestinationError(UNAVAILABLE, "no lemlist connection is set up here", code="DX102")
+        return self.outreach
+
     def _still_approved(self, plan: dict) -> None:
         a = plan["approval"] or {}
         if a.get("digest") != plan["digest"]:
@@ -586,15 +609,15 @@ class RecoveryEngine:
             return "changed", f.reason
         if f.expected != action["expected"] or [vars(x) for x in f.changes] != action["changes"]:
             return "changed", f"{place(f.kind)} or the source value is not what it was when the plan was made"
-        if f.kind == MESSAGE and f.reason != action["explanation"]:
-            return "changed", f"the channel is not as it was when the plan was made: {f.reason}"
+        if f.kind in HELD and f.reason != action["explanation"]:
+            return "changed", f"{WHERE[f.kind]} is not as it was when the plan was made: {f.reason}"
         if f.kind == TASK and fresh.owner_id not in (action["task_owner"], *(() if strict else (action["owner_before"],))):
             return "changed", "the contact has another owner than the one the task is planned for"
         return "ready", ""
 
     def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:
         """Read the destination again, just before or just after a write."""
-        return self._compare(action, plan, self._reconcile(policy, execution, () if action["kind"] == MESSAGE else (MESSAGE,)), strict)
+        return self._compare(action, plan, self._reconcile(policy, execution, HELD[HELD.index(action["kind"]) + 1:] if action["kind"] in HELD else HELD), strict)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):
@@ -650,7 +673,8 @@ class RecoveryEngine:
             state, why = self._look(a, plan, policy, execution, strict=True)
             if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED:
                 return state, why
-        return "unknown", f"n8n, HubSpot{' or Slack' if a['kind'] == MESSAGE else ''} answered too slowly to be sure that nothing changed in the meantime"
+        other = f" or {place(a['kind'])}" if a["kind"] in HELD else ""
+        return "unknown", f"n8n, HubSpot{other} answered too slowly to be sure that nothing changed in the meantime"
 
     def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
         """One correction: (outcome, why, whether a request was sent). It comes back to the top only
@@ -680,6 +704,9 @@ class RecoveryEngine:
                 if a["kind"] == TASK:
                     body = "\n\n".join(x for x in (a["expected"]["body"], marker(a["key"])) if x)
                     reference = self.destination.create_task(plan["body"]["record"]["id"], a.get("task_owner"), a["expected"]["subject"], body)
+                elif a["kind"] == ENROLL:
+                    values = {k: v for k, v in a["expected"].items() if k not in ("campaign", "email")}
+                    reference = self._outreach().enroll(a["expected"]["campaign"], a["expected"]["email"], values, a["key"])
                 elif a["kind"] == MESSAGE:
                     reference = self._channel().post(a["expected"]["channel"], f"{a['expected']['message']}\n{SIGNED} {marker(a['key'])}", a["key"])
                 else:
@@ -690,6 +717,8 @@ class RecoveryEngine:
                     self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)
                     return (*self._verify(a, plan, policy, execution, sure=False), True)
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=said)
+                if e.kind == EXISTS:                    # n8n's request, or a person, was faster. Ours changed nothing
+                    return "not_needed", f"{place(a['kind'])} said that {said}", True
                 if e.kind in (RATE_LIMITED, UNAVAILABLE) and tried + 1 < policy.max_attempts:
                     self.sleep(min(MAX_WAIT, e.wait if e.wait is not None else 2.0 ** (tried + 1)))
                     continue
@@ -736,6 +765,8 @@ class RecoveryEngine:
             if a["kind"] == MESSAGE:
                 since = parse_ts(plan["body"]["workflow"]["started_at"]) - SKEW
                 return any(m.key == a["key"] or marker(a["key"]) in m.text for m in self._channel().messages(a["expected"]["channel"], since))
+            if a["kind"] == ENROLL:
+                return any(e.campaign == a["expected"]["campaign"] and e.key == a["key"] for e in self._outreach().enrollments(a["expected"]["email"]))
             now = self.destination.read(record, [x["field"] for x in a["changes"]])
         except DestinationError:
             return None
@@ -745,7 +776,7 @@ class RecoveryEngine:
 
     def _after_crash(self, plan: dict, token: str) -> dict:
         """The last `apply` stopped half-way. Find out what is true. Never write again here."""
-        by_hand = f"Look at the contact in HubSpot{' and the channel in Slack' if plan['body'].get('channel') else ''}, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
+        by_hand = f"Look at {' and '.join(LOOK_AT[x] for x in dict.fromkeys(('HubSpot', *(place(a['kind']) for a in plan['body']['actions']))))}, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
         try:
             policy = policies.load(plan["body"]["policy"]["path"])
             execution = self.evidence(plan["body"]["workflow"]["execution_id"])

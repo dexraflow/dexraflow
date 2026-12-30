@@ -42,7 +42,7 @@ _BRANCHES = ("if", "switch", "filter", "splitInBatches", "compareDatasets", "rem
 _PASS_ON = ("set", "noOp", "dateTime", "crypto", "renameKeys", "aggregate", "respondToWebhook", "emailSend")
 # These do when they write. n8n leaves an operation out when it is the node's default: "" where that is a write.
 _WRITERS = {"hubspot": True, "salesforce": True, "pipedrive": True, "zohoCrm": True, "slack": True, "gmail": True, "telegram": True, "twilio": True,
-            "microsoftOutlook": True, "microsoftTeams": True, "discord": False, "googleSheets": False, "airtable": False, "notion": False, "sendGrid": False}
+            "microsoftOutlook": True, "microsoftTeams": True, "lemlist": False, "discord": False, "googleSheets": False, "airtable": False, "notion": False, "sendGrid": False}
 _WRITES = re.compile(r"^(create|update|upsert|append|add|insert|post|send|reply)", re.I)
 _ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a person decides whether it goes on
 _UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}

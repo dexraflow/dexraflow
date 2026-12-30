@@ -444,7 +444,7 @@ def test_what_holds_a_message_back_is_not_noted_as_the_message(w):
     ran(w, slack_error("not_in_channel"))
     result = w.engine().inspect(w.policy, "7001")
     f = next(f for f in result.findings if f.kind == MESSAGE)
-    f.verification, f.failure_class = UNKNOWN, c.DUPLICATE          # as `hold_message` leaves it when the contact has two tasks
+    f.verification, f.failure_class = UNKNOWN, c.DUPLICATE          # as `hold` leaves it when the contact has two tasks
     from dexraflow.recovery import engine as module
     real = module.reconcile
     module.reconcile = lambda *a, **k: result
@@ -628,7 +628,8 @@ def test_the_proposal_shows_every_line_and_says_slack(w):
     ran(w)
     plan, _, _ = w.engine().plan(w.policy, "7001")
     text = "\n".join(cli.proposal(plan))
-    for piece in ("post to the Slack channel C0123456789:", '"New qualified lead"', '"Lead: ada@example.com"', '"Score: 87"', "people may have read it", cli.SCOPE_SLACK):
+    for piece in ("post to the Slack channel C0123456789:", '"New qualified lead"', '"Lead: ada@example.com"', '"Score: 87"', "people may have read it",
+                  "Dexraflow repairs the HubSpot record and sends the missing Slack message. It does not resume or change the n8n workflow."):
         assert piece in text
     assert json.loads(json.dumps(plan)) == plan
 

@@ -21,13 +21,16 @@ NONE, AWAITING, APPROVED, RECOVERING = "NONE", "AWAITING_APPROVAL", "APPROVED", 
 RECOVERED, RECOVERY_FAILED, REJECTED = "RECOVERED", "RECOVERY_FAILED", "REJECTED"
 RECOVERY_STATES = (NONE, AWAITING, APPROVED, RECOVERING, RECOVERED, RECOVERY_FAILED, REJECTED)
 
-# The four corrections that exist
+# The five corrections that exist
 UPDATE, OWNER, TASK = "update_contact_properties", "assign_contact_owner", "create_follow_up_task"
-MESSAGE = "send_channel_message"
-ACTIONS = (UPDATE, OWNER, TASK, MESSAGE)
-SIDE_EFFECTS = {UPDATE: "idempotent", OWNER: "idempotent", TASK: "creates a record", MESSAGE: "creates a record"}
-CREATES = (TASK, MESSAGE)            # sent again, these would be there twice
-PLACE = {MESSAGE: "Slack"}           # where the outcome of an action is seen. HubSpot for all the others
+ENROLL, MESSAGE = "enroll_in_campaign", "send_channel_message"
+ACTIONS = (UPDATE, OWNER, TASK, ENROLL, MESSAGE)           # in the order they are done
+SIDE_EFFECTS = {UPDATE: "idempotent", OWNER: "idempotent", TASK: "creates a record", ENROLL: "creates a record", MESSAGE: "creates a record"}
+CREATES = (TASK, ENROLL, MESSAGE)    # never sent again: they would be there twice, or back after a person removed them
+HELD = (ENROLL, MESSAGE)             # these reach people, so they wait until everything before them is right
+PLACE = {ENROLL: "lemlist", MESSAGE: "Slack"}           # where the outcome of an action is seen. HubSpot for all the others
+
+LOOK_AT = {"HubSpot": "the contact in HubSpot", "lemlist": "the campaign in lemlist", "Slack": "the channel in Slack"}
 
 
 def place(kind: str) -> str:
@@ -35,8 +38,13 @@ def place(kind: str) -> str:
 
 
 def words_of(expected: dict) -> str:
-    """The fixed words by which a task or a message is recognised: its subject, or its first line."""
-    return str(expected.get("subject") or expected.get("text") or "")
+    """The fixed words by which a task or a message is recognised: its subject, or its first line. For an enrollment the campaign."""
+    return str(expected.get("campaign") or expected.get("subject") or expected.get("text") or "")
+
+
+def target_of(kind: str, expected: dict) -> tuple:
+    """Where a create goes and whom it is about: two with the same words and the same target are the same one, whatever the policy or the step is called."""
+    return tuple(expected.get(k) for k in (("email",) if kind == ENROLL else ("channel", "about")))
 
 
 _FRACTION = re.compile(r"\.(\d{1,9})(?=$|[Zz+-])")

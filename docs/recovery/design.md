@@ -29,6 +29,9 @@ or edits an n8n workflow.
 | Search: "It may take a few moments for newly created or updated CRM objects to appear" | [search guide](https://developers.hubspot.com/docs/api-reference/search/guide) | An empty search is `UNKNOWN`, never "missing". State is read by record id. |
 | Slack answers HTTP 200 also when it refuses, with `ok: false` and a word such as `not_in_channel`. After `internal_error` "some aspect of the operation" may have succeeded | [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage) (2026-12-29) | Only words known to mean "not posted" count as a refusal. Any other leaves it open. |
 | `chat.postMessage` has no idempotency key, but takes metadata that `conversations.history` returns | same, [message metadata](https://docs.slack.dev/messaging/message-metadata) | Dexraflow's message carries its key, and a lost answer is resolved by reading. |
+| lemlist: `POST /campaigns/{id}/leads/` only creates. The same lead gives 409, and with `deduplicate=true` also a lead in another campaign | [create lead](https://developer.lemlist.com/api-reference/endpoints/leads/create-lead-in-campaign) (2026-12-30) | A second enrollment is impossible, so one may be proposed after n8n's lost answer. |
+| lemlist: `GET /leads/{email}?version=v2` lists every campaign of an address, with the lead's variables | [get lead](https://developer.lemlist.com/api-reference/endpoints/leads/get-lead-by-email) | The state is read by address, and Dexraflow's lead carries its key as a variable. |
+| lemlist: a campaign with auto-review launches new leads. The settings page needs a larger plan (402) | [campaign settings](https://developer.lemlist.com/api-reference/endpoints/campaigns/get-campaign-settings) | The approver is told. "Not known" is shown as "expect emails". |
 | Rate limits answer 429 | [usage guidelines](https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines) | Bounded waits; a limit that persists stops the attempt. |
 
 HubSpot does not document how soon a read by id shows a write. The engine therefore reads back up
@@ -48,7 +51,7 @@ to three times before it says a write did not take effect.
 | `model.py` | The states and records. Knows neither n8n nor HubSpot. |
 | `policy.py` | Reads and strictly validates a recovery policy. |
 | `sources.py`, `n8n.py` | The evidence interface, and the n8n collector. |
-| `destinations.py`, `hubspot.py`, `slack.py` | The destination interfaces, HubSpot, and one Slack channel. |
+| `destinations.py`, `hubspot.py`, `lemlist.py`, `slack.py` | The destination interfaces, HubSpot, one lemlist campaign, and one Slack channel. |
 | `reconcile.py` | Compares what should be true with what is. Reads only. |
 | `classify.py` | Eleven failure classes, by fixed rules. |
 | `ledger.py` | Operations, plans, attempts, claims and an append-only event log. |
@@ -89,9 +92,10 @@ execution seen twice is therefore the same operation.
    taken over when its process is gone, or after two hours, far longer than an `apply` can last. Taking
    over is safe either way: a plan that was already being applied is only checked, and the earlier
    worker, should it wake up, finds that it lost the claim and sends nothing more.
-7. **People are told last.** The Slack message is proposed only when everything else about the contact is
-   right or in the same plan, and sent only after those writes were read back. A message cannot be taken
-   back, so whenever it may have been sent already, a person decides.
+7. **People are reached last.** The lead is added to a campaign, and then the Slack message is sent. Each is proposed only when everything else about the contact is
+   right or in the same plan, and done only after those writes were read back. A message cannot be taken
+   back, so whenever it may have been sent already, a person decides. A lead that n8n did add and that is gone
+   is never put back, and neither is one that opted out.
 8. **No model anywhere.** Classification, planning and execution are plain code.
 
 ## Security
@@ -101,6 +105,8 @@ execution seen twice is therefore the same operation.
   read-only.
 - `ALLOWED_WRITE_CHANNELS` names the Slack channels `apply` may post to. The bot token is sent to
   `slack.com` only, and redirects are not followed.
+- `ALLOWED_WRITE_CAMPAIGNS` names the lemlist campaigns `apply` may add a lead to. The key is sent to
+  `api.lemlist.com` only. It has no scopes, so use a user with few rights.
 - The n8n key is sent over HTTPS only, except to this computer.
 - Payloads are read, used and dropped. The ledger keeps ids, states, masked error text, and the
   expected and current values of the properties in the policy, which the approver has to see.
@@ -114,14 +120,14 @@ dependency.
 
 ## Tests
 
-The real n8n, HubSpot and Slack adapters run against in-process simulated services with fault injection
+The real n8n, HubSpot, lemlist and Slack adapters run against in-process simulated services with fault injection
 (lost answers, refused writes, rate limits, a crash after the write). No test uses the network.
 `tests/data/n8n` holds answers recorded from a real n8n, and
 [the lab](../../examples/recovery-lab/) runs 14 scenarios on a real one, only when you start it.
 
 ## Limits of the first version
 
-HubSpot contacts only. One record per plan. Four kinds of correction: set properties, assign an
-owner, create one follow-up task, send one Slack message. The approver's name is what the operating system or `--by` says; it
+HubSpot contacts only. One record per plan. Five kinds of correction: set properties, assign an
+owner, create one follow-up task, add one lead to a lemlist campaign, send one Slack message. The approver's name is what the operating system or `--by` says; it
 is a record, not a login. HubSpot was tried on a test account, Slack
-on a simulated one only: see [validation](validation.md).
+in a test channel, lemlist on a simulated one only: see [validation](validation.md).

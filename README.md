@@ -831,6 +831,7 @@ From `.env.example`. Secrets live only in `.env`, never in rules.yaml.
 | `HUBSPOT_WRITE_TOKEN` | A second HubSpot key, with the read and write scopes, that only `dexraflow recovery apply` uses, so the main one can be read-only. | Yes |
 | `SLACK_WEBHOOK_URL` | A Slack incoming webhook. Without it, messages are printed in the terminal. | Yes |
 | `SLACK_BOT_TOKEN`, `ALLOWED_WRITE_CHANNELS` | A Slack bot token, and the channel ids `dexraflow recovery apply` may post a missing message to (experimental). Empty: no such message can be sent. | Yes |
+| `LEMLIST_API_KEY`, `ALLOWED_WRITE_CAMPAIGNS` | A lemlist API key, and the campaign ids `dexraflow recovery apply` may add a missing lead to (experimental, not tried on a real account). Empty: nobody can be added. | Yes |
 | `LEAD_WEBHOOK_SECRET` | The shared secret of the inbound webhook; the endpoint is off while it is empty. | Yes |
 | `WEBHOOK_PORT` | The inbound webhook's port (default 8010). | Yes |
 | `WEBHOOK_HOST` | The address the inbound webhook listens on (default `127.0.0.1`, this computer only; `0.0.0.0` in the Docker image). | Yes |

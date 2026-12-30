@@ -7,8 +7,8 @@ from datetime import datetime
 
 from .model import Message, Snapshot, Task
 
-RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED = (
-    "rate limited", "unavailable", "authentication", "permission", "invalid", "not found", "refused")
+RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED, EXISTS = (
+    "rate limited", "unavailable", "authentication", "permission", "invalid", "not found", "refused", "is there already")
 
 
 class DestinationError(Exception):
@@ -83,3 +83,49 @@ class MessageDestination(ABC):
     @abstractmethod
     def post(self, channel: str, text: str, key: str) -> str:
         """Send one request, once, for a message that `messages` finds again by `key`. Returns its id."""
+
+
+@dataclass
+class Enrollment:
+    """One person in one campaign."""
+    id: str
+    campaign: str
+    campaign_name: str = ""
+    key: str = ""                    # the operation Dexraflow added the person for
+
+
+@dataclass
+class Campaign:
+    id: str
+    name: str
+    status: str                      # running, paused, draft, ended, archived or errors
+    launches: bool | None = None     # does it start on new leads without a person? None: it did not say
+
+
+class OutreachDestination(ABC):
+    """Where a person is written to over time. The service has to refuse a second enrollment by itself."""
+    name = ""
+    account_id = ""                  # empty until `check_account` was answered
+
+    @abstractmethod
+    def check_account(self) -> None:
+        """Find out which account the key belongs to. Raises when there is no working key."""
+
+    @abstractmethod
+    def enrollments(self, email: str) -> list[Enrollment]:
+        """Every campaign this address is in. Raises when that cannot be told for sure."""
+
+    @abstractmethod
+    def opted_out(self, email: str) -> str:
+        """Why this address must not be written to, or ""."""
+
+    @abstractmethod
+    def campaign(self, campaign_id: str) -> Campaign: ...
+
+    @abstractmethod
+    def check_writable(self, action: str, campaign_id: str) -> None:
+        """Raise DestinationError(REFUSED) when a write would be refused. Changes nothing."""
+
+    @abstractmethod
+    def enroll(self, campaign_id: str, email: str, values: dict[str, str], key: str) -> str:
+        """Send one request, once. Raises DestinationError(EXISTS) when the person is in the campaign already. Returns the id."""

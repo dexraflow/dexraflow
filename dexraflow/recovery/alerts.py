@@ -16,7 +16,7 @@ from ..errors import mask
 from ..util import parse_ts
 from . import classify as c
 from .ledger import Ledger
-from .model import FAILED, INCOMPLETE, MESSAGE, RECOVERED, REPORTED_SUCCESS, Execution, digest, place
+from .model import FAILED, INCOMPLETE, PLACE, RECOVERED, REPORTED_SUCCESS, Execution, digest, place
 from .reconcile import Reconciliation
 
 DEFAULT_AFTER = 3
@@ -36,7 +36,7 @@ class Recurring:
     runs: tuple[str, ...]           # the first execution of each run: a retry is not a second failure
     latest: str                     # the newest execution that shows this cause, to look at
     covered: bool                   # the policy describes this step, so it writes to HubSpot
-    kind: str = ""                  # MESSAGE when the policy says that this step tells Slack
+    kind: str = ""                  # ENROLL or MESSAGE when the policy says that this step writes to lemlist or Slack
 
     @property
     def fix(self) -> str:
@@ -65,8 +65,8 @@ def causes(result: Reconciliation, ledger: Ledger, since: datetime) -> dict[tupl
     ex = result.execution
     if not ex.fetched:              # n8n did not answer: that is no failure of the workflow
         return {}
-    slack = {f.step for f in result.findings if f.kind == MESSAGE}
-    out = {(s.name, c.classify_step(s, MESSAGE if s.name in slack else "")[0]): e for e in sorted((ex, *(e for e in ex.earlier if e.started_at and e.started_at >= since)), key=_age)
+    kinds = {f.step: f.kind for f in result.findings if f.kind in PLACE}
+    out = {(s.name, c.classify_step(s, kinds.get(s.name, ""))[0]): e for e in sorted((ex, *(e for e in ex.earlier if e.started_at and e.started_at >= since)), key=_age)
            for s in e.steps.values() if s.state == FAILED}
     for f in result.findings:       # n8n called it a success, and HubSpot showed that it was not
         if f.execution_state != REPORTED_SUCCESS:
@@ -88,8 +88,8 @@ def recurring(found: list[Reconciliation], ledger: Ledger, covered: set[str], af
         runs = sorted({run for run, _ in seen})
         last = max((e for _, e in seen), key=_age)
         if len(runs) >= after:
-            slack = any(f.kind == MESSAGE and f.step == step for r in found for f in r.findings)
-            out.append(Recurring(last.instance, last.workflow_id, last.workflow_name, step, cause, tuple(runs), last.id, step in covered, MESSAGE if slack else ""))
+            kind = next((f.kind for r in found for f in r.findings if f.step == step and f.kind in PLACE), "")
+            out.append(Recurring(last.instance, last.workflow_id, last.workflow_name, step, cause, tuple(runs), last.id, step in covered, kind))
     return sorted(out, key=lambda x: (-len(x.runs), x.step, x.cause))
 
 

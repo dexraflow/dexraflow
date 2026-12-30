@@ -1,11 +1,12 @@
 # Recovery: repair the HubSpot side of a half-finished n8n workflow
 
 **Dexraflow — Self-healing infrastructure for GTM systems.** Approval-based recovery of partially
-completed n8n-to-HubSpot workflows for supported CRM operations, and of the Slack message that tells your
-team about the lead.
+completed n8n-to-HubSpot workflows for supported CRM operations, of a missing lead in a lemlist campaign,
+and of the Slack message that tells your team about the lead.
 
 > **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
-> contacts. The Slack message was tested in one private Slack channel. Nobody has used it on real leads yet. See
+> contacts. The Slack message was tested in one private Slack channel, **lemlist only on
+> a simulated one**. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)
@@ -13,6 +14,7 @@ team about the lead.
 - [See it work, offline](#see-it-work-offline)
 - [Set it up](#set-it-up)
 - [Write a policy](#write-a-policy)
+- [Add a missing lead to a lemlist campaign](#add-a-missing-lead-to-a-lemlist-campaign)
 - [Send a missing Slack message](#send-a-missing-slack-message)
 - [From detection to a verified repair](#from-detection-to-a-verified-repair)
 - [Get an alert when a step keeps failing](#get-an-alert-when-a-step-keeps-failing)
@@ -42,7 +44,7 @@ them. The cause in the workflow stays too: `dexraflow recovery report` lists wha
 
 ## What it can recover
 
-HubSpot contacts, one record per plan, and one Slack message about it.
+HubSpot contacts, one record per plan, and for the same lead one lemlist enrollment and one Slack message.
 
 | Situation | What Dexraflow does |
 |---|---|
@@ -51,6 +53,7 @@ HubSpot contacts, one record per plan, and one Slack message about it.
 | The owner was not assigned | Proposes the owner from your routing table, only on a contact without an owner |
 | The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it |
 | A wrong mapping wrote a wrong value | Proposes the right value, only with `correct_mapping: true`, and only when this step's own write is the newest change |
+| The lead never got into its lemlist campaign | Proposes it only when lemlist shows the person in no campaign and not opted out. [How it works](#add-a-missing-lead-to-a-lemlist-campaign) |
 | The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it. [How it works](#send-a-missing-slack-message) |
 
 **Not supported**, and reported as such: other destinations and objects, creating contacts,
@@ -103,6 +106,7 @@ Dexraflow may correct. It is separate from the promises Dexraflow checks, which 
 - [qualification.yaml](../../examples/recovery/qualification.yaml): properties only. Start here.
 - [full-handoff.yaml](../../examples/recovery/full-handoff.yaml): properties, owner and task.
 - [slack-message.yaml](../../examples/recovery/slack-message.yaml): a property and a Slack message.
+- [lemlist-enrollment.yaml](../../examples/recovery/lemlist-enrollment.yaml): a property and a lemlist enrollment.
 
 ```bash
 dexraflow recovery validate policy.yaml
@@ -120,8 +124,9 @@ dexraflow recovery validate policy.yaml
 | `outcome.required_fields` | Each property, its source, and optionally `type`, `min`, `max`, `one_of` |
 | `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes` |
 | `outcome.task` | The node, and the task's fixed `subject` and `body` |
+| `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
-| `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task or a message |
+| `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
 | `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
 | `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
 | `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
@@ -129,6 +134,63 @@ dexraflow recovery validate policy.yaml
 
 A policy holds no code: no expressions, templates or commands. Some properties cannot be set by a
 recovery, such as the email and the lifecycle stage. An unknown setting is an error, not ignored.
+
+## Add a missing lead to a lemlist campaign
+
+When a workflow stops half-way, a qualified lead may never reach its outreach campaign. Dexraflow can add
+that one person, after the same approval.
+
+> **Adding a lead can start emails to a real person.** So far this was only tested on a simulated lemlist,
+> not on a real account. Try it first in a lemlist team without a connected mailbox, with an address of yours.
+
+**Set up the key.**
+
+1. In lemlist, create a key under Settings, Integrations. It has no scopes: it can do everything its user can.
+2. Add to `.env`:
+
+   ```bash
+   LEMLIST_API_KEY=
+   ALLOWED_WRITE_CAMPAIGNS=cam_A1B2C3D4E5F6G7H8I
+   ```
+
+   The campaign's id is in its address in lemlist. While `ALLOWED_WRITE_CAMPAIGNS` is empty, nobody can be added.
+3. Run `dexraflow doctor`. It reads the campaign, says whether new leads launch by themselves, and adds nobody.
+
+**Describe the enrollment** in the policy, and add `enroll_in_campaign` to `recovery.allowed_actions`:
+
+```yaml
+  enrollment:
+    destination: lemlist
+    step: Add to campaign          # the n8n node that should have added the lead
+    campaign: cam_A1B2C3D4E5F6G7H8I
+    email: lead.email              # must be the contact's email in HubSpot too
+    include: {region: source.region}   # variables the campaign's texts use
+```
+
+| What lemlist, HubSpot and n8n show | What Dexraflow does |
+|---|---|
+| The lead is in the campaign | Nothing |
+| In no campaign, and the step failed or never ran | Proposes it. After a lost answer only when the settle time is over, with a note to check |
+| n8n's record says the lead was added, or that it was in the campaign, and it is not there now | A person has to look. Someone may have removed it |
+| In another campaign | A person has to decide |
+| Opted out in HubSpot, unsubscribed in lemlist, or its address or domain is on lemlist's unsubscribe list | Never added |
+| Another email address in HubSpot than in the workflow | A person has to look |
+| The campaign has ended, is archived or has errors | Not proposed |
+| lemlist refused the address or the campaign | Not proposed again |
+| lemlist cannot be read completely | Nothing is proposed for the lead. The contact can still be repaired |
+| The contact cannot be repaired | The lead waits: nobody is written to on wrong data |
+| The execution is more than 30 days old | Not proposed |
+
+- The plan names the campaign, its status, and whether it launches new leads by itself. If any of that
+  changes after the approval, nothing is written. When lemlist does not say, the plan tells you to expect emails.
+- Dexraflow never launches a lead and never asks lemlist to look up data, which costs credits.
+- It is done after the changes in HubSpot and before the Slack message.
+- lemlist refuses a lead that is in the campaign already, or in another one. So even when n8n's own request
+  arrives late, there is one enrollment.
+- The lead carries a variable `dexraflowRecovery`, by which it is found again. A request whose answer was
+  lost is looked up, and never sent again.
+- Values that lemlist already has for the person are kept. A value that looks like a template is not sent.
+- It can only be undone in part: remove the lead in lemlist. An email that was sent stays sent.
 
 ## Send a missing Slack message
 
@@ -182,7 +244,7 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 | The contact cannot be repaired | The message waits: nobody is told about a record that is wrong |
 | The execution is more than 30 days old | Not proposed |
 
-- The message is always the last step of a plan. If a write to HubSpot fails, it is not sent.
+- The message is always the last step of a plan. If a write to HubSpot or lemlist fails, it is not sent.
 - It says that Dexraflow sent it, and carries an id by which it is found again.
 - A message whose answer was lost is looked for, and never sent again.
 - Mentions in values are sent as plain text, so a lead's data cannot notify anyone. A web address in a
@@ -283,7 +345,7 @@ are still told.
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
 | `dexraflow recovery reject <plan>`, `cancel <plan>` | never | Turns it down, or withdraws the approval. `--reason` |
-| `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction, also the Slack message in it, and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
+| `dexraflow recovery apply <plan>` | **yes** | Writes the approved correction, also the lemlist enrollment and the Slack message in it, and reads it back. `--dry-run` only says whether it would, and does not check that the key may write |
 | `dexraflow recovery status`, `history [<plan>]` | never | Counts and open plans, or every event |
 | `dexraflow recovery report` | never | Records repaired, what is still open, what to fix in n8n |
 | `dexraflow recovery purge [--days 90]` | never | Removes stored values of settled recoveries |
@@ -300,8 +362,8 @@ Guaranteed by the code, and tested:
 - Only `apply` can write, and only a plan that was approved, unexpired and unchanged.
 - HubSpot is read again before every write, and every write is read back.
 - A plan never repeats a write whose answer was lost. For a property or the owner, a new plan is
-  possible after the settle time, if HubSpot still shows nothing, and it needs a new approval. A task or
-  a message that may exist is never created again.
+  possible after the settle time, if HubSpot still shows nothing, and it needs a new approval. A task, an
+  enrollment or a message that Dexraflow may have made is never made again.
 - An n8n retry counts from the start of the first execution, so a change made in between is kept, and
   a retry of an older execution does not count as newer.
 - The approver sees every value whole. One that is longer than 1000 characters, or that looks like a
@@ -319,7 +381,8 @@ Guaranteed by the code, and tested:
 - After a "Stop and Error", a Code node, a sub-workflow or a node that is not n8n's own ended the
   execution, nothing else is proposed: that can have been its purpose.
 - A run of only a part of the workflow from the editor ("Execute step") is no evidence.
-- A task or a message that Dexraflow once saw is not made again when it is no longer listed.
+- A task, an enrollment or a message that Dexraflow once saw is not made again when it is no longer listed.
+- A lead is added only to a campaign in `ALLOWED_WRITE_CAMPAIGNS`, and only by `apply`.
 - The Slack message is sent only to a channel in `ALLOWED_WRITE_CHANNELS`, and only by `apply`.
 - An execution that is running, queued or waiting counts as a later one.
 - A look at HubSpot that took more than 10 seconds is not used for a write. It is made again.
@@ -327,7 +390,8 @@ Guaranteed by the code, and tested:
 
 Not guaranteed:
 
-- **Exactly once.** HubSpot and Slack offer no idempotency key for these writes. A key kept here cannot stop
+- **Exactly once.** HubSpot and Slack offer no idempotency key for these writes. lemlist has none
+  either, but refuses the same person twice. A key kept here cannot stop
   another tool, or a request already on its way, from writing too.
 - **No race at all.** HubSpot has no conditional update. A change made in the moment between the last
   read and the write is overwritten.
@@ -349,8 +413,9 @@ Not guaranteed:
 workflow and step names, error text with secrets masked, the approver's name, and for the properties in the policy the
 expected values and the ones HubSpot had. `inspect`, `detect` and `plan` all store them. The rest of
 the payload is not stored. For a Slack message, its text and the values in it are stored too, but no other
-message of the channel. HubSpot's own words about a refused write are shown, but not stored. Nothing is sent anywhere but to your n8n and HubSpot,
-to Slack when the policy has a message, and, with
+message of the channel. For lemlist, the address, the values in the policy and the names of the campaigns the
+person is in. HubSpot's own words about a refused write are shown, but not stored. Nothing is sent anywhere but to your n8n and HubSpot,
+to lemlist or Slack when the policy has an enrollment or a message, and, with
 `--notify`, a message without values or contacts to your Slack channel.
 
 ## Failure classes
@@ -406,10 +471,12 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |
 | "several items" | A step handled a batch | Repair by hand |
 | `DX303` | No valid approval | Plan and approve again |
-| `DX302` | The write guard | Add the account to `ALLOWED_WRITE_PORTALS`, or the channel to `ALLOWED_WRITE_CHANNELS` |
+| `DX302` | The write guard | Add the account to `ALLOWED_WRITE_PORTALS`, the channel to `ALLOWED_WRITE_CHANNELS`, or the campaign to `ALLOWED_WRITE_CAMPAIGNS` |
 | `DX208` | Slack rejected the bot token | Copy it again into `SLACK_BOT_TOKEN` |
+| `DX209` | lemlist rejected the API key | Create a new one and put it into `LEMLIST_API_KEY` |
+| `DX305` | lemlist does not allow this | The key's user needs the permission to create contacts, or another plan is needed |
 | `DX304` | The app may not use the channel | Invite it, and check its scopes and the channel's id |
-| "nobody is told yet" | Something about the contact is not settled | Settle that first, then plan again |
+| "nobody is told yet", "the lead is not added yet" | Something about the contact is not settled | Settle that first, then plan again |
 | "sent, but not verified yet" | HubSpot could not be read back | Run the same `apply` again: it only reads |
 | "The outcome is uncertain" | The write's answer was lost and nothing shows | Look at the contact in HubSpot |
 
@@ -423,6 +490,8 @@ The engine knows neither n8n nor HubSpot.
   "did not run".
 - **Where people are told:** implement `MessageDestination` in the same file as `Destination`.
   [slack.py](../../dexraflow/recovery/slack.py) is the example.
+- **Where a person is enrolled:** implement `OutreachDestination`. The service itself has to refuse a second
+  enrollment. [lemlist.py](../../dexraflow/recovery/lemlist.py) is the example.
 - **Where corrections go:** implement `Destination` in
   [destinations.py](../../dexraflow/recovery/destinations.py). Send a write once, and set `ambiguous`
   on an error when it may have arrived.
@@ -430,5 +499,5 @@ The engine knows neither n8n nor HubSpot.
 [n8n.py](../../dexraflow/recovery/n8n.py) and [hubspot.py](../../dexraflow/recovery/hubspot.py) are
 the examples. Test against a simulated server, as in
 [recovery_sim.py](../../dexraflow/testing/recovery_sim.py): lost answers before and after the write,
-401, 403, 429, 5xx, and a crash. The policy accepts only `n8n`, `hubspot` and `slack` today, so a new connector
-also needs its name there.
+401, 403, 429, 5xx, and a crash. The policy accepts only `n8n`, `hubspot`, `lemlist` and `slack` today, so a new
+connector also needs its name there.

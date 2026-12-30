@@ -1,7 +1,7 @@
-"""Simulated n8n, HubSpot and Slack servers for the recovery demo, tests and benchmark.
+"""Simulated n8n, HubSpot, lemlist and Slack servers for the recovery demo, tests and benchmark.
 
 They stand in for the network session of the real adapters, so the code that talks to n8n and
-HubSpot and Slack is what runs. They answer in the documented shapes and hold made-up records only.
+HubSpot, lemlist and Slack is what runs. They answer in the documented shapes and hold made-up records only.
 Faults are injected per request: refuse it, lose the answer before or after the write took
 effect, or stop the process right after it.
 """
@@ -76,7 +76,7 @@ class SimHubSpot(_Server):
     def __init__(self, clock: Callable[[], datetime], portal: str = "4242", owners: tuple[str, ...] = ("101", "102")):
         super().__init__(clock)
         self.portal, self.owner_ids = portal, owners
-        self.defined = {"email", "firstname", "lead_score", "qualification_status", "hubspot_owner_id", "external_lead_id", "lifecyclestage"}
+        self.defined = {"email", "firstname", "lead_score", "qualification_status", "hubspot_owner_id", "external_lead_id", "lifecyclestage", "hs_email_optout"}
         self.contacts: dict[str, dict[str, list[dict]]] = {}
         self.tasks: dict[str, dict] = {}
         self.search_sees: Callable[[str], bool] = lambda cid: True
@@ -204,6 +204,77 @@ class SimSlack(_Server):
                                                **{k: m[k] for k in ("ts", "thread_ts", "reply_count")}})
             return FakeResponse(200, {"ok": True, "channel": channel, "ts": m["ts"]})
         return no("unknown_method")
+
+
+class SimLemlist(_Server):
+    """One team with campaigns, as lemlist's documentation describes it: errors are plain text, a lead is
+    refused with 409 where it is already, and a contact stays when its lead is removed."""
+
+    def __init__(self, clock: Callable[[], datetime], team: str = "tea_simulated", campaigns: tuple[str, ...] = ("cam_A1B2C3D4E5F6G7H8I",)):
+        super().__init__(clock)
+        self.team = team
+        self.campaigns = {c: {"_id": c, "name": "New leads", "status": "running"} for c in campaigns}
+        self.launches: dict[str, bool | None] = dict.fromkeys(campaigns, False)       # None: the plan does not have the settings page
+        self.leads: list[dict] = []
+        self.contacts: dict[str, dict] = {}
+        self.unsubscribed: set[str] = set()                 # addresses and domains
+        self.shows: Callable[[dict], bool] = lambda lead: True
+        self._ids = itertools.count(1)
+
+    @property
+    def writes(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p in self.calls if m != "GET"]
+
+    def add(self, campaign: str, email: str, **variables: str) -> dict:
+        contact = self.contacts.setdefault(email, {"_id": f"ctc_{next(self._ids)}", "email": email, "unsubscribed": False, "fields": {}})
+        contact["fields"] = {**variables, **contact["fields"]}
+        lead = {"_id": f"lea_{next(self._ids)}", "contactId": contact["_id"], "createdAt": self.clock().isoformat(), "state": "scanned", "status": "review",
+                "campaign": campaign, "variables": {"email": email, **variables}}
+        self.leads.append(lead)
+        return lead
+
+    def remove(self, email: str) -> None:
+        self.leads = [x for x in self.leads if x["variables"]["email"] != email]
+
+    def answer(self, method: str, path: str, kw: dict) -> FakeResponse:
+        params, body = kw.get("params") or {}, kw.get("json") or {}
+        login, key = kw.get("auth") or ("", "")
+        if login or not key:
+            return FakeResponse(401, text="The authentication you supplied is incorrect")
+        path = path.removeprefix("/api")
+        if path == "/team":
+            return FakeResponse(200, {"_id": self.team, "name": "Simulated", "hooks": [{"targetUrl": "https://hooks.example.com/secret"}]})
+        m = re.fullmatch(r"/leads/(.+)", path)
+        if m and params.get("version") == "v2":
+            rows = [{**x, "campaign": {"id": x["campaign"], **{k: self.campaigns[x["campaign"]][k] for k in ("name", "status")}}}
+                    for x in self.leads if x["variables"]["email"] == m[1] and self.shows(x)]
+            return FakeResponse(200, rows) if rows else FakeResponse(404, text="Lead not found")
+        m = re.fullmatch(r"/contacts/(.+)", path)
+        if m:
+            c = self.contacts.get(m[1])
+            return FakeResponse(200, {**c, "campaigns": [{"campaignId": x["campaign"], "leadId": x["_id"]} for x in self.leads if x["contactId"] == c["_id"]]}) if c else \
+                FakeResponse(404, {"error": "Contact not found"})
+        m = re.fullmatch(r"/v2/unsubscribes/variables/(.+)", path)
+        if m:
+            return FakeResponse(200, {"value": m[1], "source": "user"}) if m[1] in self.unsubscribed else FakeResponse(404, text="Variable not found")
+        m = re.fullmatch(r"/campaigns/([^/]+)(/settings|/leads/)?", path)
+        if m and m[1] not in self.campaigns:
+            return FakeResponse(404, text="Campaign not found")
+        if m and not m[2]:
+            return FakeResponse(200, self.campaigns[m[1]])
+        if m and m[2] == "/settings":
+            on = self.launches[m[1]]
+            return FakeResponse(402, text="This needs another plan") if on is None else FakeResponse(200, {"automation": {"autoReview": on, "autoReviewConditions": []}})
+        if m and method == "POST":
+            email = str(body.get("email"))
+            there = [x["campaign"] for x in self.leads if x["variables"]["email"] == email]
+            if m[1] in there:
+                return FakeResponse(409, text="Lead already in the campaign")
+            if there and params.get("deduplicate") == "true":
+                return FakeResponse(409, text="Lead already in other campaign")
+            lead = self.add(m[1], email, **{k: v for k, v in body.items() if k != "email"})
+            return FakeResponse(200, {"_id": lead["_id"], "campaignId": m[1], "campaignName": self.campaigns[m[1]]["name"], "email": email, "isPaused": False, "contactId": lead["contactId"]})
+        return FakeResponse(405, text="Method not allowed")
 
 
 class SimN8n(_Server):

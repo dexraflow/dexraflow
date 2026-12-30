@@ -134,10 +134,12 @@ What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.jso
 - **Not chosen:** one approval over a changing set of leads, parallel requests, and a queue with workers of its own. None is
   needed to repair a few hundred records, and each makes it harder to say what was approved and what was sent.
 
-## The server's ledger, in development
+## The server, in development
 
-`dexraflow/server/` keeps the same ledger in PostgreSQL, for several customers and several workers. There is no server to start yet: no API and no
-worker program. It was tested on a real PostgreSQL 14, with simulated n8n, HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none of this.
+`dexraflow/server/` puts the same engine behind an API, with a ledger in PostgreSQL, for several customers and several workers. It was tested on a real PostgreSQL 14, with simulated n8n,
+HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none of this. How to start one: [server.md](server.md).
+
+### The ledger
 
 - **One set of rules.** `PostgresLedger` is the ledger of `ledger.py` with another way to open, lock and ask the database. All recovery tests run on both.
 - **One writer for each customer at a time**, by a lock on the customer's row. SQLite works like this, and the rules rely on it.
@@ -148,6 +150,17 @@ worker program. It was tested on a real PostgreSQL 14, with simulated n8n, HubSp
   note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
   nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds.
 - **One job of a customer applies plans at a time.** So a batch has one stop, one limit and one pace.
+
+### The API and the worker
+
+- **The API asks and decides, the worker does.** The API never talks to a customer's service and cannot open their keys. It has no rules of its own about recoveries: those are in the engine, for every caller.
+- **An approval is signed on the approver's computer**, with their SSH key, over the code of the plan that was shown there. The worker checks it right before each write: the signature, its own list of
+  approvers, the customer, the plan, the time, and a journal outside of the database that says what was cancelled or used. So whoever holds the API or the database cannot approve anything. Whoever
+  holds the worker can write: it has the keys.
+- **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. After a crash the next worker looks, and never sends again.
+- **Two lists of approvers**, one in the database and one in the worker's settings. Both have to have the key.
+- **The way out** is a proxy that opens only https connections to public addresses, to the four services and to n8n servers that a customer connected. It connects to the address that it checked.
+- **What was not chosen:** a queue of its own (the jobs table is enough), keys for programs that may approve, and an event that is believed: it only brings the next look forward.
 
 ## Security
 

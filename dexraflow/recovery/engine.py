@@ -708,8 +708,9 @@ class RecoveryEngine:
             raise self._stop(plan, f"RP-{plan['id']} was changed after it was made", reason=PLAN_CHANGED)
         return plan
 
-    def approve(self, plan_id: int, by: str, seen_digest: str) -> dict:
-        """Record that `by` approved exactly the plan with this digest. Writes nothing to HubSpot."""
+    def approve(self, plan_id: int, by: str, seen_digest: str, proof: dict | None = None, until: datetime | None = None) -> dict:
+        """Record that `by` approved exactly the plan with this digest. Writes nothing to HubSpot.
+        `proof` is kept with the approval, for `genuine`. With `until` it ends then, if that is earlier than the policy says."""
         plan = self._intact(self.ledger.plan(plan_id))
         if not by.strip():
             raise DexraflowError("DX602", "An approval needs a name")
@@ -724,8 +725,8 @@ class RecoveryEngine:
             self._close(plan, L.EXPIRED, "nobody approved it within a day", NONE)
             raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old", reason=PLAN_EXPIRED)
         self._same_policy(plan)
-        approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"],
-                    "expires_at": (now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])).isoformat()}
+        ends = now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])
+        approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"], "expires_at": (min(ends, until) if until else ends).isoformat(), **({"proof": proof} if proof else {})}
         if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, operations=APPROVED, by=approval["by"], digest=plan["digest"]):
             raise Refused(f"RP-{plan_id} was decided by someone else in the meantime", reason=DECIDED)
         return self.ledger.plan(plan_id)

@@ -27,7 +27,8 @@ from .ledger import LEASE_SECONDS, RENEW_SECONDS, LeaseLost
 QUEUED, RUNNING, PAUSED, FINISHED, FAILED, STOPPED = "queued", "running", "waiting", "finished", "failed", "cancelled"
 OVER = (FINISHED, FAILED, STOPPED)
 INSPECT, PLAN, APPLY, CLOSE, DETECT = "inspect", "plan", "apply", "close", "detect"
-FIELDS = "id, kind, status, request, by_whom, created_at, finished_at, stop_asked, result, lease_no, request_digest"
+MOST_OPEN = 100                          # jobs of one customer that wait or run
+FIELDS = "id, kind, status, request, by_whom, by_person, by_key, created_at, finished_at, stop_asked, result, lease_no, request_digest"
 
 
 def _job(r: tuple) -> dict:
@@ -59,14 +60,18 @@ class Jobs:
                     raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
                 raise
 
-    def add(self, kind: str, request: dict, by: str = "", key: str | None = None) -> tuple[dict, bool]:
+    def add(self, kind: str, request: dict, by: str = "", key: str | None = None, person: int | None = None, api_key: int | None = None, after: float = 0) -> tuple[dict, bool]:
         """(the job, whether it is new). The same key with the same request is the same job, however often it is sent."""
         same = digest([kind, request])
-        rows, n = self._write(("insert into jobs (kind, request, by_whom, idempotency_key, request_digest) values (?,?,?,?,?) on conflict (tenant, idempotency_key) do nothing "
-                               f"returning {FIELDS}", (kind, json.dumps(request), by, key, same)))[0]
+        rows, n = self._write(("insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
+                               "select ?,?,?,?,?,?,?, clock_timestamp() + make_interval(secs => ?) where (select count(*) from jobs where status in (?,?,?)) < ? "
+                               f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}",
+                               (kind, json.dumps(request), by, person, api_key, key, same, after, QUEUED, RUNNING, PAUSED, MOST_OPEN)))[0]
         if n:
             return _job(rows[0]), True
-        old = self._c.execute(f"select {FIELDS} from jobs where idempotency_key=?", (key,)).fetchone()
+        old = self._c.execute(f"select {FIELDS} from jobs where idempotency_key=?", (key,)).fetchone() if key else None
+        if not old:
+            raise DexraflowError("DX401", f"{MOST_OPEN} jobs are waiting already", fix="Wait until some of them are done.", reason="too_many_jobs")
         if old[-1] != same:
             raise DexraflowError("DX602", "This Idempotency-Key was used for another request", fix="Use a new key for a new request.", reason="key_reused")
         return _job(old), False
@@ -78,9 +83,10 @@ class Jobs:
         return _job(r)
 
     def stop(self, job: int, by: str) -> dict:
-        """One that waits ends at once, one that runs ends after the lead it is at."""
+        """One that waits ends at once, one that runs ends after the lead it is at. One that waits to look at what an interrupted
+        write did still looks, and does nothing else: otherwise nobody would know."""
         self._write(("update jobs set stop_asked=? where id=? and status in (?,?,?)", (by or "somebody", job, QUEUED, RUNNING, PAUSED)),
-                    ("update jobs set status=?, finished_at=clock_timestamp() where id=? and status in (?,?)", (STOPPED, job, QUEUED, PAUSED)))
+                    ("update jobs set status=?, finished_at=clock_timestamp() where id=? and (status=? or status=? and kind<>?)", (STOPPED, job, QUEUED, PAUSED, APPLY)))
         return self.get(job)
 
     # -- the worker's side ----------------------------------------------------------

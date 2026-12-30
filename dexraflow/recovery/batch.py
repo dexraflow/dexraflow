@@ -94,7 +94,7 @@ class Batches:
         waiting = [p for p in self.plans(batch) if p["status"] == L.WAITING]
         return digest([batch["id"], [[p["id"], p["digest"]] for p in waiting]]), waiting
 
-    def approve(self, batch_id: int, by: str, seen: str) -> dict:
+    def approve(self, batch_id: int, by: str, seen: str, proof: dict | None = None, until: datetime | None = None) -> dict:
         """Approve every plan of the batch that waits. Each keeps its own approval, for its own content."""
         code, waiting = self.code(self.ledger.batch(batch_id))
         if not waiting:
@@ -104,7 +104,7 @@ class Batches:
         approved, refused = [], []
         for p in waiting:
             try:
-                self.engine.approve(p["id"], by, p["digest"])
+                self.engine.approve(p["id"], by, p["digest"], proof, until)
                 approved.append(p["id"])
             except Refused as e:
                 refused.append({"plan": p["id"], "why": str(e), "reason": e.reason})

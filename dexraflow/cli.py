@@ -609,6 +609,8 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--short", action="store_true", help="only the first three steps: report, act, approve and undo")
     demo.add_argument("--no-delay", action="store_true",
                       help="print everything at once instead of step by step (also DEXRAFLOW_NO_DELAY=1)")
+    add("login", "log in to a Dexraflow server, to approve plans there (in development)").add_argument("--server", required=True, metavar="URL")
+    add("logout", "forget that login on this computer")
     d = add("doctor", "check the setup; read-only")
     d.add_argument("--send-test", action="store_true", help="post one test message to Slack")
     r = add("run", "follow demo requests and act on the stuck ones")
@@ -679,6 +681,9 @@ def _dispatch(a: argparse.Namespace) -> int:
     if a.command == "demo":
         from .demo import run_demo, should_pace, terminal_width
         return run_demo(short=a.short, width=terminal_width(), pace=should_pace(a.no_delay))
+    if a.command in ("login", "logout"):
+        from . import remote
+        return remote.login(a.server) if a.command == "login" else remote.logout()
     if a.command == "doctor":
         from . import doctor
         code = doctor.run(send_test=a.send_test)

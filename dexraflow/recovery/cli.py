@@ -27,6 +27,7 @@ from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, pro
 from .engine import NOT_KNOWN
 from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
+from .service import as_json as _as_json
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -43,6 +44,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--policy", metavar="FILE", help="the recovery policy")
     p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
+    p.add_argument("--remote", action="store_true", help="approve: a plan of the server you are logged in to (`dexraflow login`), signed on this computer. In development")
+    p.add_argument("--signing-key", metavar="FILE", default="", help="approve --remote: the SSH key to sign with (default: the one in ~/.ssh)")
     p.add_argument("--reason", metavar="TEXT", help="why a plan is rejected or cancelled")
     p.add_argument("--dry-run", action="store_true", help="apply: check everything again and write nothing")
     p.add_argument("--max-leads", type=int, metavar="N", help="apply RB-ID: start at most this many leads now, the next run goes on from there")
@@ -92,6 +95,11 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     if a.action == "demo":
         from .demo import run_demo
         return run_demo(out=out, pace=not a.no_delay)
+    if a.remote or a.signing_key:
+        if a.action != "approve" or not a.remote or not a.target or a.confirm or a.by:
+            raise DexraflowError("DX602", "--remote is for `approve` with a plan or batch, without --by and --confirm", fix="dexraflow recovery approve RB-1 --remote")
+        from ..remote import approve
+        return approve(a.target, a.signing_key, out=out, ask=ask)
     if a.action == "validate":
         return cmd_validate(a.target or a.policy, a.json, out)
     if a.action == "inspect" and not a.policy:
@@ -212,15 +220,6 @@ def _which(result: Any) -> str:
     """Which record this is about, for a heading."""
     ex = result.execution
     return (f", lead {ex.position} of {ex.of}" if ex.of else "") + (f", contact {result.object_id}" if result.object_id else "")
-
-
-def _as_json(result: Any) -> dict:
-    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
-    ex = result.execution
-    return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
-            **({"refused_before_the_list": ex.refused} if ex.refused else {}),
-            "contact": result.object_id, "not_covered": result.not_covered,
-            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
 
 
 def _code(results: list) -> int:

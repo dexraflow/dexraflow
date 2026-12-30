@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable
 
 from ..errors import DexraflowError, mask
 from . import ledger as L
-from .batch import Batches
+from .batch import Batches, state_of
 from .engine import RecoveryEngine
 from .model import Execution
 from .policy import Policy
@@ -214,10 +214,10 @@ class RecoveryService:
         return next((e.get("replaces", []) for e in self.ledger.events(p.plan["id"]) if e["event"] == "plan_created"), []) if p.plan else []
 
     # ------------------------------------------------------------ deciding. Touches the ledger only
-    def approve(self, target: str, by: str, code: str) -> dict:
+    def approve(self, target: str, by: str, code: str, proof: dict | None = None, until: datetime | None = None) -> dict:
         """Approve exactly the plans that `code` belongs to: the plan, or {approved, refused} for a batch."""
         rb, code, by = batch_id(target), code.strip().lower(), name(by)
-        return self.engine().approve(plan_id(target), by, code) if rb is None else self.batches().approve(rb, by, code)
+        return self.engine().approve(plan_id(target), by, code, proof, until) if rb is None else self.batches().approve(rb, by, code, proof, until)
 
     def close(self, target: str, by: str, why: str = "", cancel: bool = False) -> dict | list[int]:
         """Reject a proposal, or cancel what was approved: the plan, or for a batch the numbers of the plans that were closed."""
@@ -251,6 +251,16 @@ class RecoveryService:
             return self.ledger.events(plan_id(target) if target else None)
         theirs = set(self.ledger.batch(rb)["plans"])
         return [e for e in self.ledger.events() if e["plan"] in theirs or e.get("batch") == rb]
+
+
+def as_json(result: Reconciliation) -> dict[str, Any]:
+    """What was found for one lead, for a program."""
+    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
+    ex = result.execution
+    return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
+            **({"refused_before_the_list": ex.refused} if ex.refused else {}),
+            "contact": result.object_id, "not_covered": result.not_covered,
+            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
 
 
 def _chain(ex: Execution) -> set[str]:

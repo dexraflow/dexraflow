@@ -33,7 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["anthropic>=1.0"]
 terminal = ["prompt_toolkit>=3.0.36"]       # the "/" command list of the guided terminal
-server = ["psycopg2-binary>=2.9.9"]         # the server's ledger, in PostgreSQL. In development
+server = ["psycopg2-binary>=2.9.9", "fastapi>=0.115", "uvicorn>=0.30", "PyJWT[crypto]>=2.8", "cryptography>=42"]      # the server. In development
 dev = ["pytest>=8.0", "prompt_toolkit>=3.0.36"]
 
 [project.urls]
@@ -44,6 +44,7 @@ Changelog = "https://github.com/dexraflow/dexraflow/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dexraflow = "dexraflow.cli:main"
+dexraflow-server = "dexraflow.server.admin:main"
 
 [tool.setuptools.packages.find]
 include = ["dexraflow*"]

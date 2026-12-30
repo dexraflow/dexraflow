@@ -764,6 +764,8 @@ and the write guard allow it.
 | `dexraflow connector list` | `/connector list` | The connectors and their status. |
 | `dexraflow connector check <name>` | `/connector check` | Check a connector against its contract. |
 | `dexraflow connector new <name> --type crm|source|notifier` | `/connector new` | Scaffold a new connector. |
+| `dexraflow login --server <url>` | `/login` | Log in to a Dexraflow server (in development). |
+| `dexraflow logout` | `/logout` | Forget the login on this computer. |
 | `dexraflow report-bug` | `/report-bug` | A summary that is safe to paste into an issue. |
 | `dexraflow rules init` | `/rules init` | Write the default rules.yaml to this folder. |
 | `dexraflow init` | `/init` | Set up this folder: rules file, then HubSpot. |

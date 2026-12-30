@@ -1,0 +1,64 @@
+"""Starts the API or a worker with the settings of the environment. Each gets only what it needs: the API never sees `worker.key`."""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+from pathlib import Path
+from typing import Any
+
+from ..errors import DexraflowError
+from .admin import _need
+from .approvals import Journal
+from .vault import Opener, Sealer
+
+
+def _logs() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+
+def api(port: int, local: bool) -> int:
+    import uvicorn
+
+    from .api import Settings, create
+    from .auth import Logins
+    if os.environ.get("DEXRAFLOW_WORKER_KEY"):
+        raise DexraflowError("DX102", "The API must not have the worker's key", fix="Remove DEXRAFLOW_WORKER_KEY from its environment.")
+    issuer = os.environ.get("DEXRAFLOW_LOGIN_ISSUER", "")
+    if issuer and not issuer.startswith("https://"):
+        raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
+    _logs()
+    settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
+                        Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local)
+    # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
+    uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
+    return 0
+
+
+def egress(port: int) -> int:
+    from .egress import Proxy, connected
+    _logs()
+    with Proxy(("127.0.0.1", port), connected(_need("DEXRAFLOW_WORKER_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"))) as p:
+        p.serve_forever()
+    return 0
+
+
+def worker(local: bool) -> int:
+    from .worker import Setup, serve
+    if not local:                               # a worker for others has one way out
+        proxy = _need("DEXRAFLOW_EGRESS")
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            os.environ[name] = proxy
+        for name in ("NO_PROXY", "no_proxy"):
+            os.environ.pop(name, None)
+    _logs()
+    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
+                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local)
+
+    def end(*_: Any) -> None:                   # it ends after the lead it is at
+        setup.ending.set()
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
+    serve(setup)
+    return 0

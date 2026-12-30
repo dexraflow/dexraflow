@@ -19,7 +19,7 @@ from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.recovery import ledger as L  # noqa: E402
 from dexraflow.recovery.engine import Refused  # noqa: E402
 from dexraflow.server import db  # noqa: E402
-from dexraflow.server.jobs import APPLY, CLOSE, FINISHED, PLAN, STOPPED, Jobs, Lease, me, next_jobs  # noqa: E402
+from dexraflow.server.jobs import APPLY, CLOSE, DETECT, FINISHED, PLAN, STOPPED, Jobs, Lease, me, next_jobs  # noqa: E402
 from dexraflow.server.ledger import LeaseLost, PostgresLedger  # noqa: E402
 
 if pg_server.owner_dsn() is None:
@@ -28,6 +28,7 @@ if pg_server.owner_dsn() is None:
     pytest.skip("needs PostgreSQL's programs, or DEXRAFLOW_TEST_POSTGRES", allow_module_level=True)
 
 RECORD = "hubspot/4242/contact/555"
+READABLE = [t for t in db.OWN[1:] if t != "api_keys"]       # the worker may not even look into that one
 
 
 @pytest.fixture
@@ -96,9 +97,9 @@ def test_customers_do_not_see_each_other_in_any_table(s, tmp_path):
     assert w.planned("7002")["id"] == 1002 and [p["id"] for p in worlds[0].ledger.plans()] == [1001]          # numbers count for each customer
     with pytest.raises(DexraflowError, match="no recovery plan RP-1002"):
         worlds[0].ledger.plan(1002)
-    mine = "\n".join(str(r) for t in db.OWN[1:] for r in worlds[0].ledger._c.execute(f"select * from {t}"))
+    mine = "\n".join(str(r) for t in READABLE for r in worlds[0].ledger._c.execute(f"select * from {t}"))
     assert '"81"' in mine and '"93"' not in mine and '"95"' not in mine
-    assert {r[0] for t in db.OWN[1:] for r in worlds[0].ledger._c.execute(f"select tenant from {t}")} == {a}
+    assert {r[0] for t in READABLE for r in worlds[0].ledger._c.execute(f"select tenant from {t}")} == {a}
 
 
 def test_the_database_alone_keeps_customers_apart(s, tmp_path):
@@ -201,8 +202,11 @@ def test_an_interrupted_plan_is_not_closed_by_hand_while_one_is_applied(s, a):
 def test_a_job_that_waits_ends_at_once_and_one_that_runs_after_its_lead(s, a):
     jobs, n, number = job(s, a)
     assert jobs.stop(n, "Sam Sample")["status"] == "running" and jobs.renew(n, number) == "Sam Sample"
+    jobs.finish(n, number, FINISHED, {}, again_in=0)
+    assert jobs.get(n)["status"] == "waiting" and jobs.stop(n, "Sam Sample")["status"] == "waiting" and jobs.take(n, me())       # it still looks at what was sent
+    jobs, n, number = job(s, a, DETECT)
     jobs.finish(n, number, FINISHED, {}, again_in=60)
-    assert jobs.get(n)["status"] == "waiting" and jobs.stop(n, "Sam Sample")["status"] == STOPPED and jobs.take(n, me()) is None
+    assert jobs.stop(n, "Sam Sample")["status"] == STOPPED and jobs.take(n, me()) is None
     api = Jobs(s.connect(a, "api"))
     late = api.add(PLAN, {})[0]["id"]
     assert api.stop(late, "Sam Sample")["status"] == STOPPED and api.stop(late, "Jo Placeholder")["stop_asked"] == "Sam Sample"

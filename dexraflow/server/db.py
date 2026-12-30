@@ -24,15 +24,39 @@ LOCK_SECONDS, STATEMENT_SECONDS, IDLE_SECONDS = 10, 30, 30
 ME = "nullif(current_setting('dexraflow.tenant', true), '')::bigint"
 # Times are text, as in SQLite, and compared as text: that needs plain byte order, whatever language the database has.
 T = 'text collate "C"'
-OWN = ("tenants", "jobs", "recovery_operations", "recovery_plans", "recovery_attempts", "recovery_claims", "recovery_batches", "recovery_events")
+OWN = ("tenants", "people", "api_keys", "policy_versions", "connections", "allowed_targets", "audit_log", "jobs", "recovery_operations", "recovery_plans", "recovery_attempts", "recovery_claims", "recovery_batches", "recovery_events")
 TABLES = f"""
 create table dexraflow_meta (key text primary key, value text not null);
 create table tenants (
   id bigint generated always as identity primary key, name text not null, created_at timestamptz not null default clock_timestamp(),
-  paused boolean not null default false);
+  paused boolean not null default false, four_eyes boolean not null default false);      -- four_eyes: whoever asked for a plan cannot approve it
+create table people (
+  id bigint generated always as identity unique, issuer text not null, subject text not null, name text not null, roles text[] not null default '{{}}',
+  signing_key text not null default '', created_at timestamptz not null default clock_timestamp(), off_at timestamptz,
+  tenant bigint not null references tenants (id), primary key (tenant, id), unique (issuer, subject));
+create table api_keys (
+  id bigint generated always as identity unique, person bigint not null, name text not null, hash text not null, roles text[] not null default '{{}}',
+  created_at timestamptz not null default clock_timestamp(), expires_at timestamptz not null, off_at timestamptz,
+  tenant bigint not null references tenants (id), primary key (tenant, id), foreign key (tenant, person) references people (tenant, id),
+  check (roles <@ '{{viewer,operator,events}}'));                  -- a program never approves, and never changes who may
+create table policy_versions (
+  id bigint generated always as identity, name {T} not null, digest {T} not null, body text not null, enabled boolean not null,
+  by_whom text not null, created_at timestamptz not null default clock_timestamp(),
+  tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));      -- only added to. The newest row of a name counts
+create index policies_named on policy_versions (tenant, name, id);
+create table connections (
+  service text not null check (service in ('n8n', 'hubspot', 'lemlist', 'slack')), address text not null, account text not null, sealed text not null,
+  by_whom text not null, created_at timestamptz not null default clock_timestamp(),
+  tenant bigint not null default {ME} references tenants (id), primary key (tenant, service), unique (service, account));      -- one account, or n8n server, belongs to one customer
+create table allowed_targets (
+  service text not null check (service in ('hubspot', 'lemlist', 'slack')), target text not null,
+  tenant bigint not null references tenants (id), primary key (tenant, service, target));
+create table audit_log (
+  id bigint generated always as identity, at timestamptz not null default clock_timestamp(), who text not null, what text not null, about text not null default '',
+  tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));
 create table jobs (
   id bigint generated always as identity unique, kind text not null, status text not null default 'queued', request text not null,
-  by_whom text not null default '', idempotency_key text, request_digest text not null default '',
+  by_whom text not null default '', by_person bigint, by_key bigint, idempotency_key text, request_digest text not null default '',
   created_at timestamptz not null default clock_timestamp(), not_before timestamptz not null default clock_timestamp(), finished_at timestamptz,
   stop_asked text not null default '', result text,
   lease_no bigint not null default 0, worker text, renewed_at timestamptz, lease_until timestamptz,
@@ -72,17 +96,38 @@ create function next_jobs() returns table (tenant bigint, job bigint) language s
     and not (j.kind in ('apply', 'close') and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind in ('apply', 'close') and o.status = 'running'))
   order by (select max(o.renewed_at) from jobs o where o.tenant = j.tenant) nulls first, j.id limit 20 $$;
 revoke all on function next_jobs() from public;
+
+-- Whose login this is, before the customer is known. It gives away two numbers and nothing else.
+create function login(whose_issuer text, whose_subject text) returns table (tenant bigint, person bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$
+  select p.tenant, p.id from people p where p.issuer = whose_issuer and p.subject = whose_subject and p.off_at is null $$;
+revoke all on function login(text, text) from public;
+
+-- For the way out: is this the n8n server of any customer? Yes or no, and not whose.
+create function known_n8n(host text) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
+  select exists (select 1 from connections c where c.service = 'n8n' and c.account = host) $$;
+revoke all on function known_n8n(text) from public;
 """
-# The API decides and asks. It can neither note an attempt nor hold a record, so it cannot start a write to a service.
+# The API decides and asks. It can neither note an attempt nor hold a record, so it cannot start a write to a service. It can store a sealed key,
+# but not read one. People, API keys and what may be written to are changed by the owner of the tables only (`dexraflow-server admin`).
 GRANTS = f"""
 grant usage on schema {{schema}} to {API}, {WORKER};
 grant select on all tables in schema {{schema}} to {API}, {WORKER};
+revoke select on connections from {API};
+revoke select on api_keys from {WORKER};
+grant select (tenant, service, address, by_whom, created_at) on connections to {API};
+grant select (tenant, id, off_at, expires_at) on api_keys to {WORKER};
+grant insert (service, address, account, sealed, by_whom), update (address, account, sealed, by_whom, created_at), delete on connections to {API};
+grant insert (name, digest, body, enabled, by_whom) on policy_versions to {API};
+grant insert (who, what, about) on audit_log to {API}, {WORKER};
+grant execute on function login(text, text) to {API};
+grant execute on function known_n8n(text) to {WORKER};
 grant update (paused) on tenants to {API}, {WORKER};
-grant insert, update on jobs, recovery_operations, recovery_plans, recovery_batches, recovery_events to {WORKER};
+grant insert, update on jobs, recovery_operations, recovery_plans, recovery_batches to {WORKER};
+grant insert, update (event, detail) on recovery_events to {WORKER};       -- `purge` takes old values out
 grant insert, update on recovery_attempts to {WORKER};
 grant insert, update, delete on recovery_claims to {WORKER};
 grant execute on function next_jobs() to {WORKER};
-grant insert (kind, request, by_whom, idempotency_key, request_digest, not_before), update (stop_asked, status, finished_at) on jobs to {API};
+grant insert (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before), update (stop_asked, status, finished_at) on jobs to {API};
 grant update on recovery_operations, recovery_plans to {API};
 grant insert on recovery_events to {API};
 """

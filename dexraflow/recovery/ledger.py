@@ -219,7 +219,7 @@ class Ledger:
     def operations(self, kind: str = "") -> list[dict]:
         return [self._op(r) for r in self._read(
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations "
-            "where instr(data, ?) > 0 order by updated_at desc", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
+            "where instr(data, ?) > 0 order by updated_at desc, key", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
 
     @staticmethod
     def _held(c: Any, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
@@ -263,7 +263,7 @@ class Ledger:
                                      fix="Run `dexraflow recovery plan` again to see the current state.")
             if looked_at and self.decisions(body["workflow"]["id"], since=looked_at).about([(a["key"], a["kind"], a["step"], body["workflow"].get("item", "")) for a in body["actions"]], {body["workflow"]["execution_id"]}):
                 raise DexraflowError("DX503", "A person has decided about this already", fix="Ask for another plan with `dexraflow recovery plan`.")
-            for (pid, status, same_as, data, approval, made) in c.execute(f"select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?) and ({about})",
+            for (pid, status, same_as, data, approval, made) in c.execute(f"select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?) and ({about}) order by id",
                                                                                (WAITING, APPROVED, APPLYING, *keys)).fetchall():
                 if not keys & {a["key"] for a in json.loads(data)["actions"]}:
                     continue
@@ -513,11 +513,11 @@ class Ledger:
         before = (self._clock() - timedelta(days=days)).isoformat()
         with self._tx() as c:
             n = 0
-            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status in (?,?)", (before, WAITING, APPROVED)).fetchall():
+            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status in (?,?) order by id", (before, WAITING, APPROVED)).fetchall():
                 c.execute("update recovery_plans set status=?, result=? where id=?", (EXPIRED, "nobody acted on it in time", pid))      # no approval lasts a day
                 self._event(c, "plan_expired", pid)
                 self._reset(c, data)
-            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status not in (?,?,?)",
+            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status not in (?,?,?) order by id",
                                        (before, WAITING, APPROVED, APPLYING)).fetchall():
                 body = json.loads(data)
                 if body.get("purged"):

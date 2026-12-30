@@ -144,11 +144,14 @@ HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none
 - **One set of rules.** `PostgresLedger` is the ledger of `ledger.py` with another way to open, lock and ask the database. All recovery tests run on both.
 - **One writer for each customer at a time**, by a lock on the customer's row. SQLite works like this, and the rules rely on it.
 - **Customers are kept apart three times**: a connection is made for one customer, the customer is part of every key, and PostgreSQL's row security
-  hides all other rows. The server's two database users own no table. A user for whom row security does not hold is refused.
+  hides all other rows. The server's two database users own no table. A user for whom row security does not hold is refused. Row security catches a statement
+  that forgets the customer. It is no wall against somebody who can run statements of their own, because both users are shared by all customers. So no statement is put
+  together from what a request holds, and each user may change only the columns it needs. Before connections are shared in a pool, `discard all` has to run between two customers.
 - **The part that takes requests cannot begin a write to a service.** Its database user may neither note an attempt nor hold a contact.
 - **A job belongs to one worker for a limited time** (a lease), which it renews. When the worker dies or freezes, the next one gets the job with a higher number. Every
   note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
-  nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds.
+  nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds,
+  or when the database took more than 20 seconds for the notes between the last look and the request. A worker whose clock is more than 30 seconds away from the database's takes no job.
 - **One job of a customer applies plans at a time.** So a batch has one stop, one limit and one pace.
 
 ### The API and the worker

@@ -71,6 +71,19 @@ def test_a_look_that_fails_says_so_and_comes_again(w, fault, monkeypatch):
     assert status == "waiting" and result["problem"] and result["code"].startswith("DX") and "made-up-secret" not in str(result) and "ada@" not in str(result)
 
 
+def test_a_worker_with_a_wrong_clock_takes_no_job(w, monkeypatch):
+    """A slow one would use an approval that is over. A fast one would give up too early on a write that is still on its way."""
+    from dexraflow.server import worker as W
+    from dexraflow.util import utcnow
+    setup, done = w.setup, []
+    setup.clock = utcnow
+    monkeypatch.setattr(W, "next_jobs", lambda *_: [(1, 1)] if not done else [])
+    monkeypatch.setattr(W, "do", lambda *_: done.append(1) or True)
+    for ahead, jobs in ((-300, 0), (300, 0), (3, 1)):
+        monkeypatch.setattr(W, "clock_ahead", lambda _: ahead)
+        assert W.once(setup) == jobs
+
+
 def test_an_error_nobody_thought_of_ends_a_job_at_once(w, monkeypatch):
     c = w.ready()
     monkeypatch.setattr("dexraflow.recovery.service.RecoveryService.plan", lambda *a, **k: {}["ada@example.com"])

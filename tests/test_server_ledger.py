@@ -250,6 +250,135 @@ def test_nothing_is_sent_long_after_the_last_sign_of_life(s, a, tmp_path):
     s.sql("update jobs set renewed_at = clock_timestamp()")
 
 
+class Slow:
+    """The database's answer to the nth commit takes this long to arrive."""
+
+    def __init__(self, ledger, at, seconds):
+        self.c, self.left, self.seconds, self.passed = ledger._c, at, seconds, 0.0
+        ledger._c, ledger._ticks = self, lambda: time.monotonic() + self.passed
+
+    def __getattr__(self, name):
+        return getattr(self.c, name)
+
+    def execute(self, sql, args=()):
+        out = self.c.execute(sql, args)
+        if sql == "commit":
+            self.left -= 1
+            self.passed += self.seconds if not self.left else 0
+        return out
+
+
+@pytest.mark.parametrize("seconds,sent", [(5, 1), (25, 0), (200, 0)])
+@pytest.mark.parametrize("at", ["start_attempt", "set_recovery"])
+def test_nothing_is_sent_when_the_answer_of_the_database_came_late(s, a, tmp_path, monkeypatch, at, seconds, sent):
+    """The worker is awake, and its lease may even be renewed. But in that time a person, or the next worker, can have written something newer."""
+    w = in_postgres(s, a, World(tmp_path))
+    w.ran()
+    n = w.approved()["id"]
+    before, armed = getattr(PostgresLedger, at), []
+
+    def late(self, *args, **kw):
+        if not armed:
+            armed.append(Slow(self, 1, seconds))
+        return before(self, *args, **kw)
+    monkeypatch.setattr(PostgresLedger, at, late)
+    if sent:
+        assert w.engine().apply(n)["status"] == L.DONE
+    else:
+        with pytest.raises(Refused):
+            w.engine().apply(n)
+        assert w.ledger.plan(n)["status"] == L.APPLYING                    # noted as one that may have been sent: from now on it is only looked at
+    assert len(w.hubspot.writes) == sent
+
+
+def test_a_ledger_works_again_after_it_waited_too_long(s, a, monkeypatch):
+    monkeypatch.setattr(db, "LOCK_SECONDS", 1)
+    w, other = worker(s, a), db.Connection(s.worker, a, s.schema)
+    other.begin()                                                           # a frozen worker holds the customer's row
+    with pytest.raises(DexraflowError) as e:
+        w.event("x")
+    assert e.value.code == "DX502" and w.plans() == []                      # a read works at once
+    other.execute("rollback")
+    w.event("y")
+    assert [x[0] for x in s.sql("select event from recovery_events")] == ["y"]
+
+
+def test_a_read_does_not_end_the_write_of_another_thread(s, a):
+    w = worker(s, a)
+    jobs, n, number = job(s, a, PLAN)
+
+    def go(i):
+        for k in range(60):
+            w.plans() if i % 2 else w.event("x", None, None, i=i, k=k)
+            jobs.get(n) if i % 2 else jobs.renew(n, number)
+        return "done"
+    assert together(6, go) == ["done"] * 6 and s.sql("select count(*) from recovery_events")[0][0] == 180
+
+
+def test_a_cancelled_job_does_not_wait_for_the_next_renewal(s, a):
+    jobs, n, number = job(s, a)
+    with Lease(Jobs(s.connect(a)), n, number, every=1000) as lease:
+        jobs.stop(n, "Sam Sample")
+        lease.renew()                                                       # what the worker does before each lead
+        assert lease.stop() == "Sam Sample stopped it"
+
+
+def test_a_worker_that_hears_nothing_from_the_database_begins_no_further_lead(s, a, monkeypatch):
+    jobs, n, number = job(s, a)
+    with Lease(Jobs(s.connect(a)), n, number, every=1000) as lease:
+        monkeypatch.setattr(lease.jobs, "renew", lambda *_: (_ for _ in ()).throw(psycopg2.OperationalError("gone")))
+        lease.renew()
+        assert lease.stop() == ""
+        lease.seen -= 46
+        lease.renew()
+        assert lease.lost and "no longer holds" in lease.stop()
+
+
+@pytest.mark.parametrize("kind,then", [(APPLY, "waiting"), (DETECT, STOPPED), (PLAN, STOPPED)])
+def test_a_job_whose_worker_is_gone_can_be_cancelled(s, a, kind, then):
+    """Otherwise it keeps every other job that applies something out, also the one that would settle what was interrupted."""
+    jobs, n, number = job(s, a, kind)
+    s.sql("update jobs set lease_until = clock_timestamp() - interval '1 second'")
+    assert jobs.finish(n, number, FINISHED, {}) is False                    # its lease is over: somebody else has to look
+    assert Jobs(s.connect(a, "api")).stop(n, "Sam Sample")["status"] == then
+    close = jobs.add(CLOSE, {})[0]["id"]
+    assert jobs.take(close, me()) == 1
+
+
+# ---------------------------------------------------------------- what the user of the API may do in the database
+def refused(c, sql, args=()):
+    c.begin()
+    try:
+        c.execute(sql, args)
+    except psycopg2.errors.InsufficientPrivilege:
+        return True
+    finally:
+        c.execute("rollback")
+    return False
+
+
+def test_the_api_cannot_rewrite_history_or_take_a_job_from_its_worker(s, a, tmp_path):
+    w = in_postgres(s, a, World(tmp_path))
+    w.ran()
+    w.approved()
+    jobs, n, _ = job(s, a, PLAN)
+    late = jobs.add(PLAN, {})[0]["id"]
+    api = s.connect(a, "api")()
+    for sql in ("update recovery_plans set data='{}'", "update recovery_plans set id=77", "update recovery_plans set digest='x'", "update recovery_operations set key='x'",
+                "insert into recovery_events (id, at, event, detail) overriding system value values (99,'','x','{}')", "insert into recovery_events (at, event, detail, job, lease_no) values ('','x','{}',1,1)",
+                f"update jobs set status='finished' where id={n}", f"update jobs set status='queued' where id={n}", f"update jobs set status='running' where id={late}",
+                f"update jobs set status='finished' where id={late}", "create function f() returns int language sql as 'select 1'"):
+        assert refused(api, sql), sql
+    assert not refused(api, f"update jobs set status='cancelled' where id={late}")
+    assert Jobs(s.connect(a, "api")).stop(late, "Sam Sample")["status"] == STOPPED
+
+
+def test_a_user_who_can_add_functions_is_not_accepted(s, a):
+    s.sql(f"grant create on schema {s.schema} to {db.API}")
+    with pytest.raises(DexraflowError, match="can add functions"):
+        s.connect(a, "api")()
+
+
 def test_the_lease_is_renewed_in_the_background_and_carries_the_wish_to_stop(s, a):
     jobs, n, number = job(s, a)
     s.sql("update jobs set lease_until = clock_timestamp() + interval '1 second'")

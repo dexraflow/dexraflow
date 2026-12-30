@@ -1,17 +1,21 @@
 """PostgreSQL: the tables, who may do what in them, and a connection that belongs to one customer.
 
-Three walls keep customers apart, and each holds alone:
+Three walls keep customers apart:
 
 1. A connection is made for one customer and has no way to ask for another.
 2. The customer is part of every key.
 3. Row security. The database shows and takes only rows of the customer that the transaction names, and the user that
    the server logs in with can neither switch that off nor own a table. `connect` refuses any other user.
 
+The third one catches a statement that forgets the customer. It does not stop somebody who can run statements of their own: they could
+name another customer. So no statement is ever put together from what a request holds, and the two users are kept to what they need.
+
 The statements come from `dexraflow/recovery/ledger.py`, which writes them for SQLite too. What differs is translated here.
 """
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Iterator
 
 import psycopg2
@@ -106,10 +110,23 @@ revoke all on function login(text, text) from public;
 create function known_n8n(host text) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
   select exists (select 1 from connections c where c.service = 'n8n' and c.account = host) $$;
 revoke all on function known_n8n(text) from public;
+
+-- The API can end a job that nobody works on, and nothing else: it cannot take one from a worker, nor give it out again.
+create function api_only_ends_jobs() returns trigger language plpgsql set search_path = {{schema}}, pg_temp as $$
+begin
+  if current_user = '{API}' and new.status is distinct from old.status and not (
+      new.status = 'cancelled' and old.status in ('queued', 'waiting')
+      or new.status in ('cancelled', 'waiting') and old.status = 'running' and old.lease_until < clock_timestamp()) then
+    raise insufficient_privilege using message = 'the API may not change a job from ' || old.status || ' to ' || new.status;
+  end if;
+  return new;
+end $$;
+create trigger api_only_ends_jobs before update on jobs for each row execute function api_only_ends_jobs();
 """
 # The API decides and asks. It can neither note an attempt nor hold a record, so it cannot start a write to a service. It can store a sealed key,
 # but not read one. People, API keys and what may be written to are changed by the owner of the tables only (`dexraflow-server admin`).
 GRANTS = f"""
+revoke create on schema {{schema}} from public, {API}, {WORKER};           -- up to PostgreSQL 14 everybody can add a function to `public`, which others then call
 grant usage on schema {{schema}} to {API}, {WORKER};
 grant select on all tables in schema {{schema}} to {API}, {WORKER};
 revoke select on connections from {API};
@@ -128,8 +145,10 @@ grant insert, update on recovery_attempts to {WORKER};
 grant insert, update, delete on recovery_claims to {WORKER};
 grant execute on function next_jobs() to {WORKER};
 grant insert (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before), update (stop_asked, status, finished_at) on jobs to {API};
-grant update on recovery_operations, recovery_plans to {API};
-grant insert on recovery_events to {API};
+grant update (status, updated_at, result, approval) on recovery_plans to {API};
+grant update (recovery_state, verification_state, updated_at, data) on recovery_operations to {API};
+grant insert (at, plan_id, op_key, event, detail, job, lease_no) on recovery_events to {API};
+create policy api_is_no_worker on recovery_events as restrictive for insert to {API} with check (job is null and lease_no is null);
 """
 
 
@@ -204,18 +223,23 @@ class Connection:
         self._open()
 
     def _open(self) -> None:
-        self._c = psycopg2.connect(self._dsn, connect_timeout=10, application_name="dexraflow")
+        self._c = psycopg2.connect(self._dsn, connect_timeout=10, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
+                                   tcp_user_timeout=30000)      # a connection that is dead must not hold a worker for ever
         self._c.autocommit = True               # transactions are begun and ended by name, below
         with self._c.cursor() as q:
-            q.execute(f"set search_path to {self._schema}; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
+            q.execute(f"set search_path to {self._schema}, pg_temp; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
                       f"set idle_in_transaction_session_timeout to '{IDLE_SECONDS}s'")       # a frozen worker must not lock its customer out
             q.execute("select current_setting('synchronous_commit') in ('off', 'local')")
             if q.fetchone()[0]:                 # a note about a write has to survive a crash
                 q.execute("set synchronous_commit to on")
             q.execute("select bool_and(row_security_active(c.oid)), (select rolsuper or rolbypassrls from pg_roles where rolname = current_user), "
-                      "(select rolsuper or rolbypassrls from pg_roles where rolname = session_user) "
-                      "from pg_class c where c.relnamespace = %s::regnamespace and c.relname = any(%s)", (self._schema, list(OWN)))
-            safe, strong, strong_before = q.fetchone()
+                      "(select rolsuper or rolbypassrls from pg_roles where rolname = session_user), has_schema_privilege(current_user, %s, 'create') "
+                      "from pg_class c where c.relnamespace = %s::regnamespace and c.relname = any(%s)", (self._schema, self._schema, list(OWN)))
+            safe, strong, strong_before, adds = q.fetchone()
+        if safe and not strong and not strong_before and adds:
+            self.close()
+            raise DexraflowError("DX502", "The server's database user can add functions to the schema that others then run",
+                                 fix=f"As the owner: revoke create on schema {self._schema} from public, {API}, {WORKER}")
         if not safe or strong or strong_before:
             self.close()
             raise DexraflowError("DX502", "The server must not use a database user for whom the walls between customers do not hold",
@@ -232,10 +256,14 @@ class Connection:
         only for a single statement about a row that no rule looks at together with others."""
         if self._c.closed:
             self._open()
-        self._run("begin isolation level read committed; select set_config('dexraflow.tenant', %s, true)", (str(self.tenant),))
-        self.in_transaction = True
-        if wait and not self._run("select 1 from tenants where id = %s for update", (self.tenant,)).fetchone():
-            raise DexraflowError("DX502", "This customer does not exist")
+        try:
+            self._run("begin isolation level read committed; select set_config('dexraflow.tenant', %s, true)", (str(self.tenant),))
+            self.in_transaction = True
+            if wait and not self._run("select 1 from tenants where id = %s for update", (self.tenant,)).fetchone():
+                raise DexraflowError("DX502", "This customer does not exist")
+        except BaseException:                   # it waited too long for the one before. The next try has to begin anew
+            self._rollback()
+            raise
 
     def execute(self, sql: str, args: tuple = ()) -> Any:
         if sql == "rollback":
@@ -271,3 +299,15 @@ class Connection:
             self._run("rollback")
         except psycopg2.Error:                  # the connection is gone, and the transaction with it. The next statement opens a new one
             self._c.close()
+
+
+def clock_ahead(dsn: str) -> float:
+    """By how many seconds this computer's clock is ahead of the database's. Approvals end by the first, leases by the second."""
+    c = psycopg2.connect(dsn, connect_timeout=10)
+    try:
+        with c, c.cursor() as q:
+            before = time.time()
+            q.execute("select extract(epoch from clock_timestamp())::double precision")
+            return (before + time.time()) / 2 - float(q.fetchone()[0])
+    finally:
+        c.close()

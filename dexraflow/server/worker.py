@@ -26,7 +26,7 @@ from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_
 from ..util import utcnow
 from .approvals import Approvals, Journal
 from .capabilities import HOSTED, LOCAL, permitted
-from .db import Connection
+from .db import Connection, clock_ahead
 from .jobs import APPLY, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, STOPPED, Jobs, Lease, me, next_jobs
 from .ledger import LEASE_LOST, LeaseLost, PostgresLedger
 from .store import Store
@@ -38,6 +38,7 @@ LOOK_EVERY = 15 * 60                     # seconds between two looks for failed 
 LOOKBACK_HOURS = 24
 MOST_LEASES = 25                         # a job whose workers die again and again ends as failed
 ENDING = "the worker is being restarted"
+MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
 
@@ -309,8 +310,12 @@ def purge(setup_dsn: str, schema: str, tenant: int, days: int, clock: Callable[[
 
 def once(setup: Setup) -> int:
     """Everything that can be done now. How many jobs that was."""
-    done = 0
+    done, checked = 0, setup.clock is not utcnow
     while not setup.ending.is_set() and (found := next_jobs(setup.dsn, setup.schema)):
+        if not checked and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:       # a slow clock would use an approval that is over
+            log.error("this computer's clock is %.0f seconds away from the database's: no job is taken", ahead)
+            return done
+        checked = True
         done += sum(do(setup, tenant, job) for tenant, job in found[:1])
     return done
 

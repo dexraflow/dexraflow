@@ -6,6 +6,7 @@ the process number and the host of a computer: the lease of a job (see `jobs.py`
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -19,6 +20,7 @@ from ..util import utcnow
 from .db import Connection
 
 LEASE_SECONDS, RENEW_SECONDS, FRESH_SECONDS = 180, 30, 60
+SEND_SECONDS = 20                        # from the last look at a service until the request to it: the notes in between may not take longer
 LEASE_LOST = "lease_lost"
 BUSY = "Try again. If this was a job that applies a plan, something may have been written: it is looked at before anything is sent again."
 
@@ -36,7 +38,8 @@ class PostgresLedger(Ledger):
 
     def __init__(self, connect: Callable[[], Connection], clock: Callable[[], datetime] = utcnow, lease: tuple[int, int] | None = None):
         """`lease` is (job, its number). Without one the ledger can be read, and plans can be decided, but nothing can be sent to a service."""
-        self.path, self._clock, self._lock, self.lease, self._fresh = "the server", clock, threading.RLock(), lease, False
+        self.path, self._clock, self._lock, self.lease = "the server", clock, threading.RLock(), lease
+        self._ticks, self._fresh_until, self._send_until = time.monotonic, 0.0, None       # by this computer's own running time, which no clock change moves
         try:
             self._c = connect()
         except psycopg2.Error as e:
@@ -46,19 +49,24 @@ class PostgresLedger(Ledger):
         # The database's own words can hold a value of a customer, or the address of the server.
         return DexraflowError("DX502", f"The server's ledger is not available ({type(e).__name__})", fix=BUSY)
 
+    def _read(self, sql: str, args: tuple = ()) -> Any:
+        with self._lock:                        # one connection: a read in the middle of another thread's write would end that write's transaction
+            return super()._read(sql, args)
+
     def _begin(self) -> None:
         self._c.begin()
         if self.lease:
+            asked = self._ticks()
             try:
-                row = self._c.execute("select lease_until > clock_timestamp(), renewed_at > clock_timestamp() - make_interval(secs => ?) from jobs "
-                                      "where id=? and lease_no=? and status='running'", (FRESH_SECONDS, *self.lease)).fetchone()
+                row = self._c.execute("select lease_until > clock_timestamp(), extract(epoch from clock_timestamp() - renewed_at)::double precision from jobs "
+                                      "where id=? and lease_no=? and status='running'", self.lease).fetchone()
             except psycopg2.Error:
                 self._c.execute("rollback")
                 raise
             if not row or not row[0]:
                 self._c.execute("rollback")
                 raise LeaseLost()
-            self._fresh = bool(row[1])
+            self._fresh_until = asked + FRESH_SECONDS - row[1]
 
     def _insert(self, c: Any, sql: str, args: tuple) -> int:
         """With the job and the number of its lease, so that the history shows which worker it was."""
@@ -67,7 +75,11 @@ class PostgresLedger(Ledger):
 
     def _may_send(self) -> bool:
         """A request can arrive late when its worker is frozen in this moment. So nothing is sent long after the last sign of life."""
-        return bool(self.lease) and self._fresh
+        return bool(self.lease) and self._ticks() < self._fresh_until
+
+    def _in_time(self) -> bool:
+        """The answer of the database can take minutes to arrive. By then another worker may have the job, or a person may have changed the record."""
+        return self._may_send() and (self._send_until is None or self._ticks() < self._send_until)
 
     # A worker whose lease is over gets the answer that a replaced one gets, which the engine knows how to handle.
     def holds(self, held: tuple[int, str]) -> bool:
@@ -79,11 +91,15 @@ class PostgresLedger(Ledger):
 
     def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
         try:
-            return super().set_recovery(key, state, verification, reason, held)
+            done = super().set_recovery(key, state, verification, reason, held)
         except LeaseLost:
             if held is None:
                 raise
             return False
+        if self._send_until is None:
+            return done
+        in_time, self._send_until = self._in_time(), None        # the last note before the request goes out
+        return done and in_time
 
     def move(self, plan_id: int, to: str, only_from: tuple[str, ...], *args: Any, held: tuple[int, str] | None = None, **kw: Any) -> bool:
         try:
@@ -94,10 +110,17 @@ class PostgresLedger(Ledger):
             return False
 
     def start_attempt(self, op_key: str, plan_id: int, action: str, token: str) -> int | None:
+        """Noted, and still in time to send. When it is not, the attempt stays noted as one that may have been sent, and the next worker looks."""
+        self._send_until = self._ticks() + SEND_SECONDS
+        n = None
         try:
-            return super().start_attempt(op_key, plan_id, action, token)
+            n = super().start_attempt(op_key, plan_id, action, token)
         except LeaseLost:
-            return None
+            pass
+        finally:
+            if n is None or not self._in_time():
+                n, self._send_until = None, None
+        return n
 
     # -- claims ---------------------------------------------------------------------
     @contextmanager

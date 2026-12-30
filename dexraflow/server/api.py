@@ -356,8 +356,7 @@ def create(settings: Settings) -> FastAPI:
         found = there(desk, target_of(target))
         mine = [found] if target.startswith("RP-") else [desk.engine.ledger.plan(n) for n in found["plans"]]
         needed(key)
-        old = desk.jobs._c.execute("select 1 from jobs where idempotency_key=?", (key,)).fetchone()
-        if not old and not any(p["status"] in (L.APPROVED, L.APPLYING) for p in mine):
+        if not desk.jobs.known(key) and not any(p["status"] in (L.APPROVED, L.APPLYING) for p in mine):
             raise DexraflowError("DX303", f"Nothing of {target} is approved", fix="An approver decides first.", reason="not_approved")
         return job_view(desk, desk.job(APPLY, {"target": target}, key))
 

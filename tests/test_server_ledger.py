@@ -111,7 +111,7 @@ def test_the_database_alone_keeps_customers_apart(s, tmp_path):
         column = "id" if table == "tenants" else "tenant"
         assert c.execute(f"select count(*) from {table} where {column}=?", (b,)).fetchone()[0] == 0
         assert s.sql(f"select count(*) from {table} where {column} = %s", (b,))[0][0] or table not in ("tenants", "jobs", "recovery_events")
-    for sql in ("update recovery_events set event='changed' where tenant=?", "update tenants set paused=true where id=?"):
+    for sql in ("update recovery_events set event='changed' where tenant=?", "update tenants set turn=true where id=?"):
         c.begin()
         assert c.execute(sql, (b,)).rowcount == 0
         c.execute("rollback")

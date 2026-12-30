@@ -122,14 +122,18 @@ class RecoveryEngine:
     def __init__(self, source: EvidenceSource, destination: Destination, ledger: L.Ledger, *,
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
                  outreach: OutreachDestination | None = None, policy_store: policies.PolicyFiles | None = None,
-                 genuine: Callable[[dict], str] | None = None, together: Callable[[list[Callable[[], Any]]], None] | None = None):
+                 genuine: Callable[[dict], str] | None = None, together: Callable[[list[Callable[[], Any]]], None] | None = None,
+                 spent: Callable[[int], bool] | None = None):
         """`genuine` looks at an approved plan before it is applied, and again right before each write. It says why the
         approval does not count, or "" when it does. Any other answer, or an error, writes nothing and leaves the approval as
         it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough.
 
+        `spent` says whether the approval of a plan was used up by a request, also by one that the service refused. Such a plan
+        does not go back to "approved": it could never be applied.
+
         `together` sends the questions of one look at the same time (`together.at_once`). Without it they go out one after the other."""
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
-        self.outreach, self.policy_store, self.genuine, self.together = outreach, policy_store or policies.PolicyFiles(), genuine, together
+        self.outreach, self.policy_store, self.genuine, self.together, self.spent = outreach, policy_store or policies.PolicyFiles(), genuine, together, spent
         self._account_ok = False
         self.listed: set[str] = set()                # the executions that the last `detect` found in the list
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
@@ -1029,10 +1033,11 @@ class RecoveryEngine:
             try:
                 outcome, why, wrote = self._perform(a, plan, policy, execution, token, a["key"] in there)
             except _NotNow as e:
-                if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
+                spent = bool(self.spent and self.spent(plan["id"]))
+                if not any(r["wrote"] for r in results) and not spent and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
                                                                                       held=(plan["id"], token), operations=APPROVED, why=str(e)):
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS, reason=NOT_CONFIRMED) from e
-                outcome, why, wrote = "failed", f"stopped before writing: {e}", False
+                outcome, why, wrote = "failed", f"stopped before writing: {e}" + (". The approval was used for a request that was refused, so it takes a new plan" if spent else ""), False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             wrote_late = wrote and not self.ledger.holds((plan["id"], token))

@@ -4,6 +4,7 @@ The customer always comes from the login or key. Every answer is about one custo
 "not there". Errors have the standard form of RFC 9457 with Dexraflow's codes.
 """
 # Without postponed annotations: FastAPI has to read those that name something inside of `create`.
+import json
 import logging
 import re
 import threading
@@ -25,14 +26,14 @@ from starlette.exceptions import HTTPException
 from typing_extensions import Annotated
 
 from .. import approval
-from ..errors import DexraflowError, mask
+from ..errors import DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery import policy as policies
 from ..recovery.engine import REASONS, RecoveryEngine
 from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
-from .approvals import AHEAD, CANCELLED, Journal
+from .approvals import AHEAD, CANCELLED, Journal, fits
 from .capabilities import HOSTED, LOCAL, RECOVERY, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
@@ -44,7 +45,8 @@ from .views import batch_view, leads_view, plan_view
 
 log = logging.getLogger("dexraflow.server")
 BODY, POLICY = 256 * 1024, 64 * 1024     # bytes
-A_MINUTE = 300                           # requests of one customer
+A_MINUTE, AT_ONCE = 300, 5               # requests of one customer
+OPEN = (L.WAITING, L.APPROVED, L.APPLYING)
 ABOUT = "https://dexraflow.example/errors/"
 
 
@@ -60,6 +62,8 @@ class Settings:
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
     a_minute: int = A_MINUTE
     clock: Callable[[], datetime] = utcnow
+    at_once: int = AT_ONCE
+    _busy: dict[int, int] = field(default_factory=dict)
     _seen: dict[int, list[float]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -73,6 +77,29 @@ class Settings:
                 return 60 / self.a_minute
             self._seen[tenant] = [level + 1, now]
         return 0
+
+
+    @contextmanager
+    def turn(self, tenant: int) -> Iterator[None]:
+        """At most so many requests of one customer are worked on at the same time, so one cannot use up what all share: threads and connections."""
+        with self._lock:
+            if self._busy.get(tenant, 0) >= self.at_once:
+                raise DexraflowError("DX401", "Too many requests to Dexraflow at the same time", fix="Wait for the answers of those before.", reason="too_many_requests")
+            self._busy[tenant] = self._busy.get(tenant, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._busy[tenant] -= 1
+                if not self._busy[tenant]:
+                    del self._busy[tenant]
+
+
+class Plain(JSONResponse):
+    """JSON in ASCII: every other character is spelled out, so none can make an answer fail, whatever a service once sent."""
+
+    def render(self, content: Any) -> bytes:
+        return json.dumps(content, allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
 class Body(BaseModel):
@@ -139,12 +166,12 @@ def not_there() -> DexraflowError:
 
 def status_of(e: Any) -> int:
     by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413,
-                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409}
+                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "read_only": 409}
     if isinstance(e, NotSignedIn):
         return 401
     if isinstance(e, policies.PolicyError):
         return 422
-    return by_reason.get(e.reason) or (409 if e.code in ("DX303", "DX503") or e.reason in REASONS else 503 if e.code in ("DX502", "DX401") else 422 if e.code == "DX602" else 500)
+    return by_reason.get(e.reason) or (409 if e.code in ("DX303", "DX503") or e.reason in REASONS else 503 if e.code in ("DX502", "DX401") else 422 if e.code in ("DX602", "DX102") else 500)
 
 
 def problem(e: Any, request: Request) -> JSONResponse:
@@ -154,7 +181,7 @@ def problem(e: Any, request: Request) -> JSONResponse:
                            "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (429, 503), "request_id": request.state.id}
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
-    return JSONResponse(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
+    return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
 
 
 def target_of(word: str) -> str:
@@ -165,7 +192,7 @@ def target_of(word: str) -> str:
 
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
-                  docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
+                  default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
     auth = Auth(settings.dsn, settings.schema, settings.logins)
 
     @app.middleware("http")
@@ -212,12 +239,9 @@ def create(settings: Settings) -> FastAPI:
         connect = lambda: Connection(settings.dsn, caller.tenant, settings.schema)      # noqa: E731
         opened: list[Any] = []
         try:
-            store = Store(connect)
-            opened.append(store)
-            jobs = Jobs(connect)
-            opened.append(jobs)
-            ledger = PostgresLedger(connect, settings.clock)
-            opened.append(ledger)
+            one = connect()                     # for everything in this request: it does one thing after the other
+            opened.append(one)
+            store, jobs, ledger = Store(lambda: one), Jobs(lambda: one), PostgresLedger(lambda: one, settings.clock)
             nothing: Any = None
             yield Desk(caller, settings, store, jobs, RecoveryEngine(nothing, nothing, ledger, clock=settings.clock, policy_store=store.versions()))
         finally:
@@ -230,7 +254,7 @@ def create(settings: Settings) -> FastAPI:
             if settings.too_many(caller.tenant):
                 raise DexraflowError("DX401", "Too many requests to Dexraflow", fix="Wait a moment.", reason="too_many_requests")
             caller.need(role)
-            with desk_for(caller) as desk:
+            with settings.turn(caller.tenant), desk_for(caller) as desk:
                 yield desk
         return who
     Viewer = Annotated[Desk, Depends(allowed(VIEWER))]
@@ -244,6 +268,10 @@ def create(settings: Settings) -> FastAPI:
         if not key or not re.fullmatch(r"[\x21-\x7e]{8,200}", key):
             raise DexraflowError("DX602", "The Idempotency-Key is missing, or is not 8 to 200 visible characters", fix="Send a new one for each new request, and the same one when you try again.", reason="key_missing")
         return key
+
+    def same_login(desk: Desk, person: int | None) -> bool:
+        """Is this the caller, also under an earlier number? Somebody who was turned off and added again is a new person here."""
+        return person is not None and bool(desk.store._rows("select 1 from people a join people b on a.issuer = b.issuer and a.subject = b.subject where a.id=? and b.id=?", (person, desk.caller.person)))
 
     def there(desk: Desk, target: str) -> dict:
         try:
@@ -279,11 +307,13 @@ def create(settings: Settings) -> FastAPI:
         return job_view(desk, desk.job(PLAN, what.model_dump(), needed(key)))
 
     @app.get("/v1/recovery/plans", tags=["recovery"])
-    def plans(desk: Viewer, status: str | None = None) -> dict:
-        """The newest 200 plans, or those with this status, such as `awaiting_approval`."""
-        rows = [p for p in desk.engine.ledger.plans() if status in (None, p["status"])][:200]
+    def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200) -> dict:
+        """The newest plans, or those with this status, such as `awaiting_approval`. `next` is the value of `before` for the page after this one."""
+        rows = desk.engine.ledger.plans(status, before, limit + 1)
+        more, rows = len(rows) > limit, rows[:limit]
         in_batch = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}
-        return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"])} for p in rows]}
+        return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"])} for p in rows],
+                "next": rows[-1]["id"] if more else None}
 
     @app.get("/v1/recovery/plans/{target}", tags=["recovery"])
     @app.get("/v1/recovery/batches/{target}", tags=["recovery"], name="batch")
@@ -309,8 +339,10 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX303", "The signature is not one of the key that is registered for you", fix="Ask an admin which key is registered.", reason="wrong_signature")
         ledger = desk.engine.ledger
         waiting = [found] if target.startswith("RP-") else [p for n in found["plans"] if (p := ledger.plan(n))["status"] == L.WAITING]
-        if desk.store._rows("select 1 from tenants where four_eyes") and any(person_in(ledger.people(p["id"]).get("planned", "")) == who.person for p in waiting):
+        if desk.store._rows("select 1 from tenants where four_eyes") and any(same_login(desk, person_in(ledger.people(p["id"]).get("planned", ""))) for p in waiting):
             raise DexraflowError("DX303", "Whoever asked for a plan cannot approve it in this project", fix="Ask another approver.", reason="own_plan")
+        if why := next((x for p in waiting if (x := fits(said, p, now))), ""):      # the worker would refuse it later
+            raise DexraflowError("DX303", f"The signed approval does not count: {why}", fix="Check the clock of your computer, and approve again.", reason="approval_expired")
         proof: dict[str, Any] = {"statement": what.statement, "signature": what.signature}
         if target.startswith("RB-"):
             proof["plans"] = [[p["id"], p["digest"]] for p in waiting]
@@ -327,26 +359,46 @@ def create(settings: Settings) -> FastAPI:
     @app.post("/v1/recovery/batches/{target}/reject", tags=["recovery"], name="reject_batch")
     def reject(desk: Approver, target: str, what: Close | None = None, key: Key = None) -> Any:
         """Reject a proposal, or cancel an approval. One that was interrupted is closed by a job: the worker makes sure that nobody works on it."""
+        if key is not None:
+            needed(key)
         found, who, why = there(desk, target_of(target)), desk.caller, text(what.why if what else "")
         ledger = desk.engine.ledger
-        mine = [found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]
-        for p in mine:                          # first where nobody can take it back, then in the database
-            if p["status"] in (L.APPROVED, L.APPLYING):
-                settings.journal.add(CANCELLED, who.tenant, plan=digest(p["body"]), by=who.label)
-        started = [p for p in mine if p["status"] == L.APPLYING]
-        for p in mine:
-            if p["status"] in (L.WAITING, L.APPROVED):
-                try:
-                    desk.engine.reject(p["id"], who.label, why, cancel=p["status"] == L.APPROVED, started=False)
-                except DexraflowError as e:     # it was applied, or decided, in this moment
-                    if e.code != "DX602" or target.startswith("RP-"):
-                        raise
-        if not started and not any(p["status"] in (L.WAITING, L.APPROVED) for p in mine):
+        if key is not None and desk.jobs.known(key):        # the answer to this very request was lost
+            return Plain(job_view(desk, desk.job(CLOSE, {"target": target, "why": why}, key)), 202)
+        every = [found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]
+        if any(p["status"] == L.APPLYING for p in every):   # that takes a job. Checked before anything is done
+            needed(key)
+        cancelled(who, every, target)           # whatever the database says about them
+        mine = [p for p in every if p["status"] in OPEN]
+        if not mine:
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
+        for p in mine:
+            end(desk, p, why, cancel=False)
         desk.store.note(who.label, "rejected", target)
-        if started:
-            return JSONResponse(job_view(desk, desk.job(CLOSE, {"target": target, "why": why}, key)), 202)
+        if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine):
+            return Plain(job_view(desk, desk.job(CLOSE, {"target": target, "why": why}, key)), 202)
         return show(desk, target)
+
+    def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
+        """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the
+        database may be wrong about it, and somebody else can approve it in this moment."""
+        if target.startswith("RB-"):
+            settings.journal.add(CANCELLED, who.tenant, target=target, by=who.label)
+        for p in plans:
+            settings.journal.add(CANCELLED, who.tenant, target=f"RP-{p['id']}", plan=digest(p["body"]), by=who.label)
+
+    def end(desk: Desk, plan: dict, why: str, cancel: bool) -> None:
+        """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal."""
+        for _ in range(3):
+            now = desk.engine.ledger.plan(plan["id"])["status"]
+            if now not in (L.WAITING, L.APPROVED):
+                return
+            try:
+                desk.engine.reject(plan["id"], desk.caller.label, why, cancel=cancel or now == L.APPROVED, started=False)
+                return
+            except DexraflowError as e:
+                if e.code != "DX602":
+                    raise
 
     # ------------------------------------------------------------ applying
     @app.post("/v1/recovery/plans/{target}/apply", status_code=202, tags=["recovery"])
@@ -420,7 +472,6 @@ def create(settings: Settings) -> FastAPI:
         found = desk.store.add_policy(what.text, desk.caller.label)
         if before and before["digest"] != found["digest"]:
             close_open(desk, found["name"], "its policy was changed")
-        desk.jobs.add(DETECT, {"policy": found["name"], "version": found["version"]}, "Dexraflow", f"look {found['version']}")
         desk.store.note(desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
@@ -432,15 +483,14 @@ def create(settings: Settings) -> FastAPI:
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     def close_open(desk: Desk, name: str, why: str) -> None:
-        for p in desk.engine.ledger.plans():
-            if p["body"]["policy"]["name"] == name and p["status"] in (L.WAITING, L.APPROVED):
-                if p["status"] == L.APPROVED:
-                    settings.journal.add(CANCELLED, desk.caller.tenant, plan=digest(p["body"]), by=desk.caller.label)
-                desk.engine.reject(p["id"], desk.caller.label, why, cancel=True, started=False)
+        mine = [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
+        cancelled(desk.caller, mine)
+        for p in mine:
+            end(desk, p, why, cancel=True)
 
     @app.get("/v1/connections", tags=["setup"])
     def connection_list(desk: Viewer) -> dict:
-        """Which services are connected. A key is never shown again."""
+        """Which services are connected, and whether the key has opened the account yet. A key is never shown again."""
         return {"connections": [{**c, "at": c["at"].isoformat()} for c in desk.store.connections()]}
 
     @app.post("/v1/connections", status_code=201, tags=["setup"])
@@ -448,10 +498,17 @@ def create(settings: Settings) -> FastAPI:
         from ..recovery.n8n import N8nEvidence
         if what.service not in (LOCAL if settings.local else HOSTED):
             raise DexraflowError("DX602", f"{what.service} cannot be connected to this server", "Only a server on your own computer can use it for now.", reason="service_not_offered")
+        key, write_key = what.key.strip(), what.write_key.strip()
+        if any(len(k) < 8 or not re.fullmatch(r"[!-~]+", k) for k in (key, *([write_key] if what.write_key else []))):
+            raise DexraflowError("DX602", "The key is empty, too short, or has characters that do not belong in a key", reason="not_readable")
         address = what.address.strip().rstrip("/")
         account = address
         if what.service == "n8n":
-            N8nEvidence(address, what.key)      # only its check of the address. Nothing is called
+            try:
+                with own_secrets():             # only its check of the address. Nothing is called, and the key is not kept
+                    N8nEvidence(address, key)
+            except DexraflowError as e:
+                raise DexraflowError("DX602", "This is not the address of an n8n API", "It looks like https://n8n.example.com/api/v1.", reason="not_readable") from e
             parts = urlsplit(address)
             if not settings.local and (parts.scheme != "https" or parts.port not in (None, 443)):
                 raise DexraflowError("DX102", "n8n has to be at an https:// address, at the usual port", reason="not_readable")
@@ -461,7 +518,7 @@ def create(settings: Settings) -> FastAPI:
             account = host if parts.port in (None, 443) else f"{host}:{parts.port}"
         elif not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", address):
             raise DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
-        secrets = {"key": what.key.strip(), **({"write_key": what.write_key.strip()} if what.write_key else {})}
+        secrets = {"key": key, **({"write_key": write_key} if write_key else {})}
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")
         desk.store.connect_service(what.service, address, account, settings.sealer.seal(desk.caller.tenant, what.service, address, secrets), desk.caller.label)

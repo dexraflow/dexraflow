@@ -84,9 +84,9 @@ def _escaped(text: str) -> str:
 class SlackChannels(MessageDestination):
     name = "slack"
 
-    def __init__(self, token: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
+    def __init__(self, token: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None, team: str = ""):
         self._token, self._allowed, self.read_only = hide(token.strip()), set(allowed or ()), read_only
-        self._s = session or requests.Session()
+        self._s, self._team = session or requests.Session(), team
         self.account_id = ""
         self.scopes: set[str] | None = None         # None: Slack did not say
 
@@ -113,7 +113,7 @@ class SlackChannels(MessageDestination):
         if r.status_code != 200:
             raise DestinationError(UNAVAILABLE, f"Slack answered HTTP {r.status_code}", write, "DX501")
         try:
-            answer = r.json()
+            answer = http.answer(r)
         except ValueError:
             answer = None
         if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
@@ -132,9 +132,12 @@ class SlackChannels(MessageDestination):
 
     def check_account(self) -> None:
         if not self.account_id:
-            self.account_id = str(self._call("POST", "auth.test").get("team_id") or "")
-            if not self.account_id:
+            found = str(self._call("POST", "auth.test").get("team_id") or "")
+            if not found:
                 raise DestinationError(INVALID, "Slack did not say which workspace the bot token belongs to")
+            if self._team and found != self._team:
+                raise DestinationError(REFUSED, f"the Slack bot token belongs to another workspace than {self._team}", code="DX202")
+            self.account_id = found
 
     # -- reads ------------------------------------------------------------------
     def can_read(self, channel: str) -> None:

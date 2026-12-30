@@ -6,6 +6,7 @@ database, `approver` the one in the worker's own file. An approval counts only w
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -53,9 +54,15 @@ class Admin:
         except psycopg2.errors.ForeignKeyViolation as e:
             raise DexraflowError("DX602", "There is no such customer", reason="not_found") from e
 
-    def set_roles(self, tenant: int, person: int, roles: list[str]) -> None:
+    def set_roles(self, tenant: int, person: int, roles: list[str], journal: Journal | None = None) -> None:
+        """Whoever stops being an approver: what they approved ends too, and for that the journal is needed."""
         if wrong := set(roles) - set(ROLES):
             raise DexraflowError("DX602", f"Not a role: {', '.join(sorted(wrong))}")
+        was = self._one("select roles from people where tenant=%s and id=%s", (tenant, person), "person")
+        if APPROVER in was and APPROVER not in roles:
+            if not journal:
+                raise DexraflowError("DX602", "Taking the role of an approver away needs the journal of approvals")
+            journal.add(REMOVED, tenant, person=f"p{person}")
         self._one("update people set roles=%s where tenant=%s and id=%s returning id", (roles, tenant, person), "person")
 
     def turn_off(self, tenant: int, person: int, journal: Journal | None = None) -> None:
@@ -90,6 +97,10 @@ class Admin:
     def forbid(self, tenant: int, service: str, target: str) -> None:
         self._do("delete from allowed_targets where tenant=%s and service=%s and target=%s", (tenant, service, target))
 
+    def release(self, service: str, account: str) -> int:
+        """Take an account from the customer who has it, for one who can prove that it is theirs. The number of that customer."""
+        return int(self._one("delete from connections where service=%s and account=%s and confirmed_at is not null returning tenant", (service, account), "connected account"))
+
     def pause(self, tenant: int, paused: bool) -> None:
         self._one("update tenants set paused=%s where id=%s returning id", (paused, tenant), "customer")
 
@@ -98,22 +109,44 @@ class Admin:
 
 
 def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
-    """In the worker's own list: this person's key, or nobody. The file is replaced in one step, so a worker never reads half of it."""
+    """In the worker's own list: this person's key, or nobody. The file is replaced in one step, so a worker never reads half of it,
+    and one change waits for the other, so none is lost. Who may read the file stays as it was."""
+    now = [approval.usable_key(key)] if key else None
+    with open(os.open(file.with_name(f".{file.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600), "w") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        everyone = _listed(file) if file.exists() else {}
+        mine = everyone.setdefault(str(tenant), {})
+        if now:
+            mine[f"p{person}"] = now
+        else:
+            mine.pop(f"p{person}", None)
+        fd, new = tempfile.mkstemp(dir=file.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(everyone, f, indent=2, sort_keys=True)
+                f.flush()
+                if file.exists():
+                    was = file.stat()
+                    if (was.st_uid, was.st_gid) != (os.fstat(f.fileno()).st_uid, os.fstat(f.fileno()).st_gid):
+                        os.fchown(f.fileno(), was.st_uid, was.st_gid)
+                    os.fchmod(f.fileno(), was.st_mode & 0o777)
+                os.fsync(f.fileno())
+            os.replace(new, file)
+        except OSError:
+            Path(new).unlink(missing_ok=True)
+            raise
+        if _listed(file).get(str(tenant), {}).get(f"p{person}") != now:
+            raise DexraflowError("DX502", f"{file.name} does not show the change", fix="Look at the file, and run this again.")
+
+
+def _listed(file: Path) -> dict:
     try:
-        everyone = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        found = json.loads(file.read_text(encoding="utf-8"))
     except ValueError as e:
         raise DexraflowError("DX102", f"{file.name} is not readable as a list of approvers") from e
-    mine = everyone.setdefault(str(tenant), {})
-    if key:
-        mine[f"p{person}"] = [approval.usable_key(key)]
-    else:
-        mine.pop(f"p{person}", None)
-    fd, new = tempfile.mkstemp(dir=file.parent)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(everyone, f, indent=2, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(new, file)
+    if not isinstance(found, dict):
+        raise DexraflowError("DX102", f"{file.name} is not a list of approvers")
+    return found
 
 
 def _need(name: str) -> str:
@@ -153,6 +186,9 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
         c = command(name, text, "customer")
         c.add_argument("service", choices=("hubspot", "lemlist", "slack"))
         c.add_argument("target")
+    c = command("release", "take an account from the customer who has it, for one who proved that it is theirs")
+    c.add_argument("service", choices=("n8n", "hubspot", "lemlist", "slack"))
+    c.add_argument("account", help="the number of the portal, team or workspace, or the name of the n8n server")
     for name, text in (("pause", "stop all work for a customer"), ("resume", "go on")):
         command(name, text, "customer")
     command("purge", "take the values of leads out of what ended long ago", "customer").add_argument("--days", type=int, default=90)
@@ -165,7 +201,8 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     try:
         return _run(a, out)
     except (DexraflowError, psycopg2.Error, OSError) as e:
-        print(f"{mask(e)}" + (f"\n{mask(e.fix)}" if isinstance(e, DexraflowError) and e.fix else ""), file=sys.stderr)
+        said = f"The database did not do it ({type(e).__name__})" if isinstance(e, psycopg2.Error) else mask(e)      # its own words can hold a part of the password
+        print(said + (f"\n{mask(e.fix)}" if isinstance(e, DexraflowError) and e.fix else ""), file=sys.stderr)
         return 2
 
 
@@ -189,6 +226,8 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     admin = Admin(_need("DEXRAFLOW_OWNER_DSN"), schema)
     if a.what == "init":
         a.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if a.folder.stat().st_mode & 0o077:
+            raise DexraflowError("DX102", f"Others on this computer can open {a.folder}", "The worker's key and the list of approvers belong there.", f"Run: chmod 700 {a.folder}")
         db.install(_need("DEXRAFLOW_OWNER_DSN"), schema)
         make_key(a.folder)
         for name, content in (("journal", ""), ("approvers.json", "{}")):
@@ -209,6 +248,8 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     elif a.what == "key-off":
         admin.key_off(a.customer, a.key)
         out(f"Key {a.key} is off.")
+    elif a.what == "release":
+        out(f"{a.service} {a.account} was taken from customer {admin.release(a.service, a.account)}, and can be connected by another one.")
     elif a.what in ("allow", "forbid"):
         getattr(admin, a.what)(a.customer, a.service, a.target)
         out(f"{a.service} {a.target}: {'may be written to' if a.what == 'allow' else 'is not written to any more'}.")

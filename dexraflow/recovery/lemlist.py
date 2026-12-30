@@ -47,10 +47,11 @@ def _at(value: str) -> str:
 class LemlistCampaigns(OutreachDestination):
     name = "lemlist"
 
-    def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
+    def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None, team: str = ""):
+        """`team` is the one that the key has to belong to, when that is known."""
         hide(base64.b64encode(f":{key.strip()}".encode()).decode())        # how it is sent
         self._key, self._allowed, self.read_only = hide(key.strip()), set(allowed or ()), read_only
-        self._s = session or requests.Session()
+        self._s, self._team = session or requests.Session(), team
         self.account_id = ""
 
     @classmethod
@@ -75,7 +76,7 @@ class LemlistCampaigns(OutreachDestination):
             raise DestinationError(RATE_LIMITED, "lemlist is limiting requests", code="DX401", wait=http.retry_after(r))
         if r.status_code == 200:
             try:
-                answer = r.json()
+                answer = http.answer(r)
             except ValueError as e:
                 raise DestinationError(INVALID, "lemlist sent an answer that is not the documented JSON", write) from e
             if answer is None:                  # None is how the documented "there is none" is told to the caller
@@ -98,9 +99,12 @@ class LemlistCampaigns(OutreachDestination):
     def check_account(self) -> None:
         if not self.account_id:
             team = self._call("GET", "/team")            # also holds webhook addresses: only the id is taken
-            self.account_id = str(team.get("_id") or "") if isinstance(team, dict) else ""
-            if not self.account_id:
+            found = str(team.get("_id") or "") if isinstance(team, dict) else ""
+            if not found:
                 raise DestinationError(INVALID, "lemlist did not say which team the API key belongs to")
+            if self._team and found != self._team:
+                raise DestinationError(REFUSED, f"the lemlist API key belongs to another team than {self._team}", code="DX202")
+            self.account_id = found
 
     # -- reads ------------------------------------------------------------------
     def questions(self, email: str, campaign_id: str = "") -> list[Callable[[], object]]:

@@ -74,3 +74,17 @@ def load_dotenv(path: str | Path = ".env") -> None:
             continue
         key, _, value = line.partition("=")
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+# Characters that Python calls printable, and that show nothing or only change the one before.
+_SHOWS_NOTHING = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)})
+
+
+def visible(c: str) -> bool:
+    """Does this character show on a screen as itself? Not a line break, a command to the terminal, or an invisible one."""
+    return c.isprintable() and ord(c) not in _SHOWS_NOTHING
+
+
+def spelled(text: str) -> str:
+    """`text` with every character that does not show spelled out."""
+    return "".join(c if visible(c) else c.encode("unicode_escape").decode() for c in text)

@@ -353,8 +353,10 @@ class Ledger:
         names = {"plan_created": "planned", "plan_approved": "approved", f"plan_{REJECTED}": "rejected", f"plan_{CANCELLED}": "cancelled", f"plan_{APPLYING}": "applied"}
         return {k: v for k, v in {names[e["event"]]: e.get("by") for e in self.events(plan_id) if e["event"] in names}.items() if v}      # the last one counts
 
-    def plans(self) -> list[dict]:
-        return [self.plan(r[0]) for r in self._read("select id from recovery_plans order by id desc").fetchall()]
+    def plans(self, status: str | None = None, before: int | None = None, limit: int | None = None) -> list[dict]:
+        """The newest first. With `limit` only so many, of those with a smaller number than `before`."""
+        rows = self._read("select id from recovery_plans where (status = ? or ? = '') and id < ? order by id desc limit ?", (status or "", status or "", before or 2**62, limit or 2**31)).fetchall()
+        return [self.plan(r[0]) for r in rows]
 
     def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,
              event: str = "", held: tuple[int, str] | None = None, operations: str = "", **detail: Any) -> bool:

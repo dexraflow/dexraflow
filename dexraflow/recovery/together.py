@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextvars import copy_context
 from typing import Any, Callable
 
 from .. import http
@@ -75,7 +76,7 @@ def at_once(questions: list[Callable[[], Any]]) -> None:
     # Not a pool: its threads would keep the program alive after Ctrl-C, until the last answer.
     threads = []
     for q in questions:
-        t = threading.Thread(target=ask, args=(q,), daemon=True, name="dexraflow-read")
+        t = threading.Thread(target=copy_context().run, args=(ask, q), daemon=True, name="dexraflow-read")
         try:
             t.start()
         except RuntimeError:                    # the computer allows no more threads. What was not asked is asked when it is needed

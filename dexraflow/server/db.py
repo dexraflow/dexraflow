@@ -33,25 +33,28 @@ TABLES = f"""
 create table dexraflow_meta (key text primary key, value text not null);
 create table tenants (
   id bigint generated always as identity primary key, name text not null, created_at timestamptz not null default clock_timestamp(),
-  paused boolean not null default false, four_eyes boolean not null default false);      -- four_eyes: whoever asked for a plan cannot approve it
+  paused boolean not null default false, four_eyes boolean not null default false,       -- four_eyes: whoever asked for a plan cannot approve it
+  turn boolean);                                                                         -- never set: the right to change it is what PostgreSQL asks for to wait for one's turn
 create table people (
   id bigint generated always as identity unique, issuer text not null, subject text not null, name text not null, roles text[] not null default '{{}}',
   signing_key text not null default '', created_at timestamptz not null default clock_timestamp(), off_at timestamptz,
-  tenant bigint not null references tenants (id), primary key (tenant, id), unique (issuer, subject));
+  tenant bigint not null references tenants (id), primary key (tenant, id));
+create unique index one_login on people (issuer, subject) where off_at is null;          -- somebody who was turned off can be added again, as a new person
 create table api_keys (
   id bigint generated always as identity unique, person bigint not null, name text not null, hash text not null, roles text[] not null default '{{}}',
   created_at timestamptz not null default clock_timestamp(), expires_at timestamptz not null, off_at timestamptz,
   tenant bigint not null references tenants (id), primary key (tenant, id), foreign key (tenant, person) references people (tenant, id),
   check (roles <@ '{{viewer,operator,events}}'));                  -- a program never approves, and never changes who may
 create table policy_versions (
-  id bigint generated always as identity, name {T} not null, digest {T} not null, body text not null, enabled boolean not null,
+  id bigint not null, name {T} not null, digest {T} not null, body text not null, enabled boolean not null,
   by_whom text not null, created_at timestamptz not null default clock_timestamp(),
   tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));      -- only added to. The newest row of a name counts
 create index policies_named on policy_versions (tenant, name, id);
 create table connections (
   service text not null check (service in ('n8n', 'hubspot', 'lemlist', 'slack')), address text not null, account text not null, sealed text not null,
-  by_whom text not null, created_at timestamptz not null default clock_timestamp(),
-  tenant bigint not null default {ME} references tenants (id), primary key (tenant, service), unique (service, account));      -- one account, or n8n server, belongs to one customer
+  by_whom text not null, created_at timestamptz not null default clock_timestamp(), confirmed_at timestamptz,
+  tenant bigint not null default {ME} references tenants (id), primary key (tenant, service));
+create unique index one_owner on connections (service, account) where confirmed_at is not null;      -- one account, or n8n server, belongs to one customer: the one whose key opened it
 create table allowed_targets (
   service text not null check (service in ('hubspot', 'lemlist', 'slack')), target text not null,
   tenant bigint not null references tenants (id), primary key (tenant, service, target));
@@ -59,11 +62,11 @@ create table audit_log (
   id bigint generated always as identity, at timestamptz not null default clock_timestamp(), who text not null, what text not null, about text not null default '',
   tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));
 create table jobs (
-  id bigint generated always as identity unique, kind text not null, status text not null default 'queued', request text not null,
+  id bigint not null, kind text not null, status text not null default 'queued', request text not null,
   by_whom text not null default '', by_person bigint, by_key bigint, idempotency_key text, request_digest text not null default '',
   created_at timestamptz not null default clock_timestamp(), not_before timestamptz not null default clock_timestamp(), finished_at timestamptz,
   stop_asked text not null default '', result text,
-  lease_no bigint not null default 0, worker text, renewed_at timestamptz, lease_until timestamptz,
+  lease_no bigint not null default 0, died bigint not null default 0, worker text, renewed_at timestamptz, lease_until timestamptz,
   tenant bigint not null default {ME} references tenants (id),
   primary key (tenant, id), unique (tenant, idempotency_key));
 create unique index one_apply_at_a_time on jobs (tenant) where kind in ('apply', 'close') and status = 'running';      -- `close` ends an interrupted plan by hand: never while one is applied
@@ -76,7 +79,7 @@ create table recovery_plans (
   data {T} not null, approval {T}, result {T},
   tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));
 create table recovery_attempts (
-  id bigint generated always as identity, op_key {T} not null, plan_id bigint not null, action {T} not null, started_at {T} not null, finished_at {T},
+  id bigint not null, op_key {T} not null, plan_id bigint not null, action {T} not null, started_at {T} not null, finished_at {T},
   result {T} not null, reference {T},
   tenant bigint not null default {ME} references tenants (id), job bigint, lease_no bigint, primary key (tenant, id));
 create index attempts_of on recovery_attempts (tenant, op_key);
@@ -87,10 +90,32 @@ create table recovery_batches (
   id bigint not null, created_at {T} not null, digest {T} not null, data {T} not null,
   tenant bigint not null default {ME} references tenants (id), primary key (tenant, id));
 create table recovery_events (
-  id bigint generated always as identity, at {T} not null, plan_id bigint, op_key {T}, event {T} not null, detail {T} not null,
+  id bigint not null, at {T} not null, plan_id bigint, op_key {T}, event {T} not null, detail {T} not null,
   tenant bigint not null default {ME} references tenants (id), job bigint, lease_no bigint, primary key (tenant, id));
 create index events_of on recovery_events (tenant, plan_id);
 create index events_named on recovery_events (tenant, event);
+
+-- Numbers that a customer sees are counted for that customer alone. Otherwise they would tell how much the others do.
+-- Whoever adds a row holds the customer's turn, so no number is given twice.
+create function own_number() returns trigger language plpgsql set search_path = {{schema}}, pg_temp as $$
+begin
+  execute format('select coalesce(max(id), 0) + 1 from %I where tenant = $1', tg_table_name) into new.id using new.tenant;
+  return new;
+end $$;
+create trigger own_number before insert on policy_versions for each row execute function own_number();
+create trigger own_number before insert on jobs for each row execute function own_number();
+create trigger own_number before insert on recovery_attempts for each row execute function own_number();
+create trigger own_number before insert on recovery_events for each row execute function own_number();
+
+-- A connection that the API changed has to be confirmed again, by the worker.
+create function not_confirmed_yet() returns trigger language plpgsql set search_path = {{schema}}, pg_temp as $$
+begin
+  if current_user = '{API}' then
+    new.confirmed_at := null;
+  end if;
+  return new;
+end $$;
+create trigger not_confirmed_yet before insert or update on connections for each row execute function not_confirmed_yet();
 
 -- Which job is next, over all customers. It gives away two numbers and nothing else. A customer who was served longest ago
 -- comes first, so that one with a thousand jobs does not keep the others waiting.
@@ -131,14 +156,15 @@ grant usage on schema {{schema}} to {API}, {WORKER};
 grant select on all tables in schema {{schema}} to {API}, {WORKER};
 revoke select on connections from {API};
 revoke select on api_keys from {WORKER};
-grant select (tenant, service, address, by_whom, created_at) on connections to {API};
+grant select (tenant, service, address, by_whom, created_at, confirmed_at) on connections to {API};
+grant update (confirmed_at) on connections to {WORKER};
 grant select (tenant, id, off_at, expires_at) on api_keys to {WORKER};
 grant insert (service, address, account, sealed, by_whom), update (address, account, sealed, by_whom, created_at), delete on connections to {API};
 grant insert (name, digest, body, enabled, by_whom) on policy_versions to {API};
 grant insert (who, what, about) on audit_log to {API}, {WORKER};
 grant execute on function login(text, text) to {API};
 grant execute on function known_n8n(text) to {WORKER};
-grant update (paused) on tenants to {API}, {WORKER};
+grant update (turn) on tenants to {API}, {WORKER};
 grant insert, update on jobs, recovery_operations, recovery_plans, recovery_batches to {WORKER};
 grant insert, update (event, detail) on recovery_events to {WORKER};       -- `purge` takes old values out
 grant insert, update on recovery_attempts to {WORKER};

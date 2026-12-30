@@ -58,6 +58,9 @@ MAX_PAGES = 1000
 _CODES = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH")
 
 
+MOST_WORDS = 20_000
+
+
 def _error(raw: Any) -> StepError:
     """An n8n error, cut down to what classification needs. Its text is data from outside."""
     if isinstance(raw, str):
@@ -65,7 +68,7 @@ def _error(raw: Any) -> StepError:
     if not isinstance(raw, dict):
         return StepError("the step failed without a readable error")
     cause = raw.get("cause") if isinstance(raw.get("cause"), dict) else {}
-    text = " ".join(str(x) for x in (raw.get("message"), raw.get("description")) if x)
+    text = " ".join(str(x)[:MOST_WORDS] for x in (raw.get("message"), raw.get("description")) if x)      # cut before it is searched for keys, which takes long
     # The HTTP Request node, set to continue on fail, puts the status next to the message.
     plain = next((str(x) for x in (raw.get("status"), raw.get("statusCode")) if re.fullmatch(r"[45]\d\d", str(x))), None)
     status = raw.get("httpCode") or plain or cause.get("status") or cause.get("statusCode")
@@ -481,7 +484,7 @@ class N8nEvidence(EvidenceSource):
         if r.status_code != 200:
             raise EvidenceUnavailable(f"n8n answered HTTP {r.status_code}", "DX501" if r.status_code >= 500 else "DX603")
         try:
-            body = r.json()
+            body = http.answer(r)
         except ValueError:
             body = None
         except RecursionError as e:                     # Python 3.10 and 3.11 stop at about 1,000 levels
@@ -489,6 +492,11 @@ class N8nEvidence(EvidenceSource):
         if not isinstance(body, dict):
             raise EvidenceUnavailable("n8n sent an answer that is not the documented JSON. Check that N8N_API_URL ends in /api/v1")
         return body
+
+    def check(self) -> None:
+        """Raises when this key does not open this n8n."""
+        if not isinstance(self._get("/executions", {"limit": 1, "includeData": "false"}).get("data"), list):
+            raise EvidenceUnavailable("n8n sent a list of executions without its rows")
 
     def execution(self, execution_id: str) -> Execution:
         if not str(execution_id).isdigit():

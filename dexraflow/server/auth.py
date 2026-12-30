@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -14,10 +17,13 @@ import jwt
 import psycopg2
 
 from ..errors import DexraflowError
+from ..http import Session
 from .db import API, Connection, _name
 
 VIEWER, OPERATOR, APPROVER, ADMIN, EVENTS = "viewer", "operator", "approver", "admin", "events"
 FOR_KEYS = (VIEWER, OPERATOR, EVENTS)
+KEYS_FRESH, KEYS_LAST, KEYS_AGAIN = 300, 3600, 30      # seconds: read the keys of the login service again, use them when it does not answer, and ask at most so often
+log = logging.getLogger("dexraflow.server")
 ALGORITHMS = ["RS256", "ES256", "EdDSA"]        # never one with a shared secret, whatever a token says about itself
 
 
@@ -69,22 +75,42 @@ class Logins:
 
     def __init__(self, issuer: str, audience: str, key_for: Callable[[str], Any] | None = None):
         self.issuer, self.audience = issuer, audience
-        self._key_for = key_for or (lambda token: self._client().get_signing_key_from_jwt(token).key)
-        self._c: Any = None
+        self._key_for = key_for or self._find
+        self._keys: dict[str, Any] = {}
+        self._read, self._tried, self._lock = float("-inf"), float("-inf"), threading.Lock()
 
-    def _client(self) -> Any:
-        if self._c is None:
-            import requests
-            where = requests.get(f"{self.issuer.rstrip('/')}/.well-known/openid-configuration", timeout=10, allow_redirects=False).json()
-            if where.get("issuer") != self.issuer:
-                raise NotSignedIn()
-            self._c = jwt.PyJWKClient(where["jwks_uri"], cache_keys=True, timeout=10)
-        return self._c
+    def _find(self, token: str) -> Any:
+        """The key that this token names. The login service is asked every few minutes, and for a name that is not known at most
+        every half minute: anybody can write a name into a token, and must not make this server ask as often as they like."""
+        kid = str(jwt.get_unverified_header(token).get("kid") or "")
+        if (key := self._keys.get(kid)) and time.monotonic() - self._read < KEYS_FRESH:       # most of the time, and without waiting for anybody
+            return key
+        with self._lock:
+            now = time.monotonic()
+            if (kid not in self._keys or now - self._read > KEYS_FRESH) and now - self._tried >= KEYS_AGAIN:
+                self._tried = now
+                try:
+                    self._keys, self._read = self._fetch(), now
+                except Exception as e:          # noqa: BLE001  the text can hold anything
+                    log.warning("the login service did not send its keys: %s", type(e).__name__)
+            if kid in self._keys and now - self._read <= KEYS_LAST:
+                return self._keys[kid]
+            if self._read < self._tried:        # not "no": it could not be checked
+                raise DexraflowError("DX502", "The login service does not answer, so logins cannot be checked", fix="Try again in a minute.")
+        raise NotSignedIn()
+
+    def _fetch(self) -> dict[str, Any]:
+        s = Session(most=1024 * 1024)
+        where = s.get(f"{self.issuer.rstrip('/')}/.well-known/openid-configuration", timeout=10, allow_redirects=False).json()
+        if where.get("issuer") != self.issuer or not str(where.get("jwks_uri", "")).startswith("https://"):
+            raise ValueError("another issuer")
+        found = s.get(where["jwks_uri"], timeout=10, allow_redirects=False).json()
+        return {str(k.key_id): k.key for k in jwt.PyJWKSet.from_dict(found).keys if k.key_id and k.public_key_use in (None, "sig")}
 
     def subject(self, token: str) -> str:
         try:
             said = jwt.decode(token, self._key_for(token), algorithms=ALGORITHMS, issuer=self.issuer, audience=self.audience, options={"require": ["exp", "iat", "iss", "aud", "sub"]})
-        except NotSignedIn:
+        except (NotSignedIn, DexraflowError):
             raise
         except Exception as e:                  # whatever is wrong with it, it is no login
             raise NotSignedIn() from e
@@ -111,13 +137,13 @@ class Auth:
         tenant, number = int(m[1]), int(m[2])
         c = Connection(self._dsn, tenant, self._schema)
         try:
-            row = c.execute("select k.hash, k.name, k.roles, k.person from api_keys k join people p on p.tenant = k.tenant and p.id = k.person "
+            row = c.execute("select k.hash, k.name, k.roles, k.person, p.roles from api_keys k join people p on p.tenant = k.tenant and p.id = k.person "
                             "where k.id=? and k.off_at is null and k.expires_at > clock_timestamp() and p.off_at is null", (number,)).fetchone()
         finally:
             c.close()
         if not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), row[0] if row else "0" * 64):
             raise NotSignedIn()
-        return Caller(tenant, int(row[3]), row[1], frozenset(row[2]) & frozenset(FOR_KEYS), number)
+        return Caller(tenant, int(row[3]), row[1], frozenset(row[2]) & frozenset(FOR_KEYS) & (frozenset(row[4]) | {EVENTS}), number)      # what the person lost, their programs lost too
 
     def _somebody(self, token: str) -> Caller:
         if not self._logins:

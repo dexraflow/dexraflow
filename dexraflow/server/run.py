@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import DexraflowError
+from ..logs import Masked
 from .admin import _need
 from .approvals import Journal
 from .vault import Opener, Sealer
@@ -17,7 +18,9 @@ def _only(local: bool) -> frozenset[str] | None:
     """Which accounts this server may use. A test server needs a list, and one for customers may not have one, so that neither is taken for the other."""
     kind, listed = os.environ.get("DEXRAFLOW_ENVIRONMENT", ""), os.environ.get("DEXRAFLOW_TEST_ACCOUNTS", "")
     if local and not kind:
-        return None
+        if not listed:
+            return None
+        kind = "test"                           # a list is never ignored
     if kind not in ("test", "production"):
         raise DexraflowError("DX102", "DEXRAFLOW_ENVIRONMENT must be test or production")
     if (kind == "test") != bool(listed):
@@ -27,7 +30,12 @@ def _only(local: bool) -> frozenset[str] | None:
 
 
 def _logs() -> None:
+    """Every line goes through the same filter as Dexraflow's log file: no key, no email address, and of a web address only its server."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(Masked())
+    for name in ("urllib3", "requests"):        # what they warn about holds the whole address of a request
+        logging.getLogger(name).setLevel(logging.ERROR)
 
 
 def api(port: int, local: bool) -> int:

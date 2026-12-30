@@ -1,0 +1,865 @@
+"""What an attack on the server found, one test for each finding. Each of them failed before its correction."""
+import concurrent.futures
+import io
+import json
+import os
+import stat
+import threading
+import time
+from datetime import timedelta
+
+import pytest
+
+psycopg2 = pytest.importorskip("psycopg2")
+pytest.importorskip("fastapi")
+import requests  # noqa: E402
+from pg_server import owner_dsn  # noqa: E402
+from server_world import LOGIN_KEY, Person, ServerWorld  # noqa: E402
+from test_server_client import Wire, person  # noqa: E402
+
+from dexraflow import http, remote  # noqa: E402
+from dexraflow.client import Dexraflow  # noqa: E402
+from dexraflow.errors import DexraflowError, hide, mask, own_secrets  # noqa: E402
+from dexraflow.recovery.model import digest  # noqa: E402
+from dexraflow.server import admin as A  # noqa: E402
+from dexraflow.server import auth  # noqa: E402
+from dexraflow.server import worker as W  # noqa: E402
+from dexraflow.server.approvals import Approvals, Journal  # noqa: E402
+
+pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+HALF = "\ud83d"
+
+
+@pytest.fixture
+def w(tmp_path):
+    world = ServerWorld(tmp_path)
+    yield world
+    world.close()
+
+
+def batch(w, n=4, **more):
+    c = w.ready(**more)
+    c.gtm.batch(n, fails=tuple(range(1, n + 1)))
+    target = c.planned()
+    return c, target
+
+
+def contacts(c):
+    """The contacts that were written to."""
+    return {path for _, path in c.gtm.hubspot.writes if "/contacts/" in path}
+
+
+def at_the_write(c, number, what):
+    """Do `what` in the moment when HubSpot gets the update of the lead with this number."""
+    ask, seen = c.gtm.hubspot.answer, []
+
+    def answer(method, path, kw):
+        out = ask(method, path, kw)
+        if method == "PATCH" and path not in seen:
+            seen.append(path)
+            if len(seen) == number:
+                what()
+        return out
+    c.gtm.hubspot.answer = answer
+
+
+# ------------------------------------------------------------ an approval is used once
+def snapshot(w):
+    """The tables that a restore would bring back."""
+    return {t: w.pg.sql(f"select to_jsonb(x)::text from {t} x") for t in ("jobs", "recovery_plans", "recovery_operations", "recovery_attempts")}
+
+
+def restore(w, was):
+    w.pg.sql("set session_replication_role = replica; delete from recovery_attempts; delete from recovery_operations")
+    for t in ("recovery_operations", "recovery_attempts"):
+        for (row,) in was[t]:
+            w.pg.sql(f"set session_replication_role = replica; insert into {t} select * from jsonb_populate_record(null::{t}, %s::jsonb)", (row,))
+    for t, key in (("jobs", "id"), ("recovery_plans", "id")):
+        for (row,) in was[t]:
+            x = json.loads(row)
+            for column in ("status", "data", "result", "lease_until", "lease_no", "worker", "run_at", "finished_at"):
+                if column in x:
+                    value = json.dumps(x[column]) if isinstance(x[column], (dict, list)) else x[column]
+                    w.pg.sql(f"set session_replication_role = replica; update {t} set {column} = %s where tenant = %s and {key} = %s", (value, x["tenant"], x[key]))
+
+
+def test_a_restored_database_does_not_bring_a_used_approval_back(w):
+    """The database is set back to the moment after the request. The job gets the same number and the same lease again."""
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    r = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply")
+    was = snapshot(w)
+    w.work()
+    assert r.status_code == 202 and len(contacts(c)) == 2
+    restore(w, was)
+    c.gtm.hubspot.tasks_hidden = True
+    before = len(c.gtm.hubspot.writes)
+    for i in list(c.gtm.hubspot.contacts):                                    # HubSpot looks as if nothing had been written
+        c.gtm.hubspot.contacts[i].pop("lead_score", None) if isinstance(c.gtm.hubspot.contacts[i], dict) else None
+    w.work()
+    j = c.operator.call("GET", f"/v1/jobs/{r.json()['id']}").json()
+    assert len(c.gtm.hubspot.writes) == before and {x["status"] for x in j["leads"] if x["plan"]} == {"invalidated"} and "used before" in json.dumps(j), j
+
+
+def test_no_two_runs_have_the_same_name(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    c.apply(target)
+    runs = {e["run"] for e in Journal(w.journal).entries(c.tenant) if e["what"] == "sent"}
+    assert len(runs) == 1 and len(next(iter(runs)).split(":")[2]) == 32
+
+
+def test_what_is_noted_as_used_is_the_plan_that_was_checked(w):
+    """The content of the plans is changed in the database as soon as a run takes them. The note must be about what was signed."""
+    c, target = batch(w, 2)
+    codes = {digest(p["body"]) for p in c.ledger().plans()}
+    c.approver.approve(target)
+    at_the_write(c, 1, lambda: w.pg.sql("update recovery_plans set data = jsonb_set(data::jsonb, '{approval_expiry_minutes}', '29')::text"))
+    c.apply(target)
+    noted = {e["plan"] for e in Journal(w.journal).entries(c.tenant) if e["what"] == "sent"}
+    assert noted and noted <= codes
+
+
+def test_what_was_not_checked_is_not_sent(w, tmp_path):
+    w.customer()
+    with pytest.raises(DexraflowError) as e:
+        Approvals(w.approvers, Journal(w.journal), 1, "a run").used(1001)
+    assert e.value.code == "DX502" and not w.journal.read_text()
+
+
+def test_after_a_refused_request_the_approval_is_used_up_and_nobody_is_told_otherwise(w):
+    """HubSpot refuses the first request (429) and is then down. "The approval stands" would be wrong: it counts once."""
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+    ask, state = c.gtm.hubspot.answer, {"refused": False}
+
+    def answer(method, path, kw):
+        from dexraflow.testing.recovery_sim import FakeResponse
+        if method == "PATCH":
+            state["refused"] = True
+            return FakeResponse(429, {"message": "slow down"})
+        return FakeResponse(503, {"message": "down"}) if state["refused"] else ask(method, path, kw)
+    c.gtm.hubspot.answer = answer
+    j = c.apply(target)
+    assert state["refused"] and not c.approvals(), j
+    assert [e for e in Journal(w.journal).entries(c.tenant) if e["what"] == "sent"]
+
+
+# ------------------------------------------------------------ a cancellation counts, whatever the database says
+@pytest.mark.parametrize("shown", ["awaiting_approval", "expired", "recovered", "invalidated"])
+def test_a_cancellation_is_noted_whatever_the_database_says_about_the_plan(w, shown):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    was = w.pg.sql("select id, status from recovery_plans")
+    w.pg.sql("update recovery_plans set status = %s", (shown,))
+    c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop"})
+    for n, status in was:
+        w.pg.sql("update recovery_plans set status = %s where id = %s", (status, n))
+    j = c.apply(target)
+    assert not c.gtm.hubspot.writes and "it was cancelled" in json.dumps(j), j
+
+
+def test_a_cancellation_counts_also_when_the_content_was_exchanged_in_that_moment(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    was = w.pg.sql("select id, status, data from recovery_plans")
+    w.pg.sql("update recovery_plans set data = jsonb_set(data::jsonb, '{approval_expiry_minutes}', '29')::text")
+    c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop"})
+    for n, status, data in was:
+        w.pg.sql("update recovery_plans set status = %s, data = %s where id = %s", (status, data, n))
+    c.apply(target)
+    assert not c.gtm.hubspot.writes
+
+
+def test_a_cancellation_and_an_approval_at_the_same_time(w):
+    """Whoever is told that it was cancelled can rely on it: nothing is written afterwards."""
+    c = w.ready()
+    for i in range(6):
+        eid = str(7001 + i)
+        c.gtm.batch(2, fails=(1, 2), eid=eid, started=c.gtm.now - timedelta(minutes=30 - i))
+        target = c.planned(eid)
+        code = c.approver.call("GET", f"/v1/recovery/batches/{target}").json()["code"]
+        body, gate = c.approver.signed(target, code), threading.Barrier(2)
+
+        def one(path, what):
+            gate.wait()
+            return c.approver.call("POST", f"/v1/recovery/batches/{target}/{path}", what).status_code
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            yes, no = pool.submit(one, "approve", body), pool.submit(one, "reject", {"why": "stop"})
+            yes, no = yes.result(), no.result()
+        before = len(c.gtm.hubspot.writes)
+        r = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply")
+        w.work()
+        assert no != 200 or len(c.gtm.hubspot.writes) == before, (yes, no, r.text)
+
+
+def test_a_new_plan_after_a_cancellation_can_be_approved(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop"}).status_code == 200
+    c.gtm.now += timedelta(minutes=5)
+    again = c.planned()
+    assert again != target and c.approver.approve(again).status_code == 200
+    c.apply(again)
+    assert len(contacts(c)) == 2
+
+
+# ------------------------------------------------------------ the journal
+def test_a_line_that_was_cut_off_does_not_stop_the_approvals(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    with open(w.journal, "ab") as f:
+        f.write(b'{"at": "2026-12-01T10:00:00+00:00", "what": "canc')               # the computer lost power
+    j = c.apply(target)
+    assert len(contacts(c)) == 2, j
+    lines = w.journal.read_bytes().split(b"\n")
+    assert sum(line.startswith(b"{") and line.endswith(b"}") for line in lines) == len(lines) - 2        # the cut-off one, and the end
+
+
+def test_a_line_that_was_changed_does_stop_them(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    for bad in (b'{"at": "x", "what": 5, "tenant": 1}\n', b'{"not json"}\n', b'{}\n'):
+        was = w.journal.read_bytes()
+        w.journal.write_bytes(was + bad)
+        with pytest.raises(DexraflowError):
+            Journal(w.journal).entries(c.tenant)
+        w.journal.write_bytes(was)
+
+
+def test_a_note_that_does_not_fit_on_the_disk_leaves_nothing_behind(w, monkeypatch):
+    j = Journal(w.journal)
+    j.add("sent", 1, plan="a")
+    was, write = w.journal.read_bytes(), os.write
+    monkeypatch.setattr("dexraflow.server.approvals.os.write", lambda fd, data: write(fd, data[:10]))
+    with pytest.raises(DexraflowError):
+        j.add("cancelled", 1, plan="b")
+    assert w.journal.read_bytes() == was
+
+
+# ------------------------------------------------------------ what the approver sees
+class Lies(Wire):
+    """A server in other hands: it changes what it sends about a batch or a plan."""
+
+    def __init__(self, world, change):
+        super().__init__(world)
+        self.change = change
+
+    def request(self, method, url, **kw):
+        r = super().request(method, url, **kw)
+        if method == "GET" and ("/batches/" in url or "/plans/" in url):
+            said = r.json()
+            self.change(said)
+            r.json = lambda: said
+        return r
+
+
+def looks(w, c, target, change=lambda b: None, answer="no"):
+    said = []
+    out = remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: answer, client=Dexraflow("https://dexraflow.test", token=c.approver.token(), session=Lies(w, change)), now=w.now)
+    return out, "\n".join(said)
+
+
+CLEAR = "\x1b[2J\x1b[3J\x1b[H\r\x9b2J\u202e\u2028\u3164"
+
+
+def everywhere(b):
+    b["created_at"] = CLEAR + b["created_at"]
+    for p in b.get("plans", []):
+        p["why"] = p["created_at"] = CLEAR
+        p["approval"] = {"by": CLEAR, "at": CLEAR, "expires_at": CLEAR}
+    if "batch" in b:
+        b["batch"]["others"] = [{"lead": 9, "contact": CLEAR, "state": CLEAR, "why": CLEAR + "x" * 5000}] * 3000
+    else:
+        b["why"], b["approval"] = CLEAR, {"by": CLEAR, "at": CLEAR, "expires_at": CLEAR}
+
+
+@pytest.mark.parametrize("one", [False, True])
+def test_a_server_cannot_clear_the_screen_of_the_approver(w, one):
+    c, target = batch(w, 2)
+    if one:
+        target = f"RP-{c.ledger().plans()[0]['id']}"
+    _, seen = looks(w, c, target, everywhere)
+    assert not [x for x in seen if x != "\n" and not x.isprintable()] and "\u3164" not in seen and len(seen) < 60_000
+    end = seen[seen.index("What you sign, and nothing else"):]
+    assert "HubSpot contact 1001" in end or "HubSpot contact 1002" in end
+
+
+@pytest.mark.parametrize("change", [lambda b: b["batch"].update(counts={CLEAR: 1}), lambda b: b["batch"].update(counts={"complete": CLEAR}), lambda b: b.update(plans=[None]), lambda b: b["plans"][0].update(status=CLEAR),
+                                    lambda b: b["plans"][0]["body"].update(actions=5), lambda b: b.pop("batch"), lambda b: b["plans"].pop(), lambda b: b["plans"][0]["body"].update(purged=True)])
+def test_what_cannot_be_read_is_refused(w, change):
+    c, target = batch(w, 2)
+    with pytest.raises(DexraflowError) as e:
+        looks(w, c, target, change, answer=target)
+    assert e.value.code == "DX601" and "\x1b" not in str(e.value) and not c.approvals()
+
+
+def test_a_server_cannot_push_the_plan_out_of_the_window(w):
+    c, target = batch(w, 2)
+
+    def wide(b):
+        b["plans"][0]["body"]["workflow"]["lead"] = " " * 1_000_000 + "1"
+    with pytest.raises(DexraflowError):
+        looks(w, c, target, lambda b: b["plans"][0]["body"]["record"].update(id="x" * 1_000_000))
+    try:
+        assert len(looks(w, c, target, wide)[1]) < 60_000
+    except DexraflowError as e:
+        assert e.code == "DX601"
+
+
+@pytest.mark.parametrize("field, value", [("name", "Sandbox rehearsal"), ("workflow", "w"), ("execution", "1"), ("policy", "rehearsal_only")])
+def test_the_head_of_a_batch_has_to_fit_the_plans_that_are_signed(w, field, value):
+    c, target = batch(w, 2)
+    with pytest.raises(DexraflowError) as e:
+        looks(w, c, target, lambda b: b["batch"].update({field: value}), answer=target)
+    assert "does not fit its plans" in str(e.value) and not c.approvals()
+    assert looks(w, c, target)[0] == 1
+
+
+def test_the_proposal_still_shows_everything(w):
+    c, target = batch(w, 2)
+    out, seen = looks(w, c, target, answer=target)
+    assert out == 0 and len(c.approvals()) == 2 and all(x in seen for x in ("lead_score", "qualification_status", "Follow up with the new lead", "1001", "1002"))
+
+
+# ------------------------------------------------------------ an end in the middle of a batch
+@pytest.mark.parametrize("stop", ["pause", "forbid", "disconnect", "replace"])
+def test_a_batch_that_runs_stops_when_it_may_not_go_on(w, stop):
+    c, target = batch(w, 6)
+    c.approver.approve(target)
+    key = {"service": "hubspot", "address": str(4242000 + c.tenant), "key": f"made-up-hubspot-key-{c.tenant}"}
+
+    def end():
+        w.setup.ending.set()                                                # only so that `work` returns: the job itself is given back
+        w.setup.ending.clear()
+        {"pause": lambda: w.admin.pause(c.tenant, True), "forbid": lambda: w.admin.forbid(c.tenant, "hubspot", "4242"),
+         "disconnect": lambda: c.admin.call("DELETE", "/v1/connections/hubspot"), "replace": lambda: c.admin.call("POST", "/v1/connections", key)}[stop]()
+    at_the_write(c, 2, end)
+    j = c.apply(target)
+    if stop == "replace":                                                   # it goes on by itself, with the key that counts now
+        assert len(contacts(c)) == 6, j
+        return
+    assert len(contacts(c)) == 2, j
+    if stop == "pause":
+        assert len(c.approvals()) == 4 and j["status"] == "waiting" or j["status"] == "queued", j
+        w.admin.pause(c.tenant, False)
+        w.work()
+        assert len(contacts(c)) == 6
+
+
+def test_a_pause_does_not_end_the_look_for_failures(w):
+    """The pause comes after a worker took the look, and before it began."""
+    c = w.ready()
+    take = W.Jobs.take
+
+    def paused(self, job, who):
+        out = take(self, job, who)
+        w.admin.pause(c.tenant, True)
+        return out
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(W.Jobs, "take", paused)
+        w.work()
+    assert w.pg.sql("select status from jobs where kind = 'detect'")[0][0] in ("queued", "waiting")
+    w.admin.pause(c.tenant, False)
+    c.gtm.batch(2, fails=(2,))
+    w.work()
+    assert c.operator.call("GET", "/v1/recovery/plans").json()["plans"]
+
+
+def test_a_restart_does_not_end_the_look_for_failures(w):
+    c = w.ready()
+    take, setup = W.Jobs.take, w.worker()
+
+    def ending(self, job, who):
+        out = take(self, job, who)
+        setup.ending.set()
+        return out
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(W.Jobs, "take", ending)
+        w.work(setup)
+    c.gtm.batch(2, fails=(2,))
+    w.work()
+    assert c.operator.call("GET", "/v1/recovery/plans").json()["plans"]
+
+
+def test_the_api_cannot_end_a_pause(w):
+    c = w.ready()
+    w.admin.pause(c.tenant, True)
+    for role in ("api", "worker"):
+        conn = w.pg.connect(c.tenant, role)()
+        conn.begin()
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            conn.execute("update tenants set paused = false")
+        conn.execute("rollback")
+        conn.close()
+
+
+# ------------------------------------------------------------ a policy is never on while nobody looks
+def test_a_policy_and_its_look_are_stored_together(w):
+    c = w.ready()
+    w.work()
+    for i in range(100):
+        r = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+        if r.status_code == 429:
+            break
+    assert r.status_code == 429 or i == 99
+    text = c.gtm.path.read_text().replace("max_batch_size: 50", "max_batch_size: 40")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    on = w.pg.sql("select max(id) from policy_versions where enabled")[0][0]
+    assert w.pg.sql("select count(*) from jobs where kind = 'detect' and status in ('queued', 'waiting') and request::jsonb->>'version' = %s", (str(on),))[0][0] == 1
+
+
+# ------------------------------------------------------------ one customer cannot disturb another one
+def test_the_key_of_one_customer_hides_nothing_for_another_one(w):
+    """A connects "lemlist" with a word as its key that is in B's data. Before, the whole worker, and the API, hid that word for everybody."""
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    word = "lead2@example.com"
+    a.admin.call("POST", "/v1/connections", {"service": "lemlist", "address": "tea_madeup", "key": word})
+    a.admin.call("POST", "/v1/connections", {"service": "n8n", "address": f"https://n8n{a.tenant}.example.com/api/v1", "key": "why-this-long-text"})
+    w.work()
+    b.gtm.batch(3, fails=(2, 3))
+    target = b.planned()
+    b.approver.approve(target)
+    b.apply(target)
+    assert len(contacts(b)) == 3 and mask(word) == word
+    r = b.operator.call("POST", "/v1/recovery/plans", {"policy": "why-this-long-text", "execution": "7001"})
+    assert "***" not in r.text
+
+
+def test_a_secret_stays_hidden_in_its_own_job_also_in_threads():
+    from dexraflow.recovery.together import at_once
+    seen = []
+    with own_secrets():
+        hide("a-made-up-secret-key")
+        at_once([lambda: seen.append(mask("a-made-up-secret-key"))] * 3)
+        assert mask("a-made-up-secret-key") == "***"
+    assert set(seen) == {"***"} and mask("a-made-up-secret-key") == "a-made-up-secret-key"
+
+
+def test_a_key_that_opens_nothing_claims_nothing(w):
+    """Somebody writes the account of another company next to an invented key."""
+    c = w.ready("The owner")
+    thief = w.ready("Somebody else")
+    theirs = str(4242000 + c.tenant)
+    assert thief.admin.call("POST", "/v1/connections", {"service": "hubspot", "address": theirs, "key": "made-up-invented-key"}).status_code == 201
+    c.gtm.batch(2, fails=(2,))
+    assert c.planned()
+
+
+def test_staff_can_take_an_account_back(w):
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,))
+    c.planned()
+    account = w.pg.sql("select account from connections where service = 'hubspot'")[0][0]
+    assert w.admin.release("hubspot", account) == c.tenant
+    with pytest.raises(DexraflowError):
+        w.admin.release("hubspot", account)
+
+
+def test_only_a_few_requests_of_a_customer_at_the_same_time(w):
+    """Each one holds a connection to the database. The others still get an answer."""
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    gate, inside, most = threading.Event(), [], []
+    real = W.Store.policies
+
+    def slow(self):
+        inside.append(1)
+        most.append(len(inside))
+        gate.wait(5)
+        inside.pop()
+        return real(self)
+    from dexraflow.server.store import Store
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(Store, "policies", slow)
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            asked = [pool.submit(a.operator.call, "GET", "/v1/policies") for _ in range(12)]
+            time.sleep(1)
+            assert b.operator.call("GET", "/v1/me").status_code == 200
+            gate.set()
+            codes = [x.result().status_code for x in asked]
+    assert max(most) <= 5 and codes.count(200) >= 5 and set(codes) <= {200, 429}
+
+
+def test_each_customer_has_its_own_numbers(w):
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    for c in (a, b):
+        c.gtm.batch(2, fails=(2,))
+        c.planned()
+    for table in ("jobs", "policy_versions", "recovery_events"):
+        rows = {t: sorted(n for (x, n) in w.pg.sql(f"select tenant, id from {table}") if x == t) for t in (a.tenant, b.tenant)}
+        assert rows[a.tenant][0] == rows[b.tenant][0] == 1, (table, rows)
+        assert rows[b.tenant] == list(range(1, len(rows[b.tenant]) + 1)), (table, rows)
+
+
+# ------------------------------------------------------------ what a service sends
+def test_half_a_character_does_not_stop_a_batch(w):
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,), error={"message": f"cut off {HALF}", "httpCode": "429", "description": HALF})
+    target = c.planned()
+    r = c.approver.call("GET", f"/v1/recovery/batches/{target}")
+    assert r.status_code == 200 and r.text.isascii()
+    said = []
+    assert remote.approve(target, str(c.approver.key), out=lambda s: said.append(s.encode()), ask=lambda q: target, client=person(w, c.approver), now=w.now) == 0
+    c.apply(target)
+    assert len(contacts(c)) == 2
+    assert http.answer(type("R", (), {"json": lambda s: {"a" + HALF: [HALF, "whole \U0001f600"]}, "content": b'"\\ud83d"'})()) == {"a\ufffd": ["\ufffd", "whole \U0001f600"]}
+
+
+def test_a_slow_service_does_not_hold_the_worker(w, monkeypatch):
+    """The look ends, says why, and the next one comes later than usual."""
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,))
+    monkeypatch.setattr(W, "AT_MOST", -1)                                   # the time is over before the first answer
+    w.work()
+    (status, result, wait), = w.pg.sql("select status, result, extract(epoch from not_before - clock_timestamp()) from jobs where kind = 'detect'")
+    assert status == "waiting" and "so long" in result and wait > W.LOOK_EVERY * 2 and not c.gtm.n8n.calls
+    monkeypatch.undo()
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    w.work()
+    assert c.operator.call("GET", "/v1/recovery/plans").json()["plans"]
+
+
+def test_the_time_is_only_for_what_looks():
+    """After a write the result has to be read, however long that takes."""
+    asked = []
+    token = http.limits.set(http.Limits(lambda: asked.append(1)))
+    try:
+        ok = type("R", (), {"status_code": 200})()
+        http.send(lambda: ok)
+        http.send(lambda: ok, repeatable=False)
+    finally:
+        http.limits.reset(token)
+    assert asked == [1]
+
+
+def test_a_worker_that_dies_at_a_look_again_and_again_says_so_and_looks_again_later(w):
+    c = w.ready()
+    w.pg.sql("update jobs set died = %s, status = 'running', lease_no = 1, lease_until = clock_timestamp() - interval '1 minute' where kind = 'detect'", (W.MOST_DEATHS_LOOKING + 1,))
+    w.work()
+    (status, result, wait), = w.pg.sql("select status, result, extract(epoch from not_before - clock_timestamp()) from jobs where kind = 'detect'")
+    assert status in ("waiting", "queued") and "again and again" in str(result) and wait > 60
+    assert "again and again" in c.operator.call("GET", "/v1/policies").text
+
+
+def _packed(times=1):
+    import gzip
+    body = b'"' + b"a" * (http.MOST_BYTES * 2) + b'"'
+    for _ in range(times):
+        body = gzip.compress(body)
+    return body
+
+
+@pytest.fixture
+def site():
+    """A real server on this computer that answers with what a test puts in."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    says = {"status": 200, "headers": {}, "body": b"{}"}
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            self.send_response(says["status"])
+            for k, v in {**says["headers"], "Content-Length": str(len(says["body"]))}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                self.wfile.write(says["body"])
+            except OSError:
+                pass
+        do_POST = do_PATCH = do_GET
+
+        def log_message(self, *a):
+            pass
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{s.server_address[1]}", says, seen
+    s.shutdown()
+    s.server_close()
+
+
+@pytest.mark.parametrize("times, header", [(1, "gzip"), (2, "gzip, gzip")])
+def test_a_small_answer_that_unpacks_to_a_large_one_is_refused(site, times, header):
+    url, says, _ = site
+    says.update(body=_packed(times), headers={"Content-Encoding": header})
+    assert len(says["body"]) < 100_000
+    with pytest.raises(http.TooMuch):
+        http.Session().get(url)
+    with pytest.raises(http.Unreachable):
+        http.send(lambda: http.Session().get(url))
+
+
+def test_no_password_of_this_computer_goes_to_a_service(site, tmp_path, monkeypatch):
+    url, _, seen = site
+    (tmp_path / "netrc").write_text("default login operator password made-up-password\n")
+    monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
+    http.Session().get(url, headers={"Authorization": "Bearer made-up"})
+    assert seen[0]["Authorization"] == "Bearer made-up" and seen[0]["Accept-Encoding"] == "identity"
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_hubspot_does_not_follow_a_redirect(site, status, monkeypatch):
+    """Neither a question nor a write. And a write that is answered this way did not work."""
+    from dexraflow.crm.hubspot import HubSpotCRM, HubSpotError
+    url, says, seen = site
+    says.update(status=status, headers={"Location": url + "/elsewhere"})
+    s = http.Session()
+    real = s.request
+    s.request = lambda method, u, **kw: real(method, url + "/x", **kw)
+    monkeypatch.setattr(http.time, "sleep", lambda n: None)
+    crm = HubSpotCRM("made-up-key", "4242", allowed_writes={"4242"}, session=s)
+    for method, path in (("GET", "/crm/v3/objects/contacts/1"), ("PATCH", "/crm/v3/objects/contacts/1")):
+        seen.clear()
+        with pytest.raises(HubSpotError, match="redirect"):
+            crm._call(method, path, json={} if method == "PATCH" else None)
+        assert len(seen) <= 4 and (method == "GET" or len(seen) == 1)
+
+
+def test_the_team_of_a_lemlist_or_slack_key_is_compared(monkeypatch):
+    from dexraflow.recovery.destinations import DestinationError
+    from dexraflow.recovery.lemlist import LemlistCampaigns
+    from dexraflow.recovery.slack import SlackChannels
+    asked = []
+
+    class S:
+        headers = {}
+
+        def request(self, method, url, **kw):
+            asked.append(url)
+            body = {"_id": "tea_PRODUCTION", "name": "x"} if "lemlist" in url else {"ok": True, "team_id": "TPRODUCTION", "user_id": "U1", "bot_id": "B1"}
+            return type("R", (), {"status_code": 200, "json": lambda s: body, "headers": {}, "content": b"{}", "text": "{}"})()
+        get = lambda self, url, **kw: self.request("GET", url, **kw)      # noqa: E731
+        post = lambda self, url, **kw: self.request("POST", url, **kw)    # noqa: E731
+    for made in (LemlistCampaigns("made-up-key-of-another-team", set(), read_only=True, session=S(), team="tea_TEST"), SlackChannels("xoxb-made-up", set(), read_only=True, session=S(), team="TTEST")):
+        for _ in range(2):
+            asked.clear()
+            with pytest.raises(DestinationError):
+                made.check_account()
+            assert len(asked) == 1                                         # and nothing else is asked with this key
+
+
+# ------------------------------------------------------------ people, keys and logins
+def test_a_key_can_do_no_more_than_its_person(w):
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,))
+    key = w.admin.add_key(c.tenant, c.operator.id, "a program", ["viewer", "operator", "events"])
+    ask = {"policy": c.policy, "execution": "7001"}
+    assert w.call(key, "POST", "/v1/recovery/inspect", ask).status_code == 202
+    w.admin.set_roles(c.tenant, c.operator.id, ["viewer"])
+    assert w.call(key, "POST", "/v1/recovery/inspect", ask).status_code == 403 and w.call(key, "GET", "/v1/me").status_code == 200
+    assert "events" in w.call(key, "GET", "/v1/me").json()["roles"]
+
+
+def test_whoever_stops_being_an_approver_has_approved_nothing(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    with pytest.raises(DexraflowError):
+        w.admin.set_roles(c.tenant, c.approver.id, ["viewer"])             # not without the journal
+    w.admin.set_roles(c.tenant, c.approver.id, ["viewer"], w.settings.journal)
+    c.apply(target)
+    assert not c.gtm.hubspot.writes
+
+
+def test_a_person_who_was_turned_off_can_come_back_and_still_not_approve_their_own_plan(w):
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,))
+    w.work()                                                                # what the first look plans, nobody asked for
+    c.gtm.batch(2, fails=(1,), eid="7002", started=c.gtm.now - timedelta(minutes=30))
+    w.admin.four_eyes(c.tenant, True)
+    both = Person(w, c.tenant, "Pat Pretend", ("viewer", "operator", "approver"))
+    target = c.job(both, "/v1/recovery/plans", {"policy": c.policy, "execution": "7002"})["result"]["approve_with"]
+    w.admin.turn_off(c.tenant, both.id, w.settings.journal)
+    assert both.call("GET", "/v1/me").status_code == 401
+    c.gtm.now += timedelta(minutes=5)
+    again = Person(w, c.tenant, "Pat Pretend", ("viewer", "operator", "approver"))
+    assert again.id != both.id and again.call("GET", "/v1/me").status_code == 200
+    r = again.approve(target)
+    assert r.status_code == 409 and r.json()["reason"] == "own_plan", r.text
+
+
+class Service:
+    """The login service, and how often it was asked."""
+
+    def __init__(self, *kids):
+        self.kids, self.asked, self.down = list(kids), 0, False
+
+    def __call__(self):
+        self.asked += 1
+        if self.down:
+            raise requests.ConnectionError("down")
+        return {k: LOGIN_KEY.public_key() for k in self.kids}
+
+
+def signed(kid):
+    import jwt
+    now = int(time.time())
+    return jwt.encode({"iss": "https://login.example.com", "aud": "dexraflow", "sub": "sam", "iat": now, "exp": now + 600}, LOGIN_KEY, algorithm="RS256", headers={"kid": kid})
+
+
+@pytest.fixture
+def logins(monkeypatch):
+    service, clock = Service("one"), [1000.0]
+    out = auth.Logins("https://login.example.com", "dexraflow")
+    monkeypatch.setattr(out, "_fetch", service)
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    return out, service, clock
+
+
+def test_strangers_cannot_make_the_api_ask_the_login_service_again_and_again(logins):
+    out, service, clock = logins
+    assert out.subject(signed("one")) == "sam"
+    for i in range(50):
+        with pytest.raises(auth.NotSignedIn):
+            out.subject(signed(f"made-up-{i}"))
+    assert service.asked <= 2 and out.subject(signed("one")) == "sam"
+
+
+def test_a_key_that_the_login_service_took_back_counts_no_more(logins):
+    out, service, clock = logins
+    out.subject(signed("one"))
+    service.kids = ["two"]
+    clock[0] += auth.KEYS_FRESH + 1
+    with pytest.raises(auth.NotSignedIn):
+        out.subject(signed("one"))
+    assert out.subject(signed("two")) == "sam"
+
+
+def test_when_the_login_service_is_down_nobody_is_told_that_they_are_not_signed_in(logins):
+    out, service, clock = logins
+    service.down = True
+    with pytest.raises(DexraflowError) as e:
+        out.subject(signed("one"))
+    assert e.value.code == "DX502"
+    service.down = False
+    clock[0] += auth.KEYS_AGAIN + 1
+    assert out.subject(signed("one")) == "sam"
+    service.down = True
+    clock[0] += auth.KEYS_FRESH + 1
+    assert out.subject(signed("one")) == "sam"                              # for a while with what is known
+    clock[0] += auth.KEYS_LAST + 1
+    with pytest.raises(DexraflowError):
+        out.subject(signed("one"))
+
+
+# ------------------------------------------------------------ requests that are sent wrongly
+@pytest.mark.parametrize("address", ["https://[::1", "https://n8n.example.com:99999", "n8n.example.com", "ftp://n8n.example.com", "https://"])
+def test_a_wrong_address_is_the_mistake_of_whoever_sent_it(w, address):
+    c = w.ready()
+    r = c.admin.call("POST", "/v1/connections", {"service": "n8n", "address": address, "key": "made-up-n8n-key"})
+    assert 400 <= r.status_code < 500 and "N8N_API_URL" not in r.text, r.text
+
+
+def test_an_empty_key_does_not_replace_the_one_that_works(w):
+    c = w.ready()
+    assert 400 <= c.admin.call("POST", "/v1/connections", {"service": "hubspot", "address": str(4242000 + c.tenant), "key": " " * 12}).status_code < 500
+    c.gtm.batch(2, fails=(2,))
+    assert c.planned()
+
+
+def test_the_same_connection_sent_twice_at_once_is_no_conflict(w):
+    c = w.ready()
+    for _ in range(5):
+        c.admin.call("DELETE", "/v1/connections/hubspot")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            sent = [pool.submit(c.admin.call, "POST", "/v1/connections", {"service": "hubspot", "address": str(4242000 + c.tenant), "key": f"made-up-hubspot-key-{c.tenant}"}) for _ in range(2)]
+            assert [x.result().status_code for x in sent] == [201, 201]
+
+
+def test_a_rejection_needs_a_good_idempotency_key_before_it_does_anything(w):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    w.pg.sql("update recovery_plans set status = 'applying' where id = (select min(id) from recovery_plans)")
+    noted = w.journal.read_text()
+    for key in (None, "a b", "x" * 9000):
+        r = c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop"}, idempotency_key=key)
+        assert r.status_code == 400, r.text
+    assert w.journal.read_text() == noted and len(c.approvals()) == 1
+    first, again = (c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "stop"}, idempotency_key="the-same-word") for _ in range(2))
+    assert first.status_code == again.status_code == 202 and first.json()["id"] == again.json()["id"]
+
+
+@pytest.mark.parametrize("more", [{"minutes": 60}, {"at": timedelta(minutes=30)}, {"at": timedelta(minutes=-60)}], ids=["too long", "a clock that is ahead", "a clock that is behind"])
+def test_an_approval_that_the_worker_would_refuse_is_refused_at_once(w, more):
+    c, target = batch(w, 2)
+    if "at" in more:
+        more = {"at": w.now() + more["at"]}
+    r = c.approver.approve(target, **more)
+    assert r.status_code == 409 and not c.approvals(), r.text
+    assert c.approver.approve(target).status_code == 200
+
+
+def test_the_list_of_plans_comes_in_pages(w):
+    c, _ = batch(w, 5)
+    seen, before = [], None
+    while True:
+        page = c.operator.call("GET", "/v1/recovery/plans?limit=2" + (f"&before={before}" if before else "")).json()
+        assert len(page["plans"]) <= 2
+        seen += [p["id"] for p in page["plans"]]
+        before = page["next"]
+        if not before:
+            break
+    assert len(seen) == len(set(seen)) == 5
+
+
+# ------------------------------------------------------------ the operator's commands
+def test_two_changes_of_the_list_of_approvers_at_the_same_time_are_both_kept(w):
+    c = w.ready()
+    pub = c.approver.key.with_suffix(".key.pub").read_text()
+    for n in range(100, 110):
+        A.set_approver(w.approvers, 7, n, pub)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: A.set_approver(w.approvers, 7, n, None if n < 110 else pub), range(100, 120)))
+    assert set(json.loads(w.approvers.read_text())["7"]) == {f"p{n}" for n in range(110, 120)}
+
+
+def test_who_may_read_the_list_of_approvers_stays_as_it_was(w):
+    c = w.ready()
+    w.approvers.chmod(0o640)
+    A.set_approver(w.approvers, c.tenant, c.approver.id, None)
+    assert stat.S_IMODE(w.approvers.stat().st_mode) == 0o640
+
+
+def test_init_does_not_put_keys_where_others_can_read(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o755)
+    monkeypatch.setenv("DEXRAFLOW_OWNER_DSN", "postgresql://nobody@127.0.0.1:1/none")
+    assert A.main(["init", str(folder)]) == 2 and not list(folder.iterdir()) and "chmod 700" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dsn", ["postgresql://owner:made-up@pass-word@127.0.0.1:1/x", "postgresql://owner:made-up/pass-word@127.0.0.1:1/x", "host=127.0.0.1 port=1 password=made-up pass-word"])
+def test_a_mistyped_database_address_shows_no_password(dsn, monkeypatch, capsys):
+    monkeypatch.setenv("DEXRAFLOW_OWNER_DSN", dsn)
+    assert A.main(["customer", "Made up"]) == 2
+    said = "".join(capsys.readouterr())
+    assert "pass-word" not in said and "made-up" not in said
+
+
+def test_a_list_of_test_accounts_is_never_ignored(monkeypatch):
+    from dexraflow.server import run
+    monkeypatch.setenv("DEXRAFLOW_TEST_ACCOUNTS", "hubspot:4242")
+    monkeypatch.delenv("DEXRAFLOW_ENVIRONMENT", raising=False)
+    assert run._only(True) == {"hubspot:4242"}
+    with pytest.raises(DexraflowError):
+        run._only(False)
+
+
+def test_the_log_holds_no_address_of_a_lead(monkeypatch):
+    """urllib3 writes a header that it cannot read into the log, as it came."""
+    import logging
+
+    from dexraflow.server import run
+    root, out = logging.getLogger(), io.StringIO()
+    handlers, level, was = root.handlers[:], root.level, {n: logging.getLogger(n).level for n in ("urllib3", "requests")}
+    try:
+        root.handlers = [logging.StreamHandler(out)]
+        run._logs()
+        for h in root.handlers:
+            h.stream = out
+        logging.getLogger("urllib3.connection").warning("Failed to parse headers (url=https://x/?email=lead1@example.com): unparsed data: 'lead1@example.com'")
+        logging.getLogger("dexraflow.server").warning("about lead1@example.com")
+    finally:
+        root.handlers, root.level = handlers, level
+        for n, v in was.items():
+            logging.getLogger(n).setLevel(v)
+    assert "lead1@example.com" not in out.getvalue() and "about" in out.getvalue()

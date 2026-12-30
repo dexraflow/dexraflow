@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,8 @@ from typing import Any, Callable
 
 import psycopg2
 
-from ..errors import CATALOG, DexraflowError, mask
+from .. import http
+from ..errors import CATALOG, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery.engine import RecoveryEngine
 from ..recovery.model import COMPLETE
@@ -36,8 +38,13 @@ from .views import planned_view
 log = logging.getLogger("dexraflow.server")
 LOOK_EVERY = 15 * 60                     # seconds between two looks for failed executions
 LOOKBACK_HOURS = 24
-MOST_LEASES = 25                         # a job whose workers die again and again ends as failed
-ENDING = "the worker is being restarted"
+MOST_DEATHS = {APPLY: 25, CLOSE: 25}     # one after the other. A job whose workers die again and again ends as failed
+MOST_DEATHS_LOOKING = 5                  # for what only reads: what kills the worker is then probably in what it reads
+AT_MOST = 5 * 60                         # seconds for a look, so that one slow n8n does not hold the worker for the others
+SLOWER = 4                               # after a look that took too long the next one waits so many times longer
+ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
+ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
+LATER = (ENDING, PAUSE, CHANGED)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
@@ -60,6 +67,14 @@ class Setup:
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
 
 
+class Interrupted(DexraflowError):
+    """In the middle of a look: somebody asked for an end."""
+
+    def __init__(self, why: str):
+        super().__init__("DX401", why, reason="interrupted")
+        self.why = why
+
+
 def real_services(tenant: int, keys: dict[str, dict[str, str]], writes: bool, store: Store) -> dict[str, Any]:
     """The connectors with this customer's keys. Nothing is read from the environment, so no customer gets the keys of another or of this computer."""
     from ..crm.hubspot import HubSpotCRM
@@ -74,10 +89,13 @@ def real_services(tenant: int, keys: dict[str, dict[str, str]], writes: bool, st
         if service not in keys:
             raise DexraflowError("DX102", f"{name} is not connected", fix="An admin of the project connects it.", reason="not_connected")
     hub, lem, sla = keys["hubspot"], keys.get("lemlist"), keys.get("slack")
-    return {"source": N8nEvidence(keys["n8n"]["address"], keys["n8n"]["key"]),
-            "destination": HubSpotDestination(HubSpotCRM((hub.get("write_key") if writes else "") or hub["key"], hub["address"], allowed_writes=allowed("hubspot")), read_only=not writes),
-            "outreach": LemlistCampaigns(lem["key"], allowed("lemlist"), read_only=not writes) if lem else None,
-            "channel": SlackChannels(sla["key"], allowed("slack"), read_only=not writes) if sla else None}
+    return {"source": N8nEvidence(keys["n8n"]["address"], keys["n8n"]["key"], session=http.Session()),
+            "destination": HubSpotDestination(HubSpotCRM((hub.get("write_key") if writes else "") or hub["key"], hub["address"], allowed_writes=allowed("hubspot"), session=http.Session()), read_only=not writes),
+            "outreach": LemlistCampaigns(lem["key"], allowed("lemlist"), read_only=not writes, session=http.Session(), team=lem["address"]) if lem else None,
+            "channel": SlackChannels(sla["key"], allowed("slack"), read_only=not writes, session=http.Session(), team=sla["address"]) if sla else None}
+
+
+OPENS = {"n8n": ("source", "check"), "hubspot": ("destination", "check_account"), "lemlist": ("outreach", "check_account"), "slack": ("channel", "check_account")}
 
 
 class NotifyingLedger(PostgresLedger):
@@ -95,9 +113,12 @@ class Run:
     def __init__(self, setup: Setup, tenant: int, job: dict, lease: Lease, store: Store):
         self.setup, self.tenant, self.job, self.lease, self.store = setup, tenant, job, lease, store
         self.ledger = NotifyingLedger(self.connect, setup.clock, (job["id"], lease.number))
-        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}", setup.clock)
-        self.ledger.before_sending = lambda plan: self.approvals.used(self.ledger.plan(plan))      # type: ignore[method-assign]
+        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock)
+        self.ledger.before_sending = self.approvals.used      # type: ignore[method-assign]
         self.service = RecoveryService(self.engine)
+        self.reach: tuple | None = None         # where it may write, as it was when the connections were made
+        self.over: DexraflowError | None = None
+        self._until, self._asked, self._asking = time.monotonic() + AT_MOST, time.monotonic(), threading.Lock()
 
     def connect(self) -> Connection:
         return Connection(self.setup.dsn, self.tenant, self.setup.schema)
@@ -106,11 +127,13 @@ class Run:
         self.ledger.close()
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, **self.setup.engine}
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
-        keys = {}
+        keys, new = {}, self.store.unconfirmed()
+        if use == WRITE:
+            self.reach = self.store.reach()
         for service, (address, sealed) in self.store.sealed().items():
             if service not in (LOCAL if self.setup.local else HOSTED):
                 continue
@@ -118,6 +141,11 @@ class Run:
                 raise DexraflowError("DX102", f"This server may not use the {service} account {address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
             keys[service] = {**self.setup.opener.open(self.tenant, service, address, sealed), "address": address}
         found = (self.setup.services or real_services)(self.tenant, keys, use == WRITE, self.store)
+        for service in keys:
+            if service in new:                  # before anything else is done with it
+                part, check = OPENS[service]
+                getattr(found[part], check)()
+                self.store.confirm(service, new[service])
         return RecoveryEngine(found["source"], found["destination"], self.ledger, channel=found.get("channel"), outreach=found.get("outreach"), **common)
 
     def stop(self) -> str:
@@ -127,16 +155,57 @@ class Run:
             return why
         if self.setup.ending.is_set():
             return ENDING
+        if self.store.paused():
+            return PAUSE
+        if self.reach is not None and self.reach != self.store.reach():
+            return CHANGED
+        if self.job["kind"] == DETECT and not self.current():
+            return "the policy was changed or switched off"
         return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"]) else "whoever started it was turned off"
+
+    def current(self) -> bool:
+        """Is the policy of this look still the one that counts?"""
+        r = self.job["request"]
+        known = self.store.policy(r["policy"])
+        return bool(known and known["enabled"] and known["version"] == r["version"])
+
+    def may_ask(self) -> None:
+        """For what only looks, before each request. A service that answers slowly must not hold a worker for ever, and what nobody
+        wants any more ends here. Not for a job that writes: what was sent has to be read back, however long that takes."""
+        with self._asking:                      # several questions can be asked at the same time
+            now = time.monotonic()
+            if self.over is None and now > self._until:
+                self.over = DexraflowError("DX501", f"A service took so long to answer that Dexraflow stopped after {AT_MOST // 60} minutes", fix="Try again.", reason="too_slow")
+            elif self.over is None and now - self._asked > ASK_EVERY:
+                self._asked = now
+                if why := self.stop():
+                    self.over = LeaseLost() if self.lease.lost else Interrupted(why)
+            if self.over is not None:
+                raise self.over
 
     # ------------------------------------------------------------ what a job does: (status, result, seconds until it goes on or None)
     def go(self) -> tuple[str, dict, float | None]:
+        if self.job["kind"] in (APPLY, CLOSE):
+            return self._go()
+        before = http.limits.set(http.Limits(self.may_ask))
+        try:
+            out = self._go()
+            if self.over is not None:           # it was swallowed on the way, so what was found is not the whole
+                raise self.over
+            return out
+        finally:
+            http.limits.reset(before)
+
+    def given_back(self, why: str) -> tuple[str, dict, float | None]:
+        return (FINISHED, self.job["result"] or {}, 0) if why in LATER else (STOPPED, {"why": mask(why, emails=True)[:300]}, None)
+
+    def _go(self) -> tuple[str, dict, float | None]:
         r, by = self.job["request"], self.job["by_whom"]
         kind = self.job["kind"]
         if kind == APPLY:
             return self.apply(r["target"], by)
         if why := self.stop():
-            return STOPPED, {"why": why}, None
+            return self.given_back(why)
         if kind == CLOSE:
             return self.close_started(r["target"], by, r.get("why", ""))
         if kind == DETECT:
@@ -167,6 +236,8 @@ class Run:
 
     def failed(self, e: Exception) -> tuple[str, dict, float | None]:
         """After an error that ends the job. What was on its way to a service is still looked at later, and a look for failures comes again."""
+        if isinstance(e, Interrupted):
+            return self.given_back(e.why)
         said = _said(e)
         if self.job["kind"] == DETECT:
             return FINISHED, {"problem": said["why"], "code": said["code"], "confirmed": (self.job["result"] or {}).get("confirmed", [])}, self.every()
@@ -179,9 +250,6 @@ class Run:
 
     def detect(self, r: dict) -> tuple[str, dict, float | None]:
         """Look for executions that need a recovery, and propose. It never approves. Then it waits until the next look."""
-        known = self.store.policy(r["policy"])
-        if not known or not known["enabled"] or known["version"] != r["version"]:
-            return STOPPED, {"why": "the policy was changed or switched off"}, None
         every = self.every()
         before = (self.job["result"] or {}).get("confirmed", [])      # this job is for one version of the policy, so it stays true
         try:
@@ -189,9 +257,11 @@ class Run:
             found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, confirmed=before)
             planned = [] if policy.mode != "approval_required" else self.service.propose_found(policy, found, "Dexraflow")
         except Exception as e:                  # noqa: BLE001  silence must not look like "all is well", and the next look must come
-            if getattr(e, "reason", "") == LEASE_LOST:
+            if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, Interrupted):
                 raise
             said = _said(e)
+            slow, self.over = self.over is not None, None                             # it is told here
+            every = every * SLOWER if every and slow else every
             return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), "confirmed": before}, every
         return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
@@ -215,7 +285,7 @@ class Run:
         stopped, problems = self.stop(), []
         if self.lease.lost:
             raise LeaseLost()
-        if stopped == ENDING:
+        if stopped in LATER:
             return FINISHED, self.job["result"] or {"target": target}, 0
         if stopped or looks:                    # only what was interrupted, and that only reads
             for n in ids:
@@ -229,7 +299,7 @@ class Run:
             problems = self._one(ids[0], by)
         if self.lease.lost:
             raise LeaseLost()
-        if stopped == ENDING:                   # another worker goes on with the leads that are left
+        if stopped in LATER:                    # another worker, or this one later, goes on with the leads that are left
             return FINISHED, {"target": target}, 0
         result = {"target": target, "stopped": mask(stopped, emails=True)[:300], "problems": problems, "looks": looks + 1}
         plans = [self.ledger.plan(n) for n in ids]
@@ -273,12 +343,16 @@ def do(setup: Setup, tenant: int, job: int) -> bool:
         number = jobs.take(job, me())
         if number is None:
             return False
-        if number > MOST_LEASES and jobs.get(job)["kind"] != DETECT:
-            return jobs.finish(job, number, FAILED, {"why": "its worker stopped again and again", "code": "DX901"})
-        with Lease(mine, job, number) as lease:
+        found = jobs.get(job)
+        if found["died"] > MOST_DEATHS.get(found["kind"], MOST_DEATHS_LOOKING):
+            why = "its worker stopped again and again"
+            if found["kind"] == DETECT:         # the next look has to come all the same, and nobody must think that all is well
+                return jobs.finish(job, number, FINISHED, {"problem": why, "code": "DX901", "confirmed": (found["result"] or {}).get("confirmed", [])}, None if found["request"].get("once") else setup.look_every)
+            return jobs.finish(job, number, FAILED, {"why": why, "code": "DX901"})
+        with own_secrets(), Lease(mine, job, number) as lease:
             again: float | None = None
             try:
-                run = Run(setup, tenant, jobs.get(job), lease, store)
+                run = Run(setup, tenant, found, lease, store)
                 status, result, again = run.go()
             except Exception as e:              # noqa: BLE001
                 if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, psycopg2.Error) or run is None:

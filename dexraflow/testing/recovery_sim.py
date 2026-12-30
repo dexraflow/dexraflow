@@ -324,7 +324,7 @@ class SimN8n(_Server):
             # and one that is still queued has no start time, so `startedAfter` drops it.
             want, after = params.get("status"), params.get("startedAfter")
             since = datetime.fromisoformat(after.replace("Z", "+00:00")) if after else None
-            rows = [e for e in self.executions.values() if e["workflowId"] == params["workflowId"] and (e["status"] == want if want else e["status"] != "running")
+            rows = [e for e in self.executions.values() if params.get("workflowId") in (None, e["workflowId"]) and (e["status"] == want if want else e["status"] != "running")
                     and (since is None or (e["startedAt"] and datetime.fromisoformat(e["startedAt"]) > since))]
             rows.sort(key=lambda e: e["startedAt"] or "", reverse=True)
             at, n = int(params.get("cursor") or 0), int(params["limit"])

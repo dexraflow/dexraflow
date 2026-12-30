@@ -13,7 +13,10 @@ from __future__ import annotations
 import os
 import re
 import traceback
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Iterator
 
 TROUBLESHOOTING = "https://github.com/dexraflow/dexraflow/blob/main/TROUBLESHOOTING.md"   # works without a clone
 
@@ -126,19 +129,33 @@ SERVICES = {"api.hubapi.com": "HubSpot", "hooks.slack.com": "Slack", "slack.com"
 
 
 _GIVEN: set[str] = set()          # keys that did not come from the environment
+_OWN: ContextVar[set[str] | None] = ContextVar("dexraflow_own_secrets", default=None)      # those of one job, for as long as it runs
+
+
+@contextmanager
+def own_secrets() -> Iterator[None]:
+    """Keys that are given inside belong to what runs inside. On a server, the key of one customer must not hide a value of another."""
+    before = _OWN.set(set())
+    try:
+        yield
+    finally:
+        _OWN.reset(before)
+
+
 MIN_KEY = 16                      # a shorter word could be part of an ordinary text. Every service's real keys are longer
 
 
 def hide(key: str) -> str:
     """Remember a key that a connector was given, so that `mask()` removes it wherever it came from. Returns it."""
-    _GIVEN.update(part for part in (key or "").split() if len(part) >= MIN_KEY)     # one pasted over two lines is shown line by line
+    own = _OWN.get()
+    (_GIVEN if own is None else own).update(part for part in (key or "").split() if len(part) >= MIN_KEY)     # one pasted over two lines is shown line by line
     return key
 
 
 def secret_values() -> list[str]:
     """The values of every environment variable whose name looks like a secret, and every key a connector was given."""
     found = [v for k, v in list(os.environ.items()) if len(v) >= 6 and any(w in k.upper() for w in SECRET_ENV_WORDS)]
-    return sorted({*found, *_GIVEN}, key=len, reverse=True)
+    return sorted({*found, *_GIVEN, *(_OWN.get() or ())}, key=len, reverse=True)
 
 
 def mask(text: object, emails: bool = False, paths: bool = False) -> str:

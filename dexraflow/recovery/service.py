@@ -21,6 +21,7 @@ from typing import Any, Callable, Collection, Iterable
 
 from ..errors import DexraflowError, mask
 from . import ledger as L
+from ..util import visible
 from .batch import Batches, state_of
 from .engine import RecoveryEngine
 from .model import COMPLETE, Execution
@@ -34,8 +35,8 @@ Connect = Callable[[str], RecoveryEngine]
 
 
 def text(value: Any, limit: int = 160) -> str:
-    """Text from outside, safe to print: no control characters, no secrets, one line."""
-    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+", " ", mask(value)).strip()
+    """Text from outside, safe to print: no control characters or invisible ones, no secrets, one line."""
+    s = re.sub("\0+", " ", "".join(c if visible(c) else "\0" for c in mask(value))).strip()
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 

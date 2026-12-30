@@ -29,8 +29,8 @@ QUEUED, RUNNING, PAUSED, FINISHED, FAILED, STOPPED = "queued", "running", "waiti
 OVER = (FINISHED, FAILED, STOPPED)
 INSPECT, PLAN, APPLY, CLOSE, DETECT = "inspect", "plan", "apply", "close", "detect"
 SILENT_SECONDS = 45                      # without an answer from the database. Under the 60 after which nothing is sent
-MOST_OPEN = 100                          # jobs of one customer that wait or run
-FIELDS = "id, kind, status, request, by_whom, by_person, by_key, created_at, finished_at, stop_asked, result, lease_no, request_digest"
+MOST_OPEN = 100                          # jobs of one customer that wait or run, without the look that belongs to each policy
+FIELDS = "id, kind, status, request, by_whom, by_person, by_key, created_at, finished_at, stop_asked, result, lease_no, died, request_digest"
 
 
 def _job(r: tuple) -> dict:
@@ -66,7 +66,7 @@ class Jobs:
         """(the job, whether it is new). The same key with the same request is the same job, however often it is sent."""
         same = digest([kind, request])
         rows, n = self._write(("insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
-                               "select ?,?,?,?,?,?,?, clock_timestamp() + make_interval(secs => ?::double precision) where (select count(*) from jobs where status in (?,?,?)) < ? "
+                               "select ?,?,?,?,?,?,?, clock_timestamp() + make_interval(secs => ?::double precision) where (select count(*) from jobs where status in (?,?,?) and (kind <> 'detect' or strpos(idempotency_key, 'event ') = 1)) < ? "
                                f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}",
                                (kind, json.dumps(request), by, person, api_key, key, same, after, QUEUED, RUNNING, PAUSED, MOST_OPEN)))[0]
         if n:
@@ -112,7 +112,7 @@ class Jobs:
     def take(self, job: int, worker: str) -> int | None:
         """The number of the new lease, or None when another worker was faster."""
         try:
-            rows, _ = self._write(("update jobs set status=?, lease_no=lease_no+1, worker=?, renewed_at=clock_timestamp(), lease_until=clock_timestamp() + make_interval(secs => ?::double precision) "
+            rows, _ = self._write(("update jobs set status=?, lease_no=lease_no+1, died=case when status='running' then died+1 else 0 end, worker=?, renewed_at=clock_timestamp(), lease_until=clock_timestamp() + make_interval(secs => ?::double precision) "
                                    "where id=? and (status in (?,?) and not_before <= clock_timestamp() or status=? and lease_until < clock_timestamp()) returning lease_no",
                                    (RUNNING, worker, LEASE_SECONDS, job, QUEUED, PAUSED, RUNNING)))[0]
         except psycopg2.errors.UniqueViolation:     # another job of this customer applies plans now

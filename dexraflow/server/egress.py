@@ -14,13 +14,17 @@ import re
 import selectors
 import socket
 import socketserver
+import threading
 import time
 from typing import Any, Callable
 
 log = logging.getLogger("dexraflow.egress")
 PORT, HEAD, CONNECT_SECONDS, IDLE_SECONDS, TOTAL_SECONDS, MOST_BACK = 443, 8192, 10, 60, 300, 64 * 1024 * 1024
 FIXED = ("api.hubapi.com", "api.lemlist.com", "slack.com")          # these, and n8n servers that a customer connected
+MOST_AT_ONCE = 200                       # connections
 _NAT64, _6TO4 = ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("2002::/16")
+# Python calls these public. The first is inside of every Azure network, the others are old ways to a network that is not public.
+_NOT_PUBLIC = [ipaddress.ip_network(x) for x in ("168.63.129.16/32", "192.88.99.0/24", "fec0::/10")]
 
 
 def public(address: str) -> bool:
@@ -33,6 +37,8 @@ def public(address: str) -> bool:
         inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo and ip.teredo[1]) or (ipaddress.ip_address(int(ip) & 0xFFFFFFFF) if ip in _NAT64 else None)
         if inner is not None or ip in _6TO4:
             return False                        # nobody's n8n needs this, and it is a way around the rule
+    if any(ip in net for net in _NOT_PUBLIC if net.version == ip.version):
+        return False
     return bool(ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_loopback or ip.is_link_local or ip.is_private))
 
 
@@ -53,10 +59,27 @@ class Proxy(socketserver.ThreadingTCPServer):
     allow_reuse_address = daemon_threads = True
 
     def __init__(self, at: tuple[str, int], allowed: Callable[[str], bool], look_up: Callable[[str], list[str]] = resolve,
-                 dial: Callable[[str], socket.socket] | None = None, most_back: int = MOST_BACK, idle: float = IDLE_SECONDS, total: float = TOTAL_SECONDS):
+                 dial: Callable[[str], socket.socket] | None = None, most_back: int = MOST_BACK, idle: float = IDLE_SECONDS, total: float = TOTAL_SECONDS, first: float = CONNECT_SECONDS, at_once: int = MOST_AT_ONCE):
         self.allowed, self.look_up, self.most_back, self.idle, self.total = allowed, look_up, most_back, idle, total
         self.dial = dial or (lambda address: socket.create_connection((address, PORT), timeout=CONNECT_SECONDS))
+        self.first, self._free = first, threading.BoundedSemaphore(at_once)
         super().__init__(at, _One)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._free.acquire(blocking=False):
+            log.warning("refused: too many connections")
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:                   # no thread was begun for it
+            self._free.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._free.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         log.warning("a connection broke off")
@@ -67,9 +90,11 @@ class _One(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         me: socket.socket = self.request
-        me.settimeout(CONNECT_SECONDS)
-        head = b""
+        head, end = b"", time.monotonic() + self.server.first
         while b"\r\n\r\n" not in head:
+            if (left := end - time.monotonic()) <= 0:        # for all of it: one letter now and then keeps nothing open
+                return
+            me.settimeout(left)
             more = me.recv(1024)
             if not more or len(head) + len(more) > HEAD:
                 return
@@ -89,6 +114,7 @@ class _One(socketserver.BaseRequestHandler):
         except OSError:
             return self._say(502, "no answer")
         with out:
+            me.settimeout(CONNECT_SECONDS)
             self._say(200, "ok")
             self._pass(me, out)
 

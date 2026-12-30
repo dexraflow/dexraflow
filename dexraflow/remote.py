@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -19,11 +20,12 @@ from . import approval, ui
 from .client import Dexraflow
 from .errors import DexraflowError, hide
 from .recovery import ledger as L
-from .recovery.cli import batch_proposal, proposal
+from .recovery.cli import STANDS_AT, batch_proposal, proposal
 from .recovery.model import digest
-from .recovery.service import text
-from .util import utcnow
+from .recovery.service import batch_id, plan_id, text
+from .util import spelled, utcnow
 
+MOST_OTHERS, MOST_IN_A_LINE, MOST_IN_ALL = 50, 20_000, 600_000      # rows, characters
 Out, Ask = Callable[[str], None], Callable[[str], str]
 
 
@@ -115,9 +117,76 @@ def _signing_key(given: str) -> Path:
     raise DexraflowError("DX102", "No SSH key was found to sign with", fix="Name it: --signing-key ~/.ssh/id_ed25519")
 
 
+def _said(x: Any, most: int = 200) -> Any:
+    """What the server says and nobody signs: short, and with every character spelled out that a terminal would act on."""
+    if isinstance(x, str):
+        x = spelled(x[:most + 1])
+        return x if len(x) <= most else x[:most] + "..."
+    if isinstance(x, dict):
+        return {_said(k): _said(v) for k, v in list(x.items())[:1000]}
+    return [_said(v) for v in x[:1000]] if isinstance(x, list) else x
+
+
 def _shown(p: dict) -> dict:
-    """A plan as the server sent it, with the code worked out here."""
-    return {"id": int(p["id"][3:]), "status": p["status"], "digest": digest(p["body"]), "body": p["body"], "result": p["why"], "approval": p["approval"], "created_at": p["created_at"]}
+    """A plan as the server sent it, with the code worked out here. Only the body belongs to the code."""
+    if p["status"] not in STANDS_AT:
+        raise DexraflowError("DX601", "The server sent a plan in a state that is not known here", fix="Update Dexraflow.")
+    return {"id": int(p["id"][3:]), "status": p["status"], "digest": digest(p["body"]), "body": p["body"], "result": _said(p["why"]), "approval": _said(p["approval"]), "created_at": _said(p["created_at"])}
+
+
+def _head(sent: dict, plans: list[dict]) -> dict:
+    """The head of a batch. It is not signed, so what it says about the workflow has to be what the plans say, which are."""
+    for body in (p["body"] for p in plans if not p["body"].get("purged")):
+        if [body["workflow"]["id"], body["workflow"]["name"], body["workflow"]["execution_id"], body["policy"]["name"]] != [sent[k] for k in ("workflow", "name", "execution", "policy")]:
+            raise DexraflowError("DX601", "The head of this batch does not fit its plans", "The server sent another workflow, execution or policy than the plans name.")
+    if not all(isinstance(n, int) for n in (sent["leads"], *sent["counts"].values())):
+        raise DexraflowError("DX601", "The server sent a batch that cannot be read")
+    return {**_said(sent), **{k: sent[k] for k in ("workflow", "name", "execution", "policy")}, "others": []}
+
+
+def _on_screen(lines: list[str]) -> list[str]:
+    """Exactly these lines, whatever is in them. Otherwise a server could clear the screen, or push a plan out of it, and have another
+    one signed than the one that is seen."""
+    out = [re.sub(" {41,}", lambda m: f"[{len(m[0])} spaces]", spelled(line)) for line in lines]
+    if max(map(len, out), default=0) > MOST_IN_A_LINE or sum(map(len, out)) > MOST_IN_ALL:
+        raise DexraflowError("DX601", "This is too long to be looked at and approved here", "One of the values is far longer than what a person can check.", "Approve the plans of this batch one by one, or make a new plan with fewer leads.")
+    return out
+
+
+def _signed(plans: list[dict]) -> list[str]:
+    """Right before the question, so that nothing can stand between the two."""
+    return ["", f"What you sign, and nothing else: {ui.plural(len(plans), 'plan')}"] + [
+        f"  RP-{p['id']}  HubSpot contact {p['body']['record']['id']} in account {p['body']['record']['account']}: {', '.join(a['label'] for a in p['body']['actions'])}" for p in plans]
+
+
+def _looked_at(client: Dexraflow, target: str) -> tuple[list[str], list[dict], str]:
+    """What the person is shown, the plans that wait for a decision, and the code of exactly these, worked out here."""
+    lines: list[str] = []
+    with ui.no_colour():                        # every other command to the terminal in these lines is then not ours
+        if (n := batch_id(target)) is not None:
+            b = client.recovery.batch(target).raw
+            plans = [_shown(p) for p in b["plans"]]
+            if b["id"] != target or sorted(p["id"] for p in plans) != sorted(b["batch"]["plans"]):
+                raise DexraflowError("DX601", "The server sent another batch than the one that was asked for")
+            waiting = [p for p in plans if p["status"] == L.WAITING]
+            code = digest([n, [[p["id"], p["digest"]] for p in waiting]])
+            if others := b["batch"]["others"]:
+                lines += ["The server also says this. It is not part of what you sign:", f"  {ui.plural(len(others), 'lead')} without a plan"]
+                lines += [f"  lead {x.get('lead')}, contact {x.get('contact')}: {x.get('state')}. {x.get('why')}" for x in _said(others[:MOST_OTHERS])]
+                lines += [f"  and {len(others) - MOST_OTHERS} more"] if len(others) > MOST_OTHERS else []
+                lines.append("")
+            lines += batch_proposal({**_head(b["batch"], plans), "id": n, "created_at": _said(b["created_at"])}, plans, code)
+        else:
+            p = client.recovery.get(f"RP-{plan_id(target)}").raw
+            one = _shown(p)
+            if p["id"] != target:
+                raise DexraflowError("DX601", "The server sent another plan than the one that was asked for")
+            waiting, code = [one] if one["status"] == L.WAITING else [], one["digest"]
+            lines += proposal(one)
+        if any(p["body"].get("purged") for p in waiting):      # it would be signed without being shown
+            raise DexraflowError("DX601", "The server sent a plan that waits, and whose values are missing")
+        lines = _on_screen(lines + (_signed(waiting) if waiting else []))
+    return lines, waiting, code
 
 
 def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask: Ask = input, client: Dexraflow | None = None, now: Callable[[], datetime] = utcnow) -> int:
@@ -126,31 +195,17 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
     if not client:
         found = saved()
         client = Dexraflow(found["server"], token=found["token"])
-    me, target = client.me(), target.strip().upper()
-    if target.startswith("RB-"):
-        b = client.recovery.batch(target).raw
-        plans, n = [_shown(p) for p in b["plans"]], int(target[3:])
-        if b["id"] != target or sorted(p["id"] for p in plans) != sorted(b["batch"]["plans"]):
-            raise DexraflowError("DX601", "The server sent another batch than the one that was asked for")
-        waiting = [p for p in plans if p["status"] == L.WAITING]
-        code = digest([n, [[p["id"], p["digest"]] for p in waiting]])
-        out("\n".join(batch_proposal({**b["batch"], "id": n, "created_at": b["created_at"]}, plans, code)))
-        expiry = min((p["body"]["approval_expiry_minutes"] for p in waiting), default=0)
-    else:
-        p = client.recovery.get(target).raw
-        one = _shown(p)
-        if p["id"] != target:
-            raise DexraflowError("DX601", "The server sent another plan than the one that was asked for")
-        waiting, code = [one] if one["status"] == L.WAITING else [], one["digest"]
-        out("\n".join(proposal(one)))
-        expiry = one["body"]["approval_expiry_minutes"]
+    me, target = _said(client.me()), target.strip().upper()
+    try:
+        lines, waiting, code = _looked_at(client, target)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+        raise DexraflowError("DX601", f"The server sent something that cannot be read ({type(e).__name__})", fix="Update Dexraflow, or ask whoever runs the server.") from e
+    out("\n".join(lines))
     if not waiting:
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
-    if any(p["body"].get("purged") for p in waiting):      # it would be signed without being shown
-        raise DexraflowError("DX601", "The server sent a plan that waits, and whose values are missing")
-    minutes = max(1, min(minutes, expiry))
+    minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))
     out("")
-    if ask(f"Approve exactly this, as {text(me['name'])}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
+    if ask(f"Approve exactly this, as {me['name']}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
         out("Not approved. Nothing changed.")
         return 1
     signed = approval.statement(int(me["customer"]), target, code, str(me["person"]), now(), minutes)

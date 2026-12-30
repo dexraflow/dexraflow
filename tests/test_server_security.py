@@ -171,10 +171,19 @@ def test_s3_no_key_is_in_an_answer_a_table_the_journal_or_a_log(w, c, caplog):
 
 
 def test_s7_an_account_belongs_to_one_customer(w, c):
+    c.gtm.batch(2, fails=(2,))
+    c.planned()                                                              # the worker opened both accounts with this customer's keys
     other = w.ready("Another company")
+    other.gtm.batch(2, fails=(2,))
+    other.planned()
     for service, address in (("n8n", f"https://n8n{c.tenant}.example.com/api/v1"), ("n8n", f"https://N8N{c.tenant}.example.com:443/api/v1/"), ("hubspot", str(4242000 + c.tenant))):
-        r = other.admin.call("POST", "/v1/connections", {"service": service, "address": address, "key": "made-up-stolen-key"})
-        assert r.status_code == 409 and r.json()["reason"] == "account_taken", (address, r.text)
+        r = other.admin.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key-{other.tenant}"})
+        assert r.status_code == 201 and {x["service"]: x["confirmed"] for x in other.admin.call("GET", "/v1/connections").json()["connections"]}[service] is False
+        before = len(other.gtm.hubspot.writes)
+        j = other.job(other.operator, "/v1/recovery/plans", {"policy": other.policy, "execution": "7001"})
+        assert j["status"] == "failed" and j["result"]["reason"] == "account_taken" and len(other.gtm.hubspot.writes) == before, (address, j)
+        own = f"https://n8n{other.tenant}.example.com/api/v1" if service == "n8n" else str(4242000 + other.tenant)
+        other.admin.call("POST", "/v1/connections", {"service": service, "address": own, "key": f"made-up-{service}-key-{other.tenant}"})
 
 
 # ------------------------------------------------------------ S4, S5: who may approve, and until when

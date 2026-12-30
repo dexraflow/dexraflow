@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable
 from .. import ui
 from ..config import db_path
 from ..errors import DexraflowError
-from ..util import parse_ts
+from ..util import parse_ts, spelled
 from . import alerts
 from . import classify as c
 from . import ledger as L
@@ -64,7 +64,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 def shown(value: str) -> str:
     """A value that will be written, whole and unambiguous: quoted, with every character that
     does not print spelled out."""
-    return "".join(x if x.isprintable() else x.encode("unicode_escape").decode() for x in json.dumps(value, ensure_ascii=False))
+    return spelled(json.dumps(value, ensure_ascii=False))
 
 
 def _need(a: argparse.Namespace, *names: str) -> None:

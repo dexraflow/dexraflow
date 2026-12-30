@@ -131,8 +131,8 @@ dexraflow recovery validate policy.yaml
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
-| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. [How it works](#several-leads-in-one-execution) |
-| `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
+| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. With 1, nothing says how many items were refused in front of the lead. [How it works](#several-leads-in-one-execution) |
+| `recovery.max_attempts` | 1 to 5, counted per operation, across plans. What was stopped before it was sent does not count |
 | `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
 | `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
 | `recovery.correct_mapping` | Allow correcting a value this step itself wrote wrongly (default false) |
@@ -463,7 +463,7 @@ workflow:
 - A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
 - A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.
 - With `--every`, a run that was confirmed once is not read again.
-- Tested with simulated services only.
+- Tried on test accounts of HubSpot, lemlist and Slack with one kind of workflow: it goes on after a refused request, and n8n calls the run successful. All else was tested with simulated services.
 
 ### When the workflow handles a failure itself
 
@@ -471,6 +471,8 @@ Many workflows go on another way after a failure: over the error output of a ste
 Making it as well would give the lead two.
 
 - **It is left to a person** when a step on such a way ran for this lead and can have done the same: a HubSpot node for tasks, a Slack or lemlist node, a request to one of them, a sub-workflow, or a request whose address cannot be read.
+- What counts is the way that this run took, as n8n recorded it, also through a loop, a retry, or one handler for several steps. A step in front of the failure is not another way.
+- Two tasks on purpose, with an IF node between them, look the same to Dexraflow. When the first one fails, it is left to a person.
 - It is left to a person too when any other step has the service's own answer that it made this, and it is not there any more. Somebody may have removed it.
 - A way that only tells somebody, or writes a row, does not stop the recovery. The plan names it.
 - A Code node on such a way is named and not taken for more: what it does cannot be read.

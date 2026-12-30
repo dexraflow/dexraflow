@@ -152,7 +152,7 @@ class Batches:
         engine, rows, stopped, bad = self.engine, [], "", 0
         who = {"by": by} if by else {}
         batch = self.ledger.batch(batch_id)
-        todo = [p["id"] for p in sorted(self.plans(batch), key=self._turn) if p["status"] in (L.APPROVED, L.APPLYING)]
+        todo = list(dict.fromkeys(p["id"] for p in sorted(self.plans(batch), key=self._turn) if p["status"] in (L.APPROVED, L.APPLYING)))      # each once, whatever the row says
         if not todo:
             return {"rows": [], "stopped": "", "left": 0}
         self.ledger.event("batch_started", batch=batch_id, leads=len(todo), **who)

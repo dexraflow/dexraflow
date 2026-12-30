@@ -41,7 +41,9 @@ BUSY = "Check DEXRAFLOW_DB, and close what else uses it. If this was `apply`, so
 
 # attempt results
 INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
+NEVER_LEFT = "no request"         # as the reference of an attempt that was noted, and then not sent. It does not count as one
 TELLING, TOLD, NOT_TOLD = "waiting_telling", "waiting_told", "waiting_not_told"         # the channel hears that plans wait
+PORTION = 100                    # rows that a purge changes before it lets others write
 TELLING_MINUTES = 10             # after that, whoever wanted to send it is gone
 OUTCOMES = "outcomes_noted"      # of a plan that is not over. When it ends, they are in the event of its end
 SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
@@ -447,6 +449,11 @@ class Ledger:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._read(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
+    @staticmethod
+    def used_up(attempts: list[dict]) -> int:
+        """How many of them count against the policy's `max_attempts`."""
+        return sum((x["result"], x["reference"]) != (NOT_APPLIED, NEVER_LEFT) for x in attempts)
+
     def attempted(self, attempt: dict, op_key: str) -> dict:
         """The action of the plan an attempt was made for. {} when it was purged."""
         r = self._read("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
@@ -515,41 +522,64 @@ class Ledger:
         """Remove the values and evidence of what was settled more than `days` ago. Keys, states,
         attempts and events stay: they are what stops a finished operation from being repeated."""
         before = (self._clock() - timedelta(days=days)).isoformat()
+
+        def expire(c: Any, pid: int, data: str) -> bool:
+            c.execute("update recovery_plans set status=?, result=? where id=?", (EXPIRED, "nobody acted on it in time", pid))      # no approval lasts a day
+            self._event(c, "plan_expired", pid)
+            self._reset(c, data)
+            return False                        # it is counted when its values go, below
+
+        def empty(c: Any, pid: int, data: str) -> bool:
+            body = json.loads(data)
+            if body.get("purged"):
+                return False
+            kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
+                    "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"], **({"campaign": a["expected"]["campaign"]} if a["kind"] == ENROLL else {})}
+                                                          for a in body["actions"]]}
+            c.execute("update recovery_plans set data=?, result=null where id=?", (json.dumps(kept), pid))
+            for eid, detail in c.execute("select id, detail from recovery_events where plan_id=?", (pid,)).fetchall():
+                d = json.loads(detail)              # a reason can hold a value, or the name of a campaign
+                if d.pop("why", None) is not None:
+                    c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
+            return True
+
+        def close(c: Any, eid: int, detail: str) -> bool:
+            d = json.loads(detail)
+            if d["leads"]:                          # long ago: no longer listed as open
+                c.execute("update recovery_events set detail=? where id=?", (json.dumps({**d, "leads": []}), eid))
+            return bool(d["leads"])
+
+        def silence(c: Any, bid: int, data: str) -> bool:
+            d = json.loads(data)
+            said = any([x.pop("why", None) for x in d["others"]])          # a list: all of them, not only up to the first
+            if said:
+                c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
+            return said
+
+        def forget(c: Any, key: str, data: str) -> bool:
+            d = json.loads(data)
+            had = bool(d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"))
+            if had:
+                d.update(expected={}, observed={}, evidence=[], reason="")
+                c.execute("update recovery_operations set data=? where key=?", (json.dumps(d), key))
+            return had
+
+        n = self._portions("recovery_plans", "id", "data", "updated_at < ? and status in (?,?)", (before, WAITING, APPROVED), expire)
+        n += self._portions("recovery_plans", "id", "data", "updated_at < ? and status not in (?,?,?)", (before, WAITING, APPROVED, APPLYING), empty)
+        n += self._portions("recovery_events", "id", "detail", "event='leads_unclear' and at < ?", (before,), close)
+        n += self._portions("recovery_batches", "id", "data", "created_at < ?", (before,), silence)
+        n += self._portions("recovery_operations", "key", "data", "updated_at < ?", (before,), forget)
         with self._tx() as c:
-            n = 0
-            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status in (?,?) order by id", (before, WAITING, APPROVED)).fetchall():
-                c.execute("update recovery_plans set status=?, result=? where id=?", (EXPIRED, "nobody acted on it in time", pid))      # no approval lasts a day
-                self._event(c, "plan_expired", pid)
-                self._reset(c, data)
-            for pid, data in c.execute("select id, data from recovery_plans where updated_at < ? and status not in (?,?,?) order by id",
-                                       (before, WAITING, APPROVED, APPLYING)).fetchall():
-                body = json.loads(data)
-                if body.get("purged"):
-                    continue
-                kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
-                        "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"], **({"campaign": a["expected"]["campaign"]} if a["kind"] == ENROLL else {})}
-                                                              for a in body["actions"]]}
-                c.execute("update recovery_plans set data=?, result=null where id=?", (json.dumps(kept), pid))
-                for eid, detail in c.execute("select id, detail from recovery_events where plan_id=?", (pid,)).fetchall():
-                    d = json.loads(detail)              # a reason can hold a value, or the name of a campaign
-                    if d.pop("why", None) is not None:
-                        c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
-                n += 1
-            for eid, detail in c.execute("select id, detail from recovery_events where event='leads_unclear' and at < ?", (before,)).fetchall():
-                d = json.loads(detail)
-                if d["leads"]:                          # long ago: no longer listed as open
-                    c.execute("update recovery_events set detail=? where id=?", (json.dumps({**d, "leads": []}), eid))
-                    n += 1
-            for bid, data in c.execute("select id, data from recovery_batches where created_at < ?", (before,)).fetchall():
-                d = json.loads(data)
-                if any([x.pop("why", None) for x in d["others"]]):          # a list: all of them, not only up to the first
-                    c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
-                    n += 1
-            for key, data in c.execute("select key, data from recovery_operations where updated_at < ?", (before,)).fetchall():
-                d = json.loads(data)
-                if d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"):
-                    d.update(expected={}, observed={}, evidence=[], reason="")
-                    c.execute("update recovery_operations set data=? where key=?", (json.dumps(d), key))
-                    n += 1
             self._event(c, "purged", days=days, rows=n)
+        return n
+
+    def _portions(self, table: str, key: str, column: str, which: str, args: tuple, do: Callable[[Any, Any, str], bool]) -> int:
+        """`do` for each of these rows, some at a time: whoever writes for this customer meanwhile waits for one portion, not for all.
+        Each row is read anew, because it can have changed since."""
+        n, all_of_them = 0, [r[0] for r in self._read(f"select {key} from {table} where {which} order by {key}", args).fetchall()]
+        for i in range(0, len(all_of_them), PORTION):
+            with self._tx() as c:
+                for one in all_of_them[i:i + PORTION]:
+                    if row := c.execute(f"select {column} from {table} where {key}=? and {which}", (one, *args)).fetchone():
+                        n += do(c, one, row[0])
         return n

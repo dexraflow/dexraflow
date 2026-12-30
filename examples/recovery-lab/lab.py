@@ -71,6 +71,11 @@ recovery:
 """
 
 
+class Listening(ThreadingHTTPServer):
+    """n8n opens up to 50 connections at once. With Python's own queue of 5, some time out before they get here, and leads would fail that were not meant to."""
+    request_queue_size = 128
+
+
 class Tap:
     """The network session of the HubSpot client: counts what is sent and injects one kind of trouble."""
 
@@ -242,7 +247,7 @@ class Lab:
                     self.wfile.write(body)
                 except ConnectionError:
                     print(f"n8n did not wait for the answer of {self.path}", flush=True)
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Relay)
+        server = Listening(("127.0.0.1", PORT), Relay)
         server.daemon_threads = False           # server_close waits for a request that is still under way
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server

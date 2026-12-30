@@ -197,7 +197,10 @@ def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]
 
 
 # Where a request can make it, and what its path then has. A path with an expression in it can be any.
-_MADE_AT = ((TASK, "hubapi.com", "task|engagement"), (TASK, "hubspot.com", "task|engagement|webhook"), (MESSAGE, "slack.com", "chat|services|triggers|workflows|files"), (ENROLL, "lemlist.com", "lead"))
+_MADE_AT = ((TASK, "hubapi.com", "task|0-27|engagement|automation|webhook"), (TASK, "hubspot.com", "task|engagement|automation|webhook"), (MESSAGE, "slack.com", "chat|services|triggers|workflows|files"), (ENROLL, "lemlist.com", "lead"))
+
+
+_ONLY_TEXT = ("chainllm", "chainsummarization", "chainretrievalqa", "informationextractor", "textclassifier", "sentimentanalysis")        # a model without tools
 
 
 def _makes(node: dict) -> frozenset[str]:
@@ -205,7 +208,8 @@ def _makes(node: dict) -> frozenset[str]:
     kind, p, every = _kind(node), _parameters(node), frozenset(CREATES)
     what, how = str(p.get("resource") or ""), str(p.get("operation") or "")
     if kind == "hubspot":
-        return frozenset({TASK}) if what in ("engagement", "task") or what.startswith("=") else frozenset()
+        sort = str(p.get("type") or "")                 # of an engagement: a call, an email and a meeting are no task
+        return frozenset({TASK}) if what == "task" or what == "engagement" and (sort in ("", "task") or sort.startswith("=")) or what.startswith("=") else frozenset()
     if kind == "slack":
         return frozenset({MESSAGE}) if what in ("", "message") and how not in ("search", "getPermalink", "delete") or what.startswith("=") else frozenset()
     if kind == "lemlist":
@@ -221,30 +225,122 @@ def _makes(node: dict) -> frozenset[str]:
     if kind in ("executeWorkflow", "executeCommand", "ssh"):
         return every
     own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
+    if own.rpartition(".")[2] in _ONLY_TEXT and "langchain" in own:
+        return frozenset()
     return every if "langchain" in own else frozenset(made for made, of in ((TASK, "hubspot"), (MESSAGE, "slack"), (ENROLL, "lemlist")) if of in own) if not kind else frozenset()
 
 
-def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], steps: dict[str, Step]) -> dict[str, dict[str, frozenset[str]]]:
-    """Where the workflow handles a failure itself. Such a way can have made the task, or sent the message, in other words than the
-    policy says. It begins at the error output of the step, or at one output of a later IF that not everything goes through."""
+def _error_way(node: dict, ways: list[list[str]]) -> int | None:
+    """The output for what failed. It is the last one."""
+    own = node.get("onError") == "continueErrorOutput" or _kind(node) in ("httpRequest", *_WRITERS, "lemlist", *_OPAQUE)       # these have one output of their own
+    return len(ways) - 1 if len(ways) > 1 and own else None
+
+
+def _chooses(node: dict, ways: list[list[str]]) -> bool:
+    """Does it hand an item on over one of its outputs only? `ways` without that for errors."""
+    return _kind(node) in ("if", "switch", "filter") or sum(bool(w) for w in ways) > 1 and _kind(node) != "splitInBatches"
+
+
+def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]]) -> dict[str, set[str]]:
+    """node -> what follows it when nothing fails, whichever way an item takes there."""
+    names = sorted({*normal, *(x for ways in normal.values() for w in ways for x in w)})
+    bit = {n: 1 << i for i, n in enumerate(names)}
+    after, changed = dict.fromkeys(names, 0), True
+    while changed:
+        changed = False
+        for n in reversed(names):
+            each = [0] * sum(bool(w) for w in normal.get(n, ()))
+            for i, w in enumerate(w for w in normal.get(n, ()) if w):
+                for x in w:
+                    each[i] |= bit[x] | after[x]
+            new = 0
+            if _chooses(nodes.get(n, {}), normal.get(n, [])):
+                new = each[0] if len(each) > 1 else 0
+                for e in each[1:]:
+                    new &= e
+            else:
+                for e in each:
+                    new |= e
+            if new != after[n]:
+                after[n], changed = new, True
+    return {n: {m for m in names if after[n] & bit[m]} for n in names}
+
+
+def _taken(links: dict[str, list[list[str]]], runs: dict) -> dict[tuple[str, int], list[tuple[int, tuple[str, int]]]]:
+    """run -> the runs that got something from it, and over which output, as n8n noted it."""
+    out: dict[tuple[str, int], list[tuple[int, tuple[str, int]]]] = {}
+    feeds: dict[str, list[tuple[str, int]]] = {}
+    for a, ways in links.items():
+        for o, w in enumerate(ways):
+            for b in w:
+                feeds.setdefault(b, []).append((a, o))
+    for b, rows in runs.items():
+        for r, run in enumerate(rows or []):
+            named = [(str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), s.get("previousNodeRun")) for s in run.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            for a, o, n in named or [(a, o, None) for a, o in feeds.get(b, [])]:                 # after a crash n8n does not name it: any that leads there
+                before = runs.get(a) or []
+                for k in [n] if isinstance(n, int) and 0 <= n < len(before) else range(len(before)):
+                    if _put_out({a: [before[k]]}, a, o) != 0:
+                        out.setdefault((a, k), []).append((o, (b, r)))
+    return out
+
+
+def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: dict, steps: dict[str, Step]) -> dict[str, dict[str, frozenset[str]]]:
+    """step -> the steps that the workflow went to instead of it, because something failed. Such a way can have made the task, or sent the
+    message, in other words than the policy says. It begins at an error output, or at one output of an IF behind a failure.
+
+    By the way that n8n noted, and not by the drawing alone: in a loop, and with one handler for several steps, everything leads everywhere."""
+    failed = [n for n, s in steps.items() if n in nodes and s.state != REPORTED_SUCCESS]
+    if not failed:
+        return {}
+    taken = _taken(links, runs)
+    normal = {n: [w for i, w in enumerate(ways) if i != _error_way(nodes.get(n, {}), ways)] for n, ways in links.items()}
+    always = _always(nodes, normal)
+
+    gave = {x: [y for _, y in to] for x, to in taken.items()}
+    got: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for x, to in gave.items():
+        for y in to:
+            got.setdefault(y, []).append(x)
+
+    def reached(start: Iterable[tuple[str, int]], along: dict[tuple[str, int], list[tuple[str, int]]]) -> set[str]:
+        seen, queue = set(), list(start)
+        while queue:
+            x = queue.pop()
+            if x not in seen:
+                seen.add(x)
+                queue += along.get(x, ())
+        return {n for n, _ in seen}
+
+    def way(at: str, output: int) -> set[str]:
+        return reached([y for r in range(len(runs.get(at) or ())) for o, y in taken.get((at, r), ()) if o == output], gave)
+
+    def next_to(n: str, along: dict[tuple[str, int], list[tuple[str, int]]]) -> list[tuple[str, int]]:
+        return [y for r in range(len(runs.get(n) or ())) for y in along.get((n, r), ())]
+
+    behind = {n: reached(next_to(n, gave), gave) for n in failed}
+    begins: dict[str, set[str]] = {}                 # where such a way begins -> the steps on it that this did not go to anyway
+    for n in failed:
+        error = _error_way(nodes[n], links.get(n, []))
+        if error is not None:
+            begins[n] = way(n, error) - {x for w in normal[n] for y in w for x in (y, *always[y])} - {n}
+    for b in set().union(*behind.values()) & set(nodes):
+        if _chooses(nodes[b], normal.get(b, [])):
+            begins[b] = begins.get(b, set()) | set().union(*(way(b, o) for o in range(len(links.get(b, []))))) - always.get(b, set()) - {b}
+    makes = {n: _makes(nodes[n]) for on in begins.values() for n in on if n in nodes}
+    later: dict[str, set[str]] = {}                 # a way that would have come to a step later stands in front of it, and is not instead of it
+    for n in makes:
+        led = reached(next_to(n, got), got) - {n}   # not once more through what led here: that is the next round of a loop
+        later[n] = _behind({a: w for a, w in normal.items() if a not in led}, [x for w in normal.get(n, []) for x in w])
     out: dict[str, dict[str, frozenset[str]]] = {}
-    for name, step in steps.items():
-        node = nodes.get(name)
-        if node is None or step.state == REPORTED_SUCCESS:
-            continue
-        ways, after = links.get(name, []), _behind(links, [x for nexts in links.get(name, []) for x in nexts])
-        only: set[str] = set()
-        if len(ways) > 1 and (node.get("onError") == "continueErrorOutput" or _kind(node) in ("httpRequest", *_WRITERS, "lemlist", *_OPAQUE)):       # these have one output of their own
-            only |= _behind(links, ways[-1]) - _behind(links, [x for nexts in ways[:-1] for x in nexts])
-        for b in after:
-            if _kind(nodes.get(b, {})) in ("if", "switch", "filter"):
-                each = [_behind(links, nexts) for nexts in links.get(b, []) if nexts]
-                only |= set().union(*each) - (set.intersection(*each) if len(each) > 1 else set())
-        found = {n: _makes(nodes[n]) for n in only if n in nodes and n != name}
-        for s in {name} | after:
-            for n, makes in found.items():
-                if n != s:
-                    out.setdefault(s, {})[n] = makes
+    for f in failed:
+        others = {n for b, on in begins.items() if b == f or b in behind[f] for n in on if n in makes and n != f}
+        if others:
+            out.setdefault(f, {}).update({n: makes[n] for n in others})
+        missed = _behind(links, [x for w in links.get(f, []) for x in w]) - set(steps) if others else set()
+        for n in others:
+            for s in missed - later[n]:
+                out.setdefault(s, {})[n] = makes[n]
     return out
 
 
@@ -463,7 +559,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
-        ex.instead = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), ex.steps)
+        ex.instead = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps)
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
         for n in nodes:

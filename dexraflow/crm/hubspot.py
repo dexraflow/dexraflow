@@ -111,8 +111,9 @@ class HubSpotCRM(CRM):
         clearly did not act on it."""
         # The message never holds the request address: its path can carry a record id.
         where, host = f"{method} {url.split('?')[0]}", urlsplit(url).netloc or "api.hubapi.com"
+        timeout = self._timeout if repeatable and method == "GET" else (min(http.CONNECT, self._timeout), self._timeout)
         try:
-            r = http.send(lambda: self._s.request(method, url, timeout=self._timeout, **{"allow_redirects": False, **kw}), repeatable=repeatable,
+            r = http.send(lambda: self._s.request(method, url, timeout=timeout, **{"allow_redirects": False, **kw}), repeatable=repeatable,
                           attempts=attempts)
         except http.Unreachable as e:
             err = HubSpotError(f"Could not reach HubSpot at {host} ({e.reason})")

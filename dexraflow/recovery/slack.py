@@ -102,7 +102,7 @@ class SlackChannels(MessageDestination):
         if not re.fullmatch(r"[!-~]+", self._token):          # requests would repeat it in its error
             raise DestinationError(AUTH, "SLACK_BOT_TOKEN has characters that do not belong in a token", code="DX208")
         try:
-            r = http.send(lambda: self._s.request(method, f"{API}/{name}", headers={"Authorization": f"Bearer {self._token}"}, timeout=http.TIMEOUT,
+            r = http.send(lambda: self._s.request(method, f"{API}/{name}", headers={"Authorization": f"Bearer {self._token}"}, timeout=(http.CONNECT, http.TIMEOUT) if write else http.TIMEOUT,
                                                   allow_redirects=False, **kw), repeatable=not write, attempts=1 if write else http.ATTEMPTS)
         except http.Unreachable as e:
             raise DestinationError(UNAVAILABLE, f"Slack could not be reached ({e.reason})", e.ambiguous, "DX501") from e

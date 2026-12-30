@@ -1,0 +1,159 @@
+"""A workflow that handles a failure itself, in the shapes that people build. Whoever got a task on such a way gets no second one from Dexraflow.
+And the other way round: what only stands near a failure must not stop a recovery."""
+import time
+
+import pytest
+from n8n_flow import NEW, ON, OUT, OWNER, STEPS, TASK_STEP, TASKS, UPDATE, Sim, qualification
+
+from dexraflow.recovery.model import INCOMPLETE, TASK, UNKNOWN
+from dexraflow.recovery.n8n import _instead, _links, _step, normalize
+
+AI = "@n8n/n8n-nodes-langchain."
+HOOK = {"method": "POST", "url": "https://hooks.example.com/x"}
+
+
+def line(s, *more):
+    return s.link("Score lead", *STEPS, *more)
+
+
+def in_a_loop(s, *after):
+    return s.node("Loop", "splitInBatches").link("Score lead", "Loop").link("Loop", NEW, out=1).link(*STEPS, *after)
+
+
+def straight(s):
+    line(s).link(TASK_STEP, "Fallback", out=1)
+
+
+def loop(s):
+    in_a_loop(s, "Loop").link(TASK_STEP, "Fallback", out=1).link("Fallback", "Loop")
+
+
+def loop_with_a_step_of_its_own(s):
+    in_a_loop(s, "Fine", "Loop").node("Fine", "set").link(TASK_STEP, "Fallback", out=1).link("Fallback", "Loop")
+
+
+def loop_with_an_if(s):
+    in_a_loop(s, "Failed?", "Fallback", "Loop").link("Failed?", "Loop", out=1)
+
+
+def loop_with_a_dead_end(s):
+    in_a_loop(s, "Failed?", "Fallback").link("Failed?", "Loop", out=1)
+
+
+def one_handler_for_two_steps(s):
+    line(s, "Notify", "Done").node("Notify", "httpRequest", None, HOOK, onError=OUT).node("Done", "set").link(TASK_STEP, "Fallback", out=1).link("Notify", "Fallback", out=1)
+
+
+def one_handler_for_two_ifs(s):
+    line(s, "Failed?", "Fallback").node("Hot?", "if").node("Tell", "set").link("Failed?", "Hot?", out=1).link("Hot?", "Tell").link("Hot?", "Fallback", out=1)
+
+
+def a_merge_behind_both_ways(s):
+    line(s, "End").node("End", "set").link(TASK_STEP, "Fallback", out=1).link("Fallback", "End")
+
+
+def switch_and_wait(s):
+    line(s, "Which?", "Fine").node("Which?", "switch", lambda i, item: (2 if item.get("error") else 0, item)).node("Fine", "set").node("Wait", "wait", None, {"amount": 1, "unit": "minutes"})
+    s.link("Which?", "Wait", out=2).link("Wait", "Fallback")
+
+
+def only_the_failed(s):
+    line(s, "Only failed", "Fallback").node("Only failed", "filter", lambda i, item: (0, item) if item.get("error") else None)
+
+
+def try_again_and_then(s):
+    tries = []
+    line(s).node("Tries?", "if", lambda i, item: (0 if len(tries) < 2 and not tries.append(1) else 1, item)).node("Wait", "wait", None, {"amount": 1, "unit": "minutes"})
+    s.link(TASK_STEP, "Tries?", out=1).link("Tries?", "Wait", TASK_STEP).link("Tries?", "Fallback", out=1)
+
+
+def a_code_node_between(s):
+    line(s).node("Say", "code").link(TASK_STEP, "Say", out=1).link("Say", "Fallback")
+
+
+SHAPES = [(straight, OUT), (loop, OUT), (loop_with_a_step_of_its_own, OUT), (loop_with_an_if, ON), (loop_with_a_dead_end, ON), (one_handler_for_two_steps, OUT), (one_handler_for_two_ifs, ON),
+          (a_merge_behind_both_ways, OUT), (switch_and_wait, ON), (only_the_failed, ON), (try_again_and_then, OUT), (a_code_node_between, OUT)]
+
+
+def tasks(w, position=None):
+    return [f for r in w.survey() for f in r.findings if f.kind == TASK and position in (None, r.execution.position or 1)]
+
+
+def propose(w):
+    many = w.batches(writes=False)
+    rows = many.engine.survey(w.policy, "7001")
+    return many.propose(w.policy, rows)[0] if len(rows) > 1 else many.engine.plan(w.policy, "7001")[0]
+
+
+@pytest.mark.parametrize("several", [True, False])
+@pytest.mark.parametrize("build, on", SHAPES, ids=lambda x: getattr(x, "__name__", ""))
+def test_who_got_a_task_on_another_way_gets_no_second_one(tmp_path, build, on, several):
+    lead = 2 if several else 1
+    w = qualification(tmp_path, build, on, bad=(lead,), several=several)
+    assert len(w.hubspot.tasks) == lead
+    f, = tasks(w, lead)
+    assert f.verification == UNKNOWN and f.human_required and not f.recoverable
+    assert "'Fallback'" in f.reason or build is try_again_and_then            # there it is told before that the step ran several times
+    assert not propose(w)
+
+
+@pytest.mark.parametrize("url", ["https://api.hubapi.com/crm/v3/objects/0-27", "https://api-na1.hubapi.com/automation/v4/webhook-triggers/4242/abc", "https://api.hubapi.com/crm/v3/objects/tasks/batch/create"])
+def test_every_address_that_makes_a_task_counts(tmp_path, url):
+    assert not tasks(qualification(tmp_path, straight, fallback={"method": "POST", "url": url}), 2)[0].recoverable
+
+
+@pytest.mark.parametrize("kind, parameters", [
+    ("set", {}), (AI + "chainLlm", {}), (AI + "openAi", {"resource": "text"}), (AI + "agent", {}), (AI + "informationExtractor", {}), ("executeWorkflow", {}),
+    ("hubspot", {"resource": "engagement", "type": "call"}), ("httpRequest", {"method": "POST", "url": "={{ $env.API }}/score"})])
+def test_what_stands_in_front_of_the_step_is_not_instead_of_it(tmp_path, kind, parameters):
+    """The enrichment found nothing, the lead was qualified all the same, and then HubSpot refused the task. Nothing else can have made it."""
+    def build(s):
+        s.node("Enrich", "httpRequest", lambda i, item: (0, {**item, "error": {"message": "Not found", "httpCode": "404"}}), {"method": "GET", "url": "https://enrich.example.com"}, onError=ON)
+        s.node("Qualified?", "if").node("Write the opener", kind, None, parameters).link("Score lead", "Enrich", "Qualified?", "Write the opener", *STEPS)
+    w = qualification(tmp_path, build, on="", bad=(1,), several=False)
+    f, = tasks(w)
+    assert f.verification == INCOMPLETE and f.recoverable and not any("another way" in e for e in f.evidence)
+
+
+@pytest.mark.parametrize("kind", [AI + "chainLlm", AI + "textClassifier", AI + "informationExtractor"])
+def test_a_model_without_tools_makes_no_task(tmp_path, kind):
+    w = qualification(tmp_path, lambda s: line(s).node("Explain", kind).link(TASK_STEP, "Explain", out=1))
+    assert tasks(w, 2)[0].recoverable
+
+
+def test_a_call_that_is_logged_is_no_task(tmp_path):
+    w = qualification(tmp_path, lambda s: line(s).node("Log a call", "hubspot", None, {"resource": "engagement", "type": "call"}).link(TASK_STEP, "Log a call", out=1))
+    assert tasks(w, 2)[0].recoverable
+
+
+def test_the_steps_after_a_failure_that_come_anyway_are_not_another_way(tmp_path):
+    """Whatever the IF says, both of its ways lead to the sub-workflow."""
+    def build(s):
+        line(s, "Failed?", "Log", "Report").node("Log", "set", lambda i, item: (0, {"text": "noted"})).node("Report", "executeWorkflow").link("Failed?", "Report", out=1)
+    f, = tasks(qualification(tmp_path, build, ON), 2)
+    assert f.recoverable and any("'Log'" in e and "'Report'" not in e for e in f.evidence)
+
+
+def test_a_large_workflow_in_which_all_failed_is_read_in_seconds():
+    s = Sim()
+    names = [f"n{i}" for i in range(300)]
+    for i, name in enumerate(names):
+        s.node(name, "if" if i % 3 == 0 else "httpRequest", None, TASKS, onError=ON)
+    for i, name in enumerate(names):
+        s.link(name, names[(i + 1) % 300], names[(i * 7) % 300])
+        s.link(name, names[(i * 13 + 5) % 300], names[i // 2], out=1)
+    runs = {b: [{"executionStatus": "error", "error": {"message": "no"}, "startTime": 1, "source": [{"previousNode": a, "previousNodeOutput": o, "previousNodeRun": 0}], "data": {"main": [[{"json": {}}]] * 2}}]
+            for a in names for o, w in enumerate(s.links[a]["main"]) for b in (x["node"] for x in w)}
+    began = time.monotonic()
+    assert _instead({n["name"]: n for n in s.nodes}, _links({"connections": s.links}), runs, {n: _step(n, r) for n, r in runs.items()})
+    assert time.monotonic() - began < 8
+
+
+@pytest.mark.parametrize("source", [[], [None], [{}], [{"previousNode": "gone"}], [{"previousNode": TASK_STEP, "previousNodeRun": 99}]])
+def test_a_record_that_does_not_say_where_it_came_from(tmp_path, source):
+    """After a crash n8n leaves it out. Then every way that leads there counts."""
+    w = qualification(tmp_path, straight, bad=(1,), several=False)
+    raw = w.n8n.executions["7001"]
+    raw["data"]["resultData"]["runData"]["Fallback"][0]["source"] = source
+    e = normalize(raw, "n8n.example.com", one=True)
+    assert e.readable and (source not in ([], [None], [{}]) or set(e.instead[TASK_STEP]) == {"Fallback"})

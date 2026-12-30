@@ -66,7 +66,7 @@ class LemlistCampaigns(OutreachDestination):
         if not re.fullmatch(r"[!-~]+", self._key):
             raise DestinationError(AUTH, "LEMLIST_API_KEY has characters that do not belong in a key", code="DX209")
         try:
-            r = http.send(lambda: self._s.request(method, f"{API}{path}", auth=("", self._key), headers={"Accept": "application/json"}, timeout=http.TIMEOUT,
+            r = http.send(lambda: self._s.request(method, f"{API}{path}", auth=("", self._key), headers={"Accept": "application/json"}, timeout=(http.CONNECT, http.TIMEOUT) if write else http.TIMEOUT,
                                                   allow_redirects=False, **kw), repeatable=not write, attempts=1 if write else http.ATTEMPTS)
         except http.Unreachable as e:
             raise DestinationError(UNAVAILABLE, f"lemlist could not be reached ({e.reason})", e.ambiguous, "DX501") from e

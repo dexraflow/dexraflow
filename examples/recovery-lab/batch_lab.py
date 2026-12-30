@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -36,7 +36,7 @@ import requests
 
 import dexraflow
 from dexraflow.crm.hubspot import API
-from lab import COMPANY, STEPS, SUBJECT, TITLE, only_a_test_account
+from lab import COMPANY, STEPS, SUBJECT, TITLE, Listening, only_a_test_account
 from lemlist_lab import ADD, LIST, LemlistLab, must, only_an_allowed_campaign
 from slack_lab import TELL, TEXT, SlackLab, only_an_allowed_channel
 from three_lab import EVERYTHING
@@ -116,7 +116,7 @@ class Front:
                 self.end_headers()
                 self.wfile.write(body)
             do_GET = do_POST = do_PATCH = answer
-        self.server = ThreadingHTTPServer(("127.0.0.1", FRONT), Handler)
+        self.server = Listening(("127.0.0.1", FRONT), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

@@ -21,6 +21,7 @@ import requests
 ATTEMPTS = 4
 MAX_WAIT = 60.0          # never wait longer than this for one retry, whatever the hint says
 TIMEOUT = 30             # seconds, for any call that does not set its own
+CONNECT = 5              # and for each step of making a connection for a write: what was checked right before it must not grow old meanwhile
 limited_at: float | None = None      # when a service last answered 429, by time.monotonic(). Who asks several things at once then stops doing so
 
 

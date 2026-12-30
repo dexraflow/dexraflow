@@ -439,7 +439,7 @@ class RecoveryEngine:
             if self.clock() < until:
                 f.wait_until = until
                 return UNKNOWN, "an earlier write by Dexraflow may still be on its way. Look again after the settle time", c.TRANSIENT
-        if len(tried) >= policy.max_attempts:
+        if self.ledger.used_up(tried) >= policy.max_attempts:
             return UNKNOWN, f"the policy allows {policy.max_attempts} attempt(s), and they are used up", c.UNSUPPORTED
         return None
 
@@ -1135,7 +1135,7 @@ class RecoveryEngine:
                 return "failed", "the approval expired before it was written", wrote
             if doubt:
                 return "failed", f"stopped before writing: its approval does not count any more: {doubt}", wrote
-            tried = len(self.ledger.attempts(a["key"]))
+            tried = self.ledger.used_up(self.ledger.attempts(a["key"]))
             if tried >= policy.max_attempts:
                 return "failed", f"the policy allows {policy.max_attempts} attempt(s), and they are used up", wrote
             try:
@@ -1150,15 +1150,15 @@ class RecoveryEngine:
             try:                                            # the notes can have taken seconds, and somebody can have cancelled it in them
                 over = self.still(plan["id"]) if self.still else ""
             except DexraflowError as e:
-                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why="the approval could not be checked in the last moment, so it was not sent")
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why="the approval could not be checked in the last moment, so it was not sent")
                 raise _NotNow(str(e)) from e
             if over:
-                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=f"not sent: {over}")
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=f"not sent: {over}")
                 return "failed", f"stopped before writing: its approval does not count any more: {over}", wrote
             now = self.clock()                              # a slow disk, or a computer that slept: what was seen may be old by now
             if now - self._seen > LATE or now >= parse_ts(plan["approval"]["expires_at"]):
                 late = "too much time went by between the last look and the request, so it was not sent"
-                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=late)
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=late)
                 raise _NotNow(late)
             wrote, reference = True, ""
             try:

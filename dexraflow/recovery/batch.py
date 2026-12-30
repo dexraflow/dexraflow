@@ -76,8 +76,9 @@ class Batches:
 
     def written(self, plans: list[dict]) -> dict[int, list[str]]:
         """What was written and read back for a plan that did not end well."""
-        return {p["id"]: [a["label"] for a in p["body"].get("actions", []) if (self.ledger.operation(a["key"]) or {}).get("recovery") == RECOVERED
-                          and any(x["plan"] == p["id"] and x["result"] == L.ACCEPTED for x in self.ledger.attempts(a["key"]))]
+        def by(key: str) -> int | None:         # the last one that was not refused. A lost answer stays `uncertain`, also when it was found later
+            return next((x["plan"] for x in reversed(self.ledger.attempts(key)) if x["result"] != L.NOT_APPLIED), None)
+        return {p["id"]: [a["label"] for a in p["body"].get("actions", []) if (self.ledger.operation(a["key"]) or {}).get("recovery") == RECOVERED and by(a["key"]) == p["id"]]
                 for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPLYING) and not p["body"].get("purged")}
 
     def _turn(self, plan: dict) -> int:

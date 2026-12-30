@@ -585,14 +585,22 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
     if a.dry_run:
         rows = many.check(n, a.max_leads)
         bad = [r for r in rows if r["problem"]]
+        now = many.plans(batch)
+        ended = {p["status"] for p in now} - {*OK, L.REJECTED, L.CANCELLED}
+        closed = not ended & {L.WAITING, L.APPROVED, L.APPLYING}         # nothing to try: how the batch stands, as `apply` says it
         if a.json:
-            out(json.dumps({"batch": f"RB-{n}", "dry_run": True, "write_permission_checked": False, "would_write": sum(not r["problem"] and any(x["state"] == "ready" for x in r["actions"]) for r in rows), "leads": rows}, indent=2))
+            out(json.dumps({"batch": f"RB-{n}", "dry_run": True, "progress": progress(now), "write_permission_checked": False, "would_write": sum(not r["problem"] and any(x["state"] == "ready" for x in r["actions"]) for r in rows), "leads": rows}, indent=2))
+        elif closed:
+            out(ui.verdict(f"Dry run of RB-{n}: nothing is open. {_stand(now)}.", ui.WARN if ended else ui.GOOD))
+            out("Nothing was written.")
         else:
             out(ui.verdict(f"Dry run of RB-{n}: {len(rows) - len(bad)} of {ui.plural(len(rows), 'open plan')} would be applied.", ui.WARN if bad else ui.GOOD))
             for r in bad:
                 out(f"  RP-{r['plan']}, contact {r['contact']}: {text(r['problem'], 600)}")
             out("Nothing was written. Whether the key may write was not checked.")
-        return EXIT_UNSURE if bad else 0
+        if closed and ended - {L.UNRESOLVED}:
+            return 1
+        return EXIT_UNSURE if bad or closed and ended else 0
 
     def tell(r: dict) -> None:
         good, unsure = r["status"] in OK, r["status"] in (L.UNRESOLVED, L.APPLYING)

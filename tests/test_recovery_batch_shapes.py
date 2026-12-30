@@ -15,7 +15,7 @@ from dexraflow.recovery.batch import FINE, TO_RECOVER, UNSURE, state_of
 from dexraflow.recovery.items import addresses, split
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, MESSAGE, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE
 from dexraflow.recovery.n8n import normalize
-from dexraflow.testing.recovery_sim import BEFORE, CRASH, Crash, FakeResponse, Fault
+from dexraflow.testing.recovery_sim import AFTER, BEFORE, CRASH, Crash, FakeResponse, Fault
 
 NEW, UPD, OWN, TSK = STEPS
 FOUR = [lead(i) for i in range(1, 5)]
@@ -512,6 +512,113 @@ def test_a_refused_item_is_not_a_leads_only_one_when_others_cannot_be_placed(w):
     assert not any(t.recoverable for t in tasks(w.survey()).values())
 
 
+# ---------------------------------------------------------------- what is known of a lead is not given up
+def rounds(size, last, n=8, refused=(3,), stop=0, crash=0):
+    """Get leads -> Split leads -> Loop -> the four steps -> Last -> Loop. In round `stop` n8n stopped, in round `crash` it crashed, both at the update."""
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Loop", "splitInBatches"), *((s, "httpRequest") for s in STEPS), ("Last", last))
+    f.link("Webhook", "Split leads", "Loop").link("Loop", NEW, output=1).link(*STEPS, "Last", "Loop")
+    leads, done = [lead(i) for i in range(1, n + 1)], []
+    f.ran("Webhook", [{}]).ran("Split leads", leads, "Webhook", pairs=[{"item": 0}] * n)
+    for r, first in enumerate(range(0, n, size)):
+        mine = range(first, min(n, first + size))
+        ids = [{"id": str(1001 + i)} for i in mine]
+        f.ran("Loop", [leads[i] for i in mine], "Last" if r else "Split leads", max(0, r - 1), on=1, pairs=[{"item": i, "sourceOverwrite": {"previousNode": "Split leads"}} for i in mine])
+        f.ran(NEW, ids, "Loop", r, 1)
+        if r + 1 == stop:
+            return f.fails(UPD, NEW, 0, r), done
+        if r + 1 == crash:
+            return crashed(f, UPD), done
+        f.ran(UPD, [{"error": REFUSED} if i + 1 in refused else {"id": str(1001 + i)} for i in mine], NEW, r).ran(OWN, ids, UPD, r).ran(TSK, [{"id": "t"}] * len(ids), OWN, r)
+        f.ran("Last", [{"ok": 1}] * len(ids), TSK, r)
+        done += [i + 1 for i in mine]
+    return f.ran("Loop", [{"ok": 1}] * n, "Last", r, pairs="none"), done
+
+
+def crashed(f, step):
+    """As a real n8n records it with "Save execution progress": without the step before."""
+    f.ran(step, None, executionStatus="crashed", error={"message": "Execution stopped at this node", "name": "NodeCrashedError"})
+    f.data[step][-1]["source"] = [None]
+    return f
+
+
+def looped(w, flow, done, n, status, refused=()):
+    w.edit("source: Score lead", "source: Split leads")
+    flow.into(w, n)
+    w.n8n.executions["7001"] = flow.raw(status=status)
+    for i in done:
+        w.write(i, lead(i), [s for s in STEPS if s != UPD or i not in refused])
+
+
+@pytest.mark.parametrize("said", [{"payload": {"properties": {"firstname": "x"}}}, None])
+@pytest.mark.parametrize("then", ["wait", "set"])
+def test_a_lead_the_next_step_names_again_is_known_from_there_on(w, said, then):
+    """A Code step builds the body of the request, and what follows cannot be placed until HubSpot answers with the address."""
+    w.edit("source: Score lead", "source: Split leads")
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Build body", "code"), ("Then", then), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Split leads", "Build body", "Then", *STEPS)
+    out = [said or {"payload": {"properties": {"email": x["email"]}}} for x in FOUR]
+    f.ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Build body", out, "Split leads").ran("Then", out, "Build body")
+    f.ran(NEW, [{**i, "properties": {"email": x["email"]}} for i, x in zip(IDS, FOUR)], "Then").fails(UPD, NEW, 0).into(w)
+    heal(w)
+    assert [w.whole(i) for i in range(1, 5)] == [True] * 4
+
+
+@pytest.mark.parametrize("last", ["code", "googleSheets", "set"])
+def test_a_loop_whose_last_step_says_nothing_about_the_leads_does_not_hide_them(w, last):
+    looped(w, *rounds(2, last), 8, "success", (3,))
+    assert [state_of(r) for r in w.survey()] == [FINE] * 2 + [TO_RECOVER] + [FINE] * 5
+    heal(w)
+    assert [w.whole(i) for i in range(1, 9)] == [True] * 8
+
+
+def test_the_leads_of_a_finished_round_stay_complete_when_a_later_round_stops(w):
+    looped(w, *rounds(2, "code", 6, (), stop=2), 6, "error")
+    assert [state_of(r) for r in w.survey()][:2] == [FINE] * 2
+
+
+@pytest.mark.parametrize("at", [UPD, OWN])
+def test_after_a_crash_each_lead_is_recovered_although_n8n_does_not_name_the_step_before(w, at):
+    w.edit("source: Score lead", "source: Split leads")
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
+    crashed(f.ran(UPD, IDS, NEW) if at == OWN else f, at).into(w)
+    w.n8n.executions["7001"] = f.raw(status="crashed")
+    heal(w)
+    assert values(w, "hubspot_owner_id") == ["101"] * 4 and not w.hubspot.tasks          # a task may have been made before the crash was saved
+
+
+def test_after_a_crash_in_a_later_round_its_leads_are_recovered(w):
+    looped(w, *rounds(2, "set", 6, (), crash=2), 6, "crashed")
+    assert [state_of(r) for r in w.survey()][:2] == [FINE] * 2 and [r.findings[0].recoverable for r in w.survey()] == [False, False, True, True, False, False]
+
+
+@pytest.mark.parametrize("n, found", [(1, True), (3, False)])
+def test_a_list_step_in_a_loop_over_one_lead_is_a_list_of_one(w, n, found):
+    w.edit("lead: Split leads", "lead: Score lead")
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Loop", "splitInBatches"), ("Score lead", "set"), *((s, "httpRequest") for s in STEPS))
+    f.link("Webhook", "Split leads", "Loop").link("Loop", "Score lead", output=1).link("Score lead", *STEPS, "Loop")
+    f.ran("Webhook", [{}]).ran("Split leads", FOUR[:n], "Webhook", pairs=[{"item": 0}] * n).ran("Loop", FOUR[:1], "Split leads", on=1).ran("Score lead", FOUR[:1], "Loop", output=1)
+    f.ran(NEW, IDS[:1], "Score lead").fails(UPD, NEW, 0).into(w)
+    assert any(x.recoverable for r in w.survey() for x in r.findings) is found
+
+
+def test_a_first_page_with_one_lead_is_not_the_whole_list(w):
+    """The same loop, made with an If: here n8n's record does not say that no other page comes."""
+    w.edit("lead: Split leads", "lead: Score lead")
+    f = Flow(("Webhook", "webhook"), ("Get page", "set"), ("Score lead", "splitOut"), *((s, "httpRequest") for s in STEPS), ("More", "if")).link("Webhook", "Get page", "Score lead", *STEPS, "More", "Get page")
+    f.ran("Webhook", [{}]).ran("Get page", [{"next": 2}], "Webhook").ran("Score lead", FOUR[:1], "Get page").ran(NEW, IDS[:1], "Score lead").fails(UPD, NEW, 0).into(w)
+    assert not any(x.recoverable for r in w.survey() for x in r.findings)
+
+
+@pytest.mark.parametrize("n", [4, 1])
+def test_a_retry_with_a_step_that_was_added_since_has_its_list(w, n):
+    """The runs before the failed step are from before the change, and name another way than the workflow has now."""
+    w.edit("source: Score lead", "source: Split leads")
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Check input", "set"), *((s, "httpRequest") for s in STEPS)).link("Webhook", "Check input", "Split leads", *STEPS)
+    f.ran("Webhook", [{}]).ran("Split leads", FOUR[:n], "Webhook", pairs=[{"item": 0}] * n).ran(NEW, IDS[:n], "Split leads").fails(UPD, NEW, 0).into(w)
+    heal(w)
+    assert [w.whole(i) for i in range(1, n + 1)] == [True] * n
+
+
 # ---------------------------------------------------------------- other runs, and other leads of the same run
 def known_or_new(leads, new):
     """New leads go to 'Create contact', known ones to 'Known contact'. It stops at the update of the first way."""
@@ -581,6 +688,72 @@ def test_a_retried_batch_from_before_the_window_is_not_read_again_for_every_lead
     assert reads[0] == reads[1]
 
 
+def older_batch(w, answers):
+    """Two days ago leads 1 to 3 were on the list, and this is what lemlist answered. Now leads 3 and 4 did not get that far."""
+    old = w.batch(3, eid="6001", fails=(1,), at=TSK, goes_on=True, wrote=[], started=T0 - timedelta(days=2))
+    old["data"]["resultData"]["runData"][TSK][0]["data"]["main"][0] = [{"json": x, "pairedItem": {"item": i}} for i, x in enumerate(answers)]
+    w.batch(leads=[lead(3), lead(4)], fails=(1,), wrote=[])
+    for eid in ("6001", "7001"):
+        rename(w, eid, TSK, w.policy.enrollment.step)
+    return w.survey()[0].findings[-1]
+
+
+def added(i, campaign="cam_A1B2C3D4E5F6G7H8I"):
+    return {"_id": f"lea_{i}", "campaignId": campaign, "email": f"lead{i}@example.com"}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_an_older_batch_that_added_others_did_not_add_this_lead(tmp_path, nested):
+    for n, answers in enumerate(([added(1), added(2)], [added(i, "cam_OTHER") for i in (1, 2, 3)])):
+        (tmp_path / str(n)).mkdir()
+        f = older_batch(BatchWorld(tmp_path / str(n), "lemlist-enrollment.yaml"), [{"body": x, "headers": {}, "statusCode": 200} if nested else x for x in answers])
+        assert f.recoverable and "added this lead" not in f.reason
+
+
+def said_no(status, message="refused"):
+    return {"error": {"message": f"{status} - {message}", "name": "AxiosError", "status": status}}
+
+
+@pytest.mark.parametrize("answers, named", [
+    ([said_no(400)] * 3, False), ([said_no(429)] * 3, False), ([added(1), said_no(400), said_no(400)], False),
+    ([said_no(400), said_no(400), said_no(500)], True), ([said_no(400), said_no(400), said_no(408)], True), ([said_no(400), {"ok": 1}, {"ok": 1}], True),
+    ([said_no(400), said_no(400), said_no(409, "Lead already in the campaign")], True)])
+def test_an_older_batch_is_named_only_when_it_may_have_added_the_lead(tmp_path, answers, named):
+    f = older_batch(BatchWorld(tmp_path, "lemlist-enrollment.yaml"), answers)
+    assert any("may have added this lead" in x for x in f.evidence) is named and f.recoverable
+
+
+@pytest.mark.parametrize("size", [1, 50])
+def test_a_policy_for_one_lead_says_what_it_said_before_there_were_batches(tmp_path, size):
+    w = BatchWorld(tmp_path, "lemlist-enrollment.yaml", size)
+    w.batch(3, fails=(1,), at=TSK, wrote=[], started=T0 - M(60))
+    w.batch(leads=[lead(3)], eid="7002", fails=(1,), wrote=[])
+    for eid in ("7001", "7002"):
+        rename(w, eid, TSK, w.policy.enrollment.step)
+    f = w.engine(writes=False).inspect(w.policy, "7002").findings[-1]
+    assert f.recoverable and any("may have added this lead" in x for x in f.evidence) is (size > 1)
+
+
+@pytest.mark.parametrize("mine", [[1, 3], [1]])
+def test_a_later_run_with_an_incomplete_list_is_named_for_that(w, mine):
+    w.edit("source: Score lead", "source: Split leads")
+    two_ways(mine).into(w)
+    w.n8n.executions["7002"] = moved(two_ways([0], [2]).raw(), "7002", M(5))
+    assert all("it stopped before all leads got to the step 'Split leads'" in r.findings[0].reason for r in w.survey())
+
+
+@pytest.mark.parametrize("about, text, warned", [
+    ("lead.company", "Lead: lead1@example.com\nCompany: Acme", True), ("lead.email", "Lead: Acme\nEmail: lead1@example.com", True),
+    ("lead.company", "Lead: Acme Labs\nRegion: emea", False), ("lead.company", "Lead: lead2@example.com\nCompany: Acme Labs", False)])
+def test_dexraflows_message_about_the_same_lead_by_another_name_is_told_to_the_approver(tmp_path, about, text, warned):
+    w = BatchWorld(tmp_path, "slack-message.yaml")
+    w.edit("about: lead.email", f"about: {about}")
+    w.batch(leads=[lead(1, company="Acme"), lead(2, company="Acme Labs")], wrote=[])
+    rename(w, "7001", TSK, w.policy.message.step)
+    w.slack.add("C0123456789", f"New qualified lead\n{text}\nSent by Dexraflow, because the workflow did not send it. Dexraflow recovery abcdef0123", at=T0 + M(10))
+    assert ("Please check: 1 other message" in w.survey()[0].findings[-1].reason) is warned
+
+
 # ---------------------------------------------------------------- what is said, and the exit codes
 def test_running_apply_again_does_not_end_well_while_a_lead_is_uncertain(w):
     w.batch(3, wrote=[])
@@ -637,6 +810,42 @@ def test_a_dry_run_starts_with_the_leads_apply_would_start_with(w):
     names.append(run(w, "apply", "RB-1", "--dry-run", "--max-leads", "1")[1])
     assert "1 of 2 open plans would be applied" in names[0] and "1 of 1 open plan would be applied" in names[1] and "RP-1001" not in names[1]
     assert [w.whole(i) for i in (1, 2, 3)] == [False, True, False]
+
+
+def owner_refused(w, cid):
+    real = w.hubspot.request
+    w.hubspot.request = lambda m, u, **k: FakeResponse(400, {"message": "Owner is deactivated"}) if m == "PATCH" and cid in u and "hubspot_owner_id" in (k.get("json") or {}).get("properties", {}) else real(m, u, **k)
+
+
+def test_a_write_whose_answer_was_lost_is_shown_as_written_once_it_was_found(w):
+    w.batch(2, wrote=[])
+    w.approved_batch()
+    owner_refused(w, "1001")
+    w.hubspot.faults.append(Fault("PATCH", "contacts/1001", AFTER))
+    assert "PARTLY DONE  RP-1001" in run(w, "apply", "RB-1")[1] and w.hubspot.value("1001", "lead_score") == "51"
+    assert "Written all the same: " in run(w, "show", "RB-1")[1]
+
+
+def test_what_a_later_plan_wrote_is_not_shown_for_the_earlier_one(w):
+    w.batch(2, wrote=[])
+    w.approved_batch()
+    real, lost = w.hubspot.request, []
+    w.hubspot.request = lambda m, u, **k: (lost.append(u), FakeResponse(200, {"id": "1001"}))[1] if m == "PATCH" and "1001" in u and not lost else real(m, u, **k)
+    run(w, "apply", "RB-1")
+    w.now += M(10)
+    batch = w.approved_batch()
+    assert run(w, "apply", f"RB-{batch['id']}")[0] == 0 and w.hubspot.value("1001", "lead_score") == "51"
+    assert "Written all the same: " not in run(w, "show", "RB-1")[1]
+
+
+@pytest.mark.parametrize("fault, code", [(None, 0), (Fault("POST", "objects/tasks", BEFORE), cli.EXIT_UNSURE), (Fault("PATCH", "contacts/1001", 400), 1)])
+def test_a_dry_run_with_nothing_left_to_do_says_how_the_batch_stands(w, fault, code):
+    w.batch(2, wrote=[])
+    w.approved_batch()
+    w.hubspot.faults += [fault] if fault else []
+    run(w, "apply", "RB-1")
+    assert [run(w, "apply", "RB-1", *more)[0] for more in ((), ("--dry-run",), ("--dry-run", "--json"))] == [code] * 3
+    assert "nothing is open" in run(w, "apply", "RB-1", "--dry-run")[1] and json.loads(run(w, "apply", "RB-1", "--dry-run", "--json")[1])["progress"]
 
 
 # ---------------------------------------------------------------- what the code did right, and no test would have noticed

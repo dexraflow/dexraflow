@@ -22,7 +22,7 @@ from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, F
                     REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, hold, marker, reconcile, subject_of, value_of
-from .items import Split, address_of, addresses, split
+from .items import Split, address_of, addresses, may_be_one, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 EARLIER = timedelta(days=30)    # how far back other runs are searched for one that added the same lead
@@ -169,7 +169,9 @@ class RecoveryEngine:
             except Unresolved:
                 pass
         mine = {w: _plain(w) for w in {*told, *around}}           # as the message is looked for: a message that names the other one would count as sent for this one
+        batch = {_plain(f"Lead: {w}") for w in {*mine, *(x.address for x in out.leads)}} if policy.message else set()
         for lead, words in about:
+            lead.told_apart = batch
             lead.same_about = max(told[words], around[words]) > 1 or any(mine[words] in x and _about(x, mine[words]) == "yes" for w, x in mine.items() if w != words)
 
     def lead(self, policy: Policy, execution: Execution, item: str) -> Execution:
@@ -367,10 +369,10 @@ class RecoveryEngine:
                     doubt.append(e.id)
                 continue
             added = c.added_lead(step)
-            if not added and not c.may_have_added(step) and not (step.batch and step.state == FAILED and (not step.items or policy.max_batch_size > 1)):
+            if not added and not c.may_have_added(step) and not (policy.max_batch_size > 1 and step.batch and step.state == FAILED and may_be_one(step, f.expected["campaign"], us)):
                 continue                        # it never ran, or was clearly refused. An error of several items is about one of them
             if step.state == REPORTED_SUCCESS and step.items:
-                here = [x for x in step.items if x.get("campaignId") in (None, f.expected["campaign"])]
+                here = [x for x in c.answers(step.items, policy.max_batch_size > 1) if x.get("campaignId") in (None, f.expected["campaign"])]
                 whom = {str(x.get("email") or "").strip().casefold() for x in here}
                 if us in whom:
                     return there
@@ -493,6 +495,8 @@ class RecoveryEngine:
         name = policy.sources[policy.correlation.source]
         if name in other.known_steps and name not in other.steps:
             return f"it did not get to {name!r}, where `subject.correlation` points. Point it at the first step"
+        if policy.max_batch_size > 1 and name in other.cut and name in other.steps:
+            return f"it stopped before all leads got to the step {name!r}. Point `subject.correlation` at an earlier step"
         if execution.item and name in other.steps:
             return f"not every item of its step {name!r} has an email address where `subject.correlation` points"
         for e, which in ((other, ""), (execution, f"in execution {execution.id}, ")):

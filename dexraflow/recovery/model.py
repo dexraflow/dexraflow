@@ -157,6 +157,7 @@ class Execution:
     once: set[str] = field(default_factory=set)               # steps the workflow does one time for all leads together
     same_contact: bool = False           # another lead of the batch leads to the same contact
     same_about: bool = False             # a message could not say which of two leads it is about
+    told_apart: set[str] = field(default_factory=set, repr=False)             # the line that says who a message is about, for every lead of the batch
     of: int = 0                          # how many leads the batch has
     whole: "Execution | None" = field(default=None, repr=False, compare=False)
     leads: Any = field(default=None, repr=False, compare=False)               # of the whole execution: what `items.split` made of it

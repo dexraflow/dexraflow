@@ -183,7 +183,17 @@ def _looped(links: dict[str, list[list[str]]]) -> set[str]:
     return {n for n in after if n in reach(n)}
 
 
-def _cut(links: dict[str, list[list[str]]], runs: dict) -> set[str]:
+def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
+    seen, queue = set(), [start]
+    while queue:
+        n = queue.pop()
+        if n not in seen:
+            seen.add(n)
+            queue += [x for nexts in links.get(n, []) for x in nexts]
+    return end in seen
+
+
+def _cut(links: dict[str, list[list[str]]], runs: dict, nodes: dict[str, dict]) -> set[str]:
     """The steps that something was still on its way to when the execution stopped. One error ends all of n8n's branches."""
     feeds = [(b, a, i) for a, outs in links.items() for i, out in enumerate(outs) for b in out]
     took = set()
@@ -194,13 +204,25 @@ def _cut(links: dict[str, list[list[str]]], runs: dict) -> set[str]:
             into = [] if named else [(a, i) for x, a, i in feeds if x == b]
             if len(into) == 1:                      # after a crash n8n does not name it, but there is one way in
                 took |= {(b, *into[0], n) for n in range(len(runs.get(into[0][0]) or ()))}
-    queue = [b for b, a, i in feeds for n, r in enumerate(runs.get(a) or []) if (b, a, i, n) not in took and _put_out({a: [r]}, a, i) != 0]
+    way = {(b, a) for b, a, _ in feeds}
+    moved = {(b, a) for b, a, _, _ in took if (b, a) not in way}          # a retry with a workflow that was changed since: the runs are from before
+    new = {(b, a) for b, a in way if b not in runs and any(a == before and _leads(links, b, x) for x, before in moved)}
+    queue = [b for b, a, i in feeds if (b, a) not in new for n, r in enumerate(runs.get(a) or []) if (b, a, i, n) not in took and _put_out({a: [r]}, a, i) != 0]
+
+    def empty(name: str, output: int) -> bool:
+        """Has this loop handed on all it was given, so that no other round comes?"""
+        rows = runs.get(name) or []
+        if not rows or _loops(nodes.get(name, {}), output, 1):
+            return False
+        given = _handed(runs, rows[0], [])
+        return given is not None and sum(_put_out({name: [r]}, name, output) or 0 for r in rows) >= given
+
     out: set[str] = set()
     while queue:
         b = queue.pop()
         if b not in out:
             out.add(b)
-            queue += [x for nexts in links.get(b, []) for x in nexts]
+            queue += [x for i, nexts in enumerate(links.get(b, [])) if not empty(b, i) for x in nexts]
     return out
 
 
@@ -373,7 +395,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one, joins)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
         ex.several = _several(workflow, runs, one)
-        ex.cut = set() if status == "success" else _cut(_links(workflow), runs)
+        ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True

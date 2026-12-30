@@ -104,12 +104,17 @@ def added_lead(step: Step) -> bool:
     return step.state == REPORTED_SUCCESS or step.state == FAILED and bool(step.error and _IN_CAMPAIGN.search(step.error.message))
 
 
+def answers(items: list[dict], nested: bool) -> list[dict]:
+    """What the service said, for each item. `nested`: under `body`, where an HTTP Request node puts it with "Include Response Headers and Status"."""
+    return [x["body"] if nested and isinstance(x.get("body"), dict) and not x.get("error") else x for x in items]
+
+
 def lead_in(execution: Execution, campaign: str, email: str, nested: bool = False) -> bool:
     """Did any step of this execution hand on lemlist's own answer that this lead is in the campaign? Under
     whatever name, and also when another item of the step failed. The lead's id tells it from data that only
-    names a campaign and an address. `nested`: also under `body`, where an HTTP Request node puts it with "Include Response Headers and Status"."""
+    names a campaign and an address. `nested`: also under `body`, see `answers`."""
     items = [x for s in execution.steps.values() for x in s.items]
-    items += [x["body"] for x in items if nested and isinstance(x.get("body"), dict) and not x.get("error")]
+    items += answers(items, True) if nested else []
     return any(str(x.get("_id", "")).startswith("lea_") and x.get("campaignId") == campaign and not x.get("error")
                and str(x.get("email", "")).strip().casefold() == email.strip().casefold() for x in items)
 

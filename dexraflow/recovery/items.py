@@ -13,11 +13,12 @@ holds the address of exactly one. What cannot be placed is not known, never "did
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator
 
-from .model import FAILED, UNKNOWN, Execution, at_path, digest
-from .n8n import _kind, _links, normalize
+from .classify import answers, may_have_added
+from .model import FAILED, UNKNOWN, Execution, Step, at_path, digest
+from .n8n import _error, _kind, _links, normalize
 
 # These say for each item which one it came from: read in n8n's source, and the first two rows seen on a real n8n.
 _TELLS = ("set", "if", "switch", "filter", "httpRequest", "splitOut", "splitInBatches", "noOp", "wait", "sort", "limit", "removeDuplicates",
@@ -48,6 +49,14 @@ def addresses(execution: Execution, step: str, path: tuple[str, ...]) -> list[st
         return None
     found = [address_of(at_path(i, path)) for i in s.items]
     return found if all(found) else None
+
+
+def may_be_one(step: Step, campaign: str, email: str) -> bool:
+    """A step that was given several leads failed. Can it have added this one? No, when n8n kept a result for each item, and each is a clear refusal or somebody else's."""
+    if step.runs != 1 or not any(x.get("error") for x in step.items):
+        return True
+    return any(may_have_added(replace(step, items=[x], error=_error(x["error"]))) if x.get("error")
+               else x.get("campaignId") in (None, campaign) and str(x.get("email") or "").strip().casefold() in ("", email) for x in answers(step.items, True))
 
 
 def _strings(value: Any, depth: int = 0) -> Iterator[str]:
@@ -206,10 +215,16 @@ class _Splitter:
                     queue.append(p)
         return out
 
-    def given(self, run: dict) -> tuple[list[Any], bool]:
+    def given(self, name: str, run: dict) -> tuple[list[Any], bool]:
         """(whom each item a run was given is about, whether all of them are known)."""
         out, sure = [], True
         sources = [s for s in run.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+        if not sources:                              # after a crash n8n does not name it, but there is one way in
+            into = [(a, i) for a, outs in _links(self.raw["workflowData"]).items() for i, nexts in enumerate(outs) for b in nexts if b == name]
+            took = {int(s.get("previousNodeRun") or 0) for other in self.runs.get(name) or [] for s in other.get("source") or [] if isinstance(s, dict) and s.get("previousNode")}
+            left = [r for a, i in into for r, before in enumerate(self.runs.get(a) or []) if r not in took and any(_outputs(before)[i:i + 1])]
+            if len(into) == 1 and len(left) == 1:
+                sources = [{"previousNode": into[0][0], "previousNodeOutput": into[0][1], "previousNodeRun": left[0]}]
         for s in sources:
             node, r, o = str(s["previousNode"]), int(s.get("previousNodeRun") or 0), int(s.get("previousNodeOutput") or 0)
             rows = self.runs.get(node) or []
@@ -233,6 +248,16 @@ class _Splitter:
                     seen.add(b)
                     queue.append(b)
         return seen
+
+    def behind(self, start: set[str], known: set[str]) -> set[str]:
+        """The steps in `start` and after them, up to those where it is known that the lead got there."""
+        out, queue = set(), list(start)
+        while queue:
+            node = queue.pop()
+            if node not in out and node not in known:
+                out.add(node)
+                queue += [b for b, before in self.feeds.items() if node in before]
+        return out
 
 
 def _blamed(run: dict, given: list[Any], tells: bool) -> Any:
@@ -279,20 +304,22 @@ def _split(execution: Execution, x: _Splitter, path: tuple[str, ...]) -> Split:
     everyone = range(len(x.first))
     unsure: set[str] = set()                                     # steps that were given items of which it is not known whose they are
     doubt: dict[int, set[str]] = {}                              # lead -> steps that n8n does not say it ever got to
+    seen: dict[int, set[str]] = {}                               # lead -> steps where one of its items was
     for node in after:
         loop = _kind(x.nodes.get(node, {})) == "splitInBatches"
         for r, run in enumerate(x.runs.get(node) or []):
             outs, failed = _outputs(run), _failed(run)
             whom = [[x.place((node, r, o, i)) for i in range(len(items))] for o, items in enumerate(outs)]
             lost = any(w is None or len(w) > 1 for o in whom for w in o)
-            given, sure = ([], True) if node == x.root else x.given(run)
+            given, sure = ([], True) if node == x.root else x.given(node, run)
             unsure |= set() if sure else {node}
             blamed = _blamed(run, given, x.tells(node)) if failed else None
             here = {n for w in given if w for n in w} if sure else set(everyone)
             here |= {n for o in whom for w in o if w for n in w} | (set(everyone) if not all(given) and any(w is None for o in whom for w in o) else set())     # it is about no lead that it was not given
             for n in here:
-                if not sure and not any(w and n in w for w in (*given, *(w for o in whom for w in o))):
-                    doubt.setdefault(n, set()).add(node)
+                there = any(w and n in w for w in (*given, *(w for o in whom for w in o)))
+                if there or not sure:
+                    (seen if there else doubt).setdefault(n, set()).add(node)
                 mine = [[it for it, w in zip(items, ws) if w == {n}] for items, ws in zip(outs, whom)]
                 if loop and sure and not (failed or lost or any(mine)):
                     continue                                     # it holds this lead for a later round
@@ -341,7 +368,7 @@ def _split(execution: Execution, x: _Splitter, path: tuple[str, ...]) -> Split:
         mine |= {node: by[n] for node, by in rows.items() if n in by}
         lead = normalize({**x.raw, "data": {**data, "resultData": {**data["resultData"], "runData": mine}}}, execution.instance, one=True, joins=joins)
         lead.raw = {}
-        for name in {b for node in doubt.get(n, ()) for b in x.after(node)}:
+        for name in x.behind(doubt.get(n, set()), seen.get(n, set()) | {x.root}):
             lead.several.add(name)
             if name in lead.steps:
                 lead.steps[name].several = True

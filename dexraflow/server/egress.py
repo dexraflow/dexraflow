@@ -148,14 +148,13 @@ class _One(socketserver.BaseRequestHandler):
 
 def connected(dsn: str, schema: str = "public") -> Callable[[str], bool]:
     """The fixed names, and the n8n servers that some customer connected, asked anew each time."""
-    import psycopg2
 
-    from .db import _name
+    from .db import _name, open_to
 
     def allowed(host: str) -> bool:
         if host in FIXED:
             return True
-        c = psycopg2.connect(dsn, connect_timeout=10)
+        c = open_to(dsn)
         try:
             with c, c.cursor() as q:
                 q.execute(f"select {_name(schema)}.known_n8n(%s)", (host,))

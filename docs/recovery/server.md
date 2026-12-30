@@ -81,16 +81,22 @@ approved or written by itself. `dx.policies.list()` says under `last_look` when 
 | One approval | `dx.recovery.reject("RB-7")` with the login of an approver |
 | A person, their keys, jobs and approvals | `dexraflow-server person-off 1 2`, then `dexraflow-server approver 1 2 --remove` |
 | An API key | `dexraflow-server key-off 1 3`. Its job ends before the next lead |
-| A customer | `dexraflow-server pause 1` |
+| A customer | `dexraflow-server pause 1`. A batch ends after the lead it is at, and goes on after `resume` |
+| Writes to one account | `dexraflow-server forbid 1 hubspot 12345678`, or disconnect it. A batch ends after the lead it is at |
 
 ## Remove old values
 
 `dexraflow-server purge 1 --days 90` takes the values of leads out of plans, results and reasons that ended more than 90 days ago. What was done stays known, so that it is not done again.
 Run it every day. The answers of a job that was asked to look at an execution hold what the look found, until then.
 
+When an account has to go to another customer: `dexraflow-server release hubspot 12345678`.
+
 ## What it does not do
 
 - It does not promise "exactly once", and has no undo. [The limits of the engine](README.md) hold here too.
 - The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted.
 - HubSpot is connected with the token of a private app. A login with HubSpot is missing.
+- A cancellation that arrives in the last milliseconds, after the note that the approval is used, comes too late for that one change. The next change is not sent.
+- One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
+- The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
 - There are no backups, no copy of the audit log and no alarms: they belong to the place where it runs.

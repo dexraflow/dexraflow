@@ -863,3 +863,178 @@ def test_the_log_holds_no_address_of_a_lead(monkeypatch):
         for n, v in was.items():
             logging.getLogger(n).setLevel(v)
     assert "lead1@example.com" not in out.getvalue() and "about" in out.getvalue()
+
+
+# ---------------------------------------------------------------- stale workers
+def before_the_note(monkeypatch, what):
+    """Do `what` after the last check of the approval, right before the journal is told that it is used."""
+    real, seen = Approvals.used, []
+
+    def used(self, plan_id):
+        if not seen:
+            seen.append(plan_id)
+            what(plan_id)
+        return real(self, plan_id)
+    monkeypatch.setattr(Approvals, "used", used)
+    return seen
+
+
+@pytest.mark.parametrize("seconds", [21, 45, 60 * 40])
+def test_nothing_is_sent_long_after_the_last_look(w, monkeypatch, seconds):
+    """A computer that slept, or a disk that needed very long, in the moment before the request."""
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+
+    def sleep(plan_id):
+        c.gtm.now += timedelta(seconds=seconds)
+    assert before_the_note(monkeypatch, sleep) == []
+    c.apply(target)
+    assert not c.gtm.hubspot.writes
+    rows = w.pg.sql("select result from recovery_attempts")
+    assert [r[0] for r in rows] == ["not_applied"]
+    (status, why), = w.pg.sql("select status, result from recovery_plans")
+    assert status == "failed" and "too much time" in why
+
+
+def test_a_short_wait_before_the_request_is_no_problem(w, monkeypatch):
+    c, target = batch(w, 1)
+    c.approver.approve(target)
+
+    def sleep(plan_id):
+        c.gtm.now += timedelta(seconds=3)
+    before_the_note(monkeypatch, sleep)
+    c.apply(target)
+    assert contacts(c) and w.pg.sql("select status from recovery_plans") == [("recovered",)]
+
+
+def test_a_cancellation_after_the_last_check_still_counts(w, monkeypatch):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    before_the_note(monkeypatch, lambda plan_id: c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "no"}))
+    c.apply(target)
+    assert not c.gtm.hubspot.writes and '"sent"' not in w.journal.read_text()
+
+
+def test_an_approver_who_is_removed_after_the_last_check_still_counts(w, monkeypatch):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    before_the_note(monkeypatch, lambda plan_id: Journal(w.journal, lambda: w.now()).add("approver_removed", c.tenant, person=f"p{c.approver.id}"))
+    c.apply(target)
+    assert not c.gtm.hubspot.writes
+
+
+def test_whoever_hangs_with_the_journal_stops_nobody_for_long(w, monkeypatch):
+    import fcntl
+
+    from dexraflow.server import approvals as P
+    monkeypatch.setattr(P, "LOCK_WAIT", 0.3)
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    other = w.ready("Another customer")
+    with open(w.journal, "rb") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        began = time.monotonic()
+        c.apply(target)
+        r = c.approver.call("POST", f"/v1/recovery/batches/{target}/reject", {"why": "no"})
+        assert r.status_code == 503 and time.monotonic() - began < 6
+        assert not c.gtm.hubspot.writes
+        assert other.job(other.operator, "/v1/recovery/plans", {"policy": other.policy, "execution": "1"})["status"] == "failed"      # it was looked at
+    assert len(c.approvals()) == 2                       # nothing was sent, so the approval stands
+    c.apply(target)
+    assert contacts(c)
+
+
+def test_a_journal_that_can_be_read_but_not_written_costs_no_approval(w, monkeypatch):
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+    real = os.open
+    monkeypatch.setattr(os, "open", lambda path, flags, *a, **kw: (_ for _ in ()).throw(PermissionError("no")) if str(path) == str(w.journal) and flags & os.O_RDWR else real(path, flags, *a, **kw))
+    c.apply(target)
+    monkeypatch.undo()
+    assert not c.gtm.hubspot.writes and len(c.approvals()) == 2
+    c.apply(target)
+    assert contacts(c)
+
+
+def test_a_customer_has_one_look_at_a_time(w):
+    from dexraflow.server.jobs import next_jobs
+    c = w.ready()
+    w.work()
+    w.pg.sql("update jobs set status = 'queued', not_before = clock_timestamp()")
+    one, = w.pg.sql("select id from jobs where kind = 'detect'")
+    w.pg.sql("insert into jobs (kind, request, idempotency_key, request_digest, tenant) values ('detect', '{}', 'look 99', '', %s)" % c.tenant)
+    from dexraflow.server.jobs import Jobs
+    jobs = Jobs(w.pg.connect(c.tenant, "worker"))
+    assert jobs.take(one[0], "a worker") == 1 or jobs.get(one[0])["status"] == "running"
+    other = next(i for i, in w.pg.sql("select id from jobs where idempotency_key = 'look 99'"))
+    assert next_jobs(w.pg.worker, w.pg.schema) == [] and jobs.take(other, "another worker") is None
+    jobs.close()
+
+
+def test_a_customer_whose_row_is_locked_holds_up_nobody_else(w, monkeypatch):
+    a, b = w.ready("Made-up A"), w.ready("Made-up B")
+    w.work()
+    real, tried = W.do, []
+
+    def do(setup, tenant, job):
+        tried.append(tenant)
+        return False if tenant == a.tenant else real(setup, tenant, job)
+    monkeypatch.setattr(W, "do", do)
+    w.pg.sql("update jobs set renewed_at = null, not_before = clock_timestamp()")
+    assert w.work() == 1 and tried.count(a.tenant) <= 2 and b.tenant in tried
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_a_database_that_does_not_answer_holds_a_worker_only_for_a_while(w, monkeypatch, later):
+    """Something in front of the database takes the connection, or also the login, and is silent after that."""
+    import socket
+
+    from dexraflow.server import db
+    monkeypatch.setattr(db, "STATEMENT_SECONDS", -13)    # it waits for 2 seconds
+    real = db.open_to(w.pg.worker).get_dsn_parameters()
+    quiet, ends, kept = threading.Event(), threading.Event(), []
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+
+    def pump(a, b, down):
+        while not ends.is_set():
+            try:
+                data = a.recv(65536)
+            except OSError:
+                return
+            if not data:
+                return
+            if not (down and quiet.is_set()):
+                b.sendall(data)
+
+    def serve():
+        while not ends.is_set():
+            try:
+                near, _ = s.accept()
+            except OSError:
+                return
+            kept.append(near)
+            if later:
+                host = real.get("host", "")
+                far = socket.socket(socket.AF_UNIX) if host.startswith("/") else socket.create_connection((host, int(real["port"])))
+                if host.startswith("/"):
+                    far.connect(f"{host}/.s.PGSQL.{real['port']}")
+                kept.append(far)
+                threading.Thread(target=pump, args=(near, far, False), daemon=True).start()
+                threading.Thread(target=pump, args=(far, near, True), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        through = psycopg2.extensions.make_dsn(w.pg.worker, host="127.0.0.1", port=s.getsockname()[1], sslmode="disable", gssencmode="disable")
+        began = time.monotonic()
+        with pytest.raises(psycopg2.OperationalError):
+            c = db.open_to(through)
+            assert later                                 # the login went through
+            quiet.set()
+            with c.cursor() as q:
+                q.execute("select 1")
+        assert time.monotonic() - began < 12
+    finally:
+        ends.set()
+        for x in (s, *kept):
+            x.close()

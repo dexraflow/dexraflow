@@ -18,7 +18,7 @@ import psycopg2
 
 from ..errors import DexraflowError
 from ..http import Session
-from .db import API, Connection, _name
+from .db import API, Connection, _name, open_to
 
 VIEWER, OPERATOR, APPROVER, ADMIN, EVENTS = "viewer", "operator", "approver", "admin", "events"
 FOR_KEYS = (VIEWER, OPERATOR, EVENTS)
@@ -149,7 +149,7 @@ class Auth:
         if not self._logins:
             raise NotSignedIn()
         subject = self._logins.subject(token)
-        c = psycopg2.connect(self._dsn, connect_timeout=10)
+        c = open_to(self._dsn)
         try:
             with c, c.cursor() as q:
                 q.execute(f"select tenant, person from {_name(self._schema)}.login(%s, %s)", (self._logins.issuer, subject))

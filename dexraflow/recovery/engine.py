@@ -35,6 +35,7 @@ MAX_WAIT = 30.0
 FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this,
 LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is not older than this
 LOOKS = 3
+LATE = timedelta(seconds=20)      # from the beginning of that look until the request leaves: the notes in between may not take longer
 RETRY_CHAIN = 10
 NOT_OURS = "nothing shows that Dexraflow wrote it"
 WAS_THERE = "was there when this began, and is not listed now. Someone may have deleted it"
@@ -95,6 +96,14 @@ def to_look_at(results: list[dict]) -> str:
 
 class _NotNow(Exception):
     """The last look before a write did not give a clear answer, and nothing was sent."""
+
+
+class NotSent(DexraflowError):
+    """From whoever notes that an approval is used: it could not be noted, or (`over`) the approval was taken back in this moment."""
+
+    def __init__(self, why: str, over: bool = False):
+        super().__init__("DX502", why)
+        self.over = over
 
 
 # Why something was refused, for a program. The words for a person can change, these do not.
@@ -1037,7 +1046,7 @@ class RecoveryEngine:
                 if not any(r["wrote"] for r in results) and not spent and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
                                                                                       held=(plan["id"], token), operations=APPROVED, why=str(e)):
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS, reason=NOT_CONFIRMED) from e
-                outcome, why, wrote = "failed", f"stopped before writing: {e}" + (". The approval was used for a request that was refused, so it takes a new plan" if spent else ""), False
+                outcome, why, wrote = "failed", f"stopped before writing: {e}" + (". The approval is used up, so it takes a new plan" if spent else ""), False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             wrote_late = wrote and not self.ledger.holds((plan["id"], token))
@@ -1127,10 +1136,20 @@ class RecoveryEngine:
             tried = len(self.ledger.attempts(a["key"]))
             if tried >= policy.max_attempts:
                 return "failed", f"the policy allows {policy.max_attempts} attempt(s), and they are used up", wrote
-            attempt = self.ledger.start_attempt(a["key"], plan["id"], a["kind"], token)
+            try:
+                attempt = self.ledger.start_attempt(a["key"], plan["id"], a["kind"], token)
+            except NotSent as e:
+                if e.over:
+                    return "failed", f"stopped before writing: its approval does not count any more: {e}", wrote
+                raise _NotNow(str(e)) from e
             if attempt is None:
                 raise self._replaced(plan)
             self._mark(plan, token, a["key"], RECOVERING)
+            now = self.clock()                              # a slow disk, or a computer that slept: what was seen may be old by now
+            if now - self._seen > LATE or now >= parse_ts(plan["approval"]["expires_at"]):
+                late = "too much time went by between the last look and the request, so it was not sent"
+                self.ledger.finish_attempt(attempt, L.NOT_APPLIED, why=late)
+                raise _NotNow(late)
             wrote, reference = True, ""
             try:
                 if a["kind"] == TASK:

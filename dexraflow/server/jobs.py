@@ -22,7 +22,7 @@ import psycopg2
 
 from ..errors import DexraflowError
 from ..recovery.model import digest
-from .db import Connection, _name
+from .db import Connection, _name, open_to
 from .ledger import LEASE_SECONDS, RENEW_SECONDS, LeaseLost
 
 QUEUED, RUNNING, PAUSED, FINISHED, FAILED, STOPPED = "queued", "running", "waiting", "finished", "failed", "cancelled"
@@ -115,7 +115,7 @@ class Jobs:
             rows, _ = self._write(("update jobs set status=?, lease_no=lease_no+1, died=case when status='running' then died+1 else 0 end, worker=?, renewed_at=clock_timestamp(), lease_until=clock_timestamp() + make_interval(secs => ?::double precision) "
                                    "where id=? and (status in (?,?) and not_before <= clock_timestamp() or status=? and lease_until < clock_timestamp()) returning lease_no",
                                    (RUNNING, worker, LEASE_SECONDS, job, QUEUED, PAUSED, RUNNING)))[0]
-        except psycopg2.errors.UniqueViolation:     # another job of this customer applies plans now
+        except psycopg2.errors.UniqueViolation:     # another job of this customer applies plans now, or looks
             return None
         return int(rows[0][0]) if rows else None
 
@@ -152,8 +152,8 @@ class Jobs:
 
 
 def next_jobs(dsn: str, schema: str = "public") -> list[tuple[int, int]]:
-    """(customer, job) that can be taken now, the customer who waited longest first."""
-    c = psycopg2.connect(dsn)
+    """(customer, job) that can be taken now, one for each customer, the one who waited longest first."""
+    c = open_to(dsn)
     try:
         with c, c.cursor() as q:
             q.execute(f"select tenant, job from {_name(schema)}.next_jobs()")

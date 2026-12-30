@@ -169,8 +169,8 @@ HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none
 - **A job belongs to one worker for a limited time** (a lease), which it renews. When the worker dies or freezes, the next one gets the job with a higher number. Every
   note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
   nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds,
-  or when the database took more than 20 seconds for the notes between the last look and the request. A worker whose clock is more than 30 seconds away from the database's takes no job.
-- **One job of a customer applies plans at a time.** So a batch has one stop, one limit and one pace.
+  or when more than 20 seconds went by between the last look and the request, whatever the reason: a slow disk, a slow database, or a computer that slept. The last is true for the command line too. A worker whose clock is more than 30 seconds away from the database's takes no job.
+- **One job of a customer applies plans at a time, and one looks for failures.** So a batch has one stop, one limit and one pace, and a customer whose services are slow holds one worker, not all.
 
 ### The API and the worker
 
@@ -178,7 +178,10 @@ HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none
 - **An approval is signed on the approver's computer**, with their SSH key, over the code of the plan that was shown there. The worker checks it right before each write: the signature, its own list of
   approvers, the customer, the plan, the time, and a journal outside of the database that says what was cancelled or used. So whoever holds the API or the database cannot approve anything. Whoever
   holds the worker can write: it has the keys.
-- **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. After a crash the next worker looks, and never sends again.
+- **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. The run has a name that never comes back, so this holds after the database was restored as well. The journal is asked for a cancellation in the same moment, under one lock. After a crash the next worker looks, and never sends again.
+- **A cancellation counts whatever the database says.** It is noted in the journal first, for every plan and for the batch.
+- **What the server shows is not trusted.** The approver's computer works out the code from the plan itself, spells out every character that does not show, and prints the server's own words apart from what is signed.
+- **An account belongs to the customer whose key has opened it**, not to the first one who writes down its name.
 - **Two lists of approvers**, one in the database and one in the worker's settings. Both have to have the key.
 - **The way out** is a proxy that opens only https connections to public addresses, to the four services and to n8n servers that a customer connected. It connects to the address that it checked.
 - **What was not chosen:** a queue of its own (the jobs table is enough), keys for programs that may approve, and an event that is believed: it only brings the next look forward.

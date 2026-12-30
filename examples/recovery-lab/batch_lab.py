@@ -206,7 +206,8 @@ class BatchLab(SlackLab, LemlistLab):
         env = {**{k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}, **keys, "PYTHONPATH": str(Path(dexraflow.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1",
                "N8N_API_URL": self.n8n, "N8N_API_KEY": self.reader, "HUBSPOT_PORTAL_ID": self.portal, "DEXRAFLOW_DB": str(self.db),
                "ALLOWED_WRITE_PORTALS": self.portal, "ALLOWED_WRITE_CAMPAIGNS": self.campaign, "ALLOWED_WRITE_CHANNELS": self.channel,
-               "DXLAB_LOG": str(self.log), "DXLAB_ONLY": json.dumps(only), "DXLAB_HOLD": hold, "DXLAB_SIMULATED": "" if self.real else f"http://127.0.0.1:{FRONT}"}
+               "DXLAB_LOG": str(self.log), "DXLAB_ONLY": json.dumps(only), "DXLAB_HOLD": hold, "DXLAB_SIMULATED": "" if self.real else f"http://127.0.0.1:{FRONT}",
+               "DEXRAFLOW_READ_TOGETHER": os.environ.get("DEXRAFLOW_READ_TOGETHER", "")}
         began, start = time.time(), self.log.stat().st_size if self.log.exists() else 0
         p = subprocess.Popen([sys.executable, str(HERE / "counted.py"), "recovery", *words, "--json"], cwd=self.path.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         killed: dict = {}

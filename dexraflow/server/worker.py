@@ -335,7 +335,7 @@ def _said(e: Exception) -> dict[str, str]:
 
 
 def do(setup: Setup, tenant: int, job: int) -> bool:
-    """Take this job and do it. False when another worker was faster."""
+    """Take this job and do it. False when it could not be taken, or was dropped."""
     connect = lambda: Connection(setup.dsn, tenant, setup.schema)      # noqa: E731
     jobs, store, mine = Jobs(connect), Store(connect), Jobs(connect)
     run = None
@@ -363,7 +363,7 @@ def do(setup: Setup, tenant: int, job: int) -> bool:
     except (LeaseLost, psycopg2.Error, DexraflowError) as e:
         # Whoever takes the job next looks at what was sent before anything else is.
         log.warning("job %s was dropped: %s", job, type(e).__name__)
-        return True
+        return False
     finally:
         for x in (run, jobs, store, mine):
             if x is not None:
@@ -384,13 +384,21 @@ def purge(setup_dsn: str, schema: str, tenant: int, days: int, clock: Callable[[
 
 def once(setup: Setup) -> int:
     """Everything that can be done now. How many jobs that was."""
-    done, checked = 0, setup.clock is not utcnow
+    done, checked, later = 0, setup.clock is not utcnow, set[int]()
     while not setup.ending.is_set() and (found := next_jobs(setup.dsn, setup.schema)):
         if not checked and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:       # a slow clock would use an approval that is over
             log.error("this computer's clock is %.0f seconds away from the database's: no job is taken", ahead)
             return done
         checked = True
-        done += sum(do(setup, tenant, job) for tenant, job in found[:1])
+        for tenant, job in sorted(found, key=lambda x: x[0] in later):      # one whose job could not be done does not stand before the others
+            if setup.ending.is_set():
+                return done
+            if do(setup, tenant, job):
+                done += 1
+                break                           # and ask again: who waits longest, and who is paused, can be different by now
+            later.add(tenant)
+        else:
+            return done
     return done
 
 

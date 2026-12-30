@@ -15,6 +15,7 @@ The statements come from `dexraflow/recovery/ledger.py`, which writes them for S
 from __future__ import annotations
 
 import re
+import select
 import time
 from typing import Any, Iterator
 
@@ -70,6 +71,7 @@ create table jobs (
   tenant bigint not null default {ME} references tenants (id),
   primary key (tenant, id), unique (tenant, idempotency_key));
 create unique index one_apply_at_a_time on jobs (tenant) where kind in ('apply', 'close') and status = 'running';      -- `close` ends an interrupted plan by hand: never while one is applied
+create unique index one_look_at_a_time on jobs (tenant) where kind = 'detect' and status = 'running';      -- a slow service of one customer must not hold every worker
 create index jobs_open on jobs (status, not_before) where status in ('queued', 'running', 'waiting');
 create table recovery_operations (
   key {T} not null, execution_state {T} not null, verification_state {T} not null, recovery_state {T} not null, updated_at {T} not null, data {T} not null,
@@ -120,10 +122,11 @@ create trigger not_confirmed_yet before insert or update on connections for each
 -- Which job is next, over all customers. It gives away two numbers and nothing else. A customer who was served longest ago
 -- comes first, so that one with a thousand jobs does not keep the others waiting.
 create function next_jobs() returns table (tenant bigint, job bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$
-  select j.tenant, j.id from jobs j join tenants t on t.id = j.tenant
+  select x.tenant, x.id from (select distinct on (j.tenant) j.tenant, j.id from jobs j join tenants t on t.id = j.tenant
   where not t.paused and (j.status in ('queued', 'waiting') and j.not_before <= clock_timestamp() or j.status = 'running' and j.lease_until < clock_timestamp())
     and not (j.kind in ('apply', 'close') and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind in ('apply', 'close') and o.status = 'running'))
-  order by (select max(o.renewed_at) from jobs o where o.tenant = j.tenant) nulls first, j.id limit 20 $$;
+    and not (j.kind = 'detect' and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind = 'detect' and o.status = 'running'))
+  order by j.tenant, j.id) x order by (select max(o.renewed_at) from jobs o where o.tenant = x.tenant) nulls first, x.id limit 20 $$;
 revoke all on function next_jobs() from public;
 
 -- Whose login this is, before the customer is known. It gives away two numbers and nothing else.
@@ -223,6 +226,26 @@ def translate(sql: str) -> str:
     return re.sub(r"\binstr\(", "strpos(", sql).replace("?", "%s")
 
 
+def patient(c: Any) -> None:
+    """How psycopg2 waits for the database, for every connection of this process. The limits above are kept by the database, and one that
+    does not answer keeps none: a worker would wait for ever after a failover, with nothing in its log."""
+    end = time.monotonic() + STATEMENT_SECONDS + 15
+    while (state := c.poll()) != psycopg2.extensions.POLL_OK:
+        ready = select.poll()
+        ready.register(c.fileno(), select.POLLIN if state == psycopg2.extensions.POLL_READ else select.POLLOUT)
+        if (left := end - time.monotonic()) <= 0 or not ready.poll(left * 1000):
+            raise psycopg2.OperationalError("the database does not answer")
+
+
+psycopg2.extensions.set_wait_callback(patient)
+
+
+def open_to(dsn: str) -> Any:
+    """A connection that does not wait for ever."""
+    return psycopg2.connect(dsn, connect_timeout=10, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
+                            tcp_user_timeout=30000)
+
+
 class Rows:
     """What a statement outside of a transaction gave: read whole, because its transaction is over."""
 
@@ -249,8 +272,7 @@ class Connection:
         self._open()
 
     def _open(self) -> None:
-        self._c = psycopg2.connect(self._dsn, connect_timeout=10, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
-                                   tcp_user_timeout=30000)      # a connection that is dead must not hold a worker for ever
+        self._c = open_to(self._dsn)
         self._c.autocommit = True               # transactions are begun and ended by name, below
         with self._c.cursor() as q:
             q.execute(f"set search_path to {self._schema}, pg_temp; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
@@ -329,7 +351,7 @@ class Connection:
 
 def clock_ahead(dsn: str) -> float:
     """By how many seconds this computer's clock is ahead of the database's. Approvals end by the first, leases by the second."""
-    c = psycopg2.connect(dsn, connect_timeout=10)
+    c = open_to(dsn)
     try:
         with c, c.cursor() as q:
             before = time.time()

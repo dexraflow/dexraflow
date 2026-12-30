@@ -4,7 +4,7 @@ import time
 from datetime import timedelta
 
 import pytest
-from recovery_world import ERROR_401, ERROR_429, ERROR_503, LEAD, NODES, T0, TIMEOUT, World
+from recovery_world import ERROR_401, ERROR_429, ERROR_503, EXAMPLES, LEAD, NODES, T0, TIMEOUT, World
 
 from dexraflow.cli import _parser
 from dexraflow.errors import DexraflowError
@@ -702,3 +702,12 @@ def test_doctor_reads_the_channel_and_posts_nothing(w, monkeypatch):
 
 def test_the_lead_of_the_example_is_made_up():
     assert LEAD["email"].endswith("@example.com")
+
+
+@pytest.mark.parametrize("size, refused", [(1, False), (5, True)])
+def test_a_line_called_lead_is_refused_only_for_a_policy_with_several_leads(size, refused):
+    """Policies for one lead could have it before there were batches."""
+    text = (EXAMPLES / "slack-message.yaml").read_text(encoding="utf-8")
+    text = text.replace("include: {", "include: {Lead: source.name, ").replace("max_batch_size: 1", f"max_batch_size: {size}")
+    found = [p.field for p in policies.problems(text)]
+    assert found == (["outcome.message.include.Lead"] if refused else [])

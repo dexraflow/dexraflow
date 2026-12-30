@@ -130,7 +130,7 @@ dexraflow recovery validate policy.yaml
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
-| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. [How it works](#several-leads-in-one-execution) |
+| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. [How it works](#several-leads-in-one-execution) |
 | `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
 | `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
 | `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
@@ -384,6 +384,8 @@ dexraflow recovery apply RB-1                                       # go on with
 - **A lead that waited for a later round of a loop** counts as "should have run". n8n starts the next round only when the round
   before hands something on. If a filter, an If or a lookup inside the loop can hand on nothing, the loop could have ended
   without this lead, and n8n does not record that. Look at such a plan before you approve it.
+  The same holds when two ways lead into one loop and the workflow failed before the loop began: n8n would have let only the
+  first way's leads through it.
 - **Leads that never got to the list** cannot be seen there. When the workflow stopped before all of them did, for example in
   the second branch of an If in front of it, nothing of that execution is proposed.
   Items that a step in front of the list refused are counted by `detect`, `inspect` and `plan`, and shown again before the approval,

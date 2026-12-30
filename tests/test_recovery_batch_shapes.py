@@ -955,5 +955,17 @@ def test_a_crash_in_a_step_done_once_for_all_is_not_a_failure_of_each_lead(tmp_p
     for i, x in enumerate(leads, 1):
         w.write(i, x, ["Assign owner", "Create follow-up task"])
     update = [next(x for x in r.findings if x.kind == "update_contact_properties") for r in w.survey()]
-    assert len(update) == 4 and all(x.verification == "UNKNOWN" and not x.recoverable and ("once for all leads together" in x.reason if source else "handled several items" in x.reason) for x in update)
+    assert len(update) == 4 and all(x.verification == "UNKNOWN" and not x.recoverable and "once for all leads together" in x.reason for x in update)
     assert w.proposed() is None
+
+
+def test_a_switched_off_node_hands_each_item_on_as_it_is(tmp_path):
+    """n8n 2.50.21 returns the input of a switched-off node, with the links between the items."""
+    w, leads, ids = BatchWorld(tmp_path), [lead(i) for i in range(1, 5)], [{"id": str(1000 + i)} for i in range(1, 5)]
+    leads[0]["referred_by"] = leads[1]["email"]
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), (NEW, "httpRequest"), ("Old step", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]), Old_step={"disabled": True})
+    f.link("Webhook", "Split leads", "Score lead", NEW, "Old step", *STEPS[1:])
+    f.ran("Webhook", [{"body": {"leads": leads}}]).ran("Split leads", leads, "Webhook", pairs=[{"item": 0}] * 4).ran("Score lead", leads, "Split leads")
+    f.ran(NEW, ids, "Score lead").ran("Old step", ids, NEW).fails(UPD, "Old step", 0).into(w)
+    w.n8n.executions["7001"] = f.raw()
+    assert all(x.recoverable for r in w.survey() for x in r.findings) and len(w.survey()) == 4

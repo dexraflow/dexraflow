@@ -113,7 +113,7 @@ class _Splitter:
 
     def tells(self, node: str, r: int) -> bool:
         n = self.nodes.get(node, {})
-        return _kind(n) in _TELLS and not n.get("disabled") and not self.for_all(node, r)
+        return bool(n.get("disabled") or _kind(n) in _TELLS) and not self.for_all(node, r)     # a switched-off node hands each item on as it is
 
     def for_all(self, node: str, r: int) -> bool:
         """Did this run make one result of several items? n8n links it to the first of them, whoever it is about: with
@@ -194,8 +194,7 @@ class _Splitter:
             rows = self.runs.get(at[0]) or []
             if not 0 <= at[1] < len(rows) or sum(map(len, _outputs(rows[at[1]]))) > 1:
                 return False
-            named = [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in rows[at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
-            queue += named or [(a, k) for a in self.feeds.get(at[0], ()) for k in range(len(self.runs.get(a) or []))]     # after a crash n8n does not name it: any that leads there
+            queue += [(str(s["previousNode"]), int(s.get("previousNodeRun") or 0)) for s in rows[at[1]].get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
             if at[1] and _kind(self.nodes.get(at[0], {})) == "splitInBatches":       # a loop hands on what it was given when it began, whatever starts its next round
                 queue.append((at[0], at[1] - 1))
         return True
@@ -606,7 +605,7 @@ def _split(execution: Execution, x: _Splitter) -> Split:
               and (node.get("executeOnce") or _kind(node) in ("aggregate", "summarize")) for b in x.after(name)} - after
     joins = {(a, b) for b, before_b in x.feeds.items() for a in before_b & (whole | beside)}
     once |= single | beside                                      # on a way beside the list, where the leads were not, or no longer, apart
-    for node in single & set(shared):
+    for node in (single | beside) & set(shared):
         if _failed(shared[node][0]):                             # one failure for all of them is not that of each
             shared[node] = [{**{k: v for k, v in shared[node][0].items() if k not in ("data", "error", "redactedError")}, "executionStatus": "unknown"}]
     front = _Before(x, many, x.made_from)

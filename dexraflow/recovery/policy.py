@@ -398,7 +398,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         if e.get("step") and e.get("email"):
             enrollment = EnrollmentRule(words("outcome.enrollment.step", e["step"]), str(e.get("campaign") or ""), ref("outcome.enrollment.email", e["email"]), tuple(values))
 
-    message = None
+    message, own_line = None, []
     if o.get("message") is not None:
         m = section("outcome.message", ("destination", "step", "channel", "text", "about", "include"), ("destination", "step", "channel", "text", "about"), o["message"])
         if m.get("destination") not in (None, "", "slack"):
@@ -415,13 +415,11 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
         if any(unicodedata.category(x) in ("So", "Sk", "Cs", "Co", "Cn") for x in say):
             bad("outcome.message.text", "must have no emoji: Slack stores them in another way, so the message could not be recognised")
         rows = included("outcome.message.include", m.get("include"), LABEL, "is not a name: use letters, digits and spaces, at most 40")
-        for k, _ in rows:
-            if k.strip(" _").casefold() == "lead":          # that line says who the message is about
-                bad(f"outcome.message.include.{k}", "is the name of the line that Dexraflow writes itself. Choose another")
         if m.get("step") and str(m["step"]).strip() in steps("owner", "task", "enrollment"):
             bad("outcome.message.step", "is a step that writes to HubSpot or lemlist. Name the n8n node that sends the Slack message")
         if m.get("step") and m.get("about"):
             message = MessageRule(words("outcome.message.step", m["step"]), str(m.get("channel") or ""), say, ref("outcome.message.about", m["about"]), tuple(rows))
+        own_line = [k for k, _ in rows if k.strip(" _").casefold() == "lead"]
     if not (rf or o.get("owner") or o.get("task") or o.get("enrollment") or o.get("message")) and o:
         bad("outcome", "names nothing to recover: add `required_fields`, `owner`, `task`, `enrollment` or `message`")
 
@@ -474,6 +472,8 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     max_batch = whole("recovery.max_batch_size", r.get("max_batch_size"), 1, MAX_BATCH, 1)
     if max_batch > 1 and not correlation:
         bad("subject.correlation", "is needed when `recovery.max_batch_size` is more than 1: the email address of each lead, in the step that hands on one item for each lead")
+    for k in own_line if max_batch > 1 else ():            # in a batch, that line says which lead the message is about
+        bad(f"outcome.message.include.{k}", "is the name of the line that Dexraflow writes itself. With several leads, choose another")
     expiry = whole("recovery.approval_expiry_minutes", r.get("approval_expiry_minutes"), 1, 1440, 30)
     settle = whole("recovery.settle_minutes", r.get("settle_minutes"), 1, 1440, 5)
     for k, only in (("on_conflict", "escalate"), ("on_unknown", "abstain")):

@@ -179,7 +179,9 @@ def check(m: dict, at: str = "") -> dict:
         said = m["said"].get(str(n))
         if said == "complete" and not whole:
             problems.append("Dexraflow calls it complete, and something is missing")
-        if whole and said != "complete":
+        if said is None:
+            problems.append("Dexraflow says nothing about this lead")
+        elif whole and said != "complete":
             problems.append(f"everything is there, and Dexraflow calls it {said}")
         seen.append({"number": n, "kind": lead["kind"], **got, "Dexraflow says": said, **({"killed at": f"{stopped['kind']}, {stopped['when']} the answer" if stopped["when"] == "after" else f"{stopped['kind']}, before it was sent"} if stopped else {})})
         if problems:

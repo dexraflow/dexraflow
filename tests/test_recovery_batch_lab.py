@@ -70,3 +70,44 @@ def test_what_dexraflow_made_is_in_the_lists_of_the_lab(make):
     lab.adopt()
     leads, messages = (json.loads(Path(x.note).read_text(encoding="utf-8")) for x in (lab.lemlist, lab.slack))
     assert leads["emails"] == [email] and list(leads["leads"].values()) == [email] and messages["messages"] == sent[:1]
+
+
+@pytest.mark.parametrize("request_", ['patch("https://api.hubapi.com/crm/v3/objects/contacts/77777", json={"properties": {"jobtitle": "x"}})',
+                                      'delete("https://api.hubapi.com/crm/v3/objects/contacts/77777")', 'post("http://127.0.0.1:9/api/v1/workflows", json={})'])
+def test_a_write_that_the_lab_stopped_ends_the_lab(make, request_):
+    """The process that tried it only ends with an error, which can have many reasons."""
+    _, lab = make()
+    fake = lab.path.parent / "dexraflow"            # counted.py starts what is in this folder
+    fake.mkdir()
+    (fake / "__init__.py").touch()
+    (fake / "__main__.py").write_text(f"import requests\nrequests.{request_}\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="tried to send what it may not send") as e:
+        lab.command("apply", "RB-1")
+    assert "77777" not in str(e.value) and [x["event"] for x in lab.noted()] == ["refused by the lab"]
+
+
+@pytest.mark.parametrize("change", [lambda r: r[:-1], lambda r: [*r[:-1], r[0]], lambda r: []])
+def test_a_lead_that_the_answer_leaves_out_ends_the_lab(make, monkeypatch, change):
+    batch_lab, lab = make()
+    lab.execution = 1
+    every = [{"lead": x["lead"], "state": "complete", "operations": []} for x in lab.batch]
+    answer = {"batch": None, "counts": {}, "records": every}
+    monkeypatch.setattr(lab, "command", lambda *words, **kw: (0, answer))
+    assert batch_lab.rounds(lab)["rounds"] == 0
+    answer["records"] = change(every)
+    with pytest.raises(AssertionError, match="not about each of the 10 once"):
+        batch_lab.rounds(lab)
+
+
+def test_the_check_sees_a_lead_that_dexraflow_says_nothing_about(make, monkeypatch):
+    batch_lab, lab = make()
+    import batch_check
+    for k in ("HUBSPOT_ACCESS_TOKEN", "SLACK_BOT_TOKEN", "LEMLIST_API_KEY"):
+        monkeypatch.setenv(k, "xoxb-made-up")
+    x = next(x for x in lab.batch if x["kind"] == "changed by a person")
+    m = {"run": lab.run, "shape": lab.shape, "since": f"{lab.began.timestamp() - 120:.6f}", "campaign": lab.campaign, "channel": lab.channel, "owner": lab.owner, "company": batch_lab.COMPANY,
+         "by hand": batch_lab.BY_HAND, "subject": batch_lab.SUBJECT, "text": batch_lab.TEXT, "stopped": {}, "leads": [{**x, "contact": lab.contact(x["email"])}]}
+
+    def problems(said):
+        return batch_check.check(m | {"said": said}, f"http://127.0.0.1:{lab.front.server.server_address[1]}")["wrong"][0]["problems"]
+    assert set(problems({})) - set(problems({str(x["lead"]): "conflict"})) == {"Dexraflow says nothing about this lead"}

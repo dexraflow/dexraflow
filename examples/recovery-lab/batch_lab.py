@@ -220,6 +220,8 @@ class BatchLab(SlackLab, LemlistLab):
         rows = self.noted(start)
         self.phases.append({"what": " ".join(w for w in words if not w.startswith(("/", "--"))).split(" ")[0] + (" --dry-run" if "--dry-run" in words else ""), "exit code": p.returncode,
                             "seconds": round(time.time() - began, 1), **measured(rows), **({"killed": f"{killed['kind']}, {hold.split(':')[2]}"} if killed else {})})
+        tried = next((x for x in rows if x["event"] == "refused by the lab"), None)
+        must(not tried, f"Dexraflow tried to send what it may not send: {tried and tried['method']} {tried and tried['path']}. The lab stopped it")
         if hold:
             must(killed and p.returncode == -signal.SIGKILL, f"the process was to be killed at {hold}, and ended with {p.returncode}: {(out or err)[-600:]}")
             lead = next(x for x in self.batch if killed["about"] in (x["email"], self.contacts.get(x["email"])))
@@ -262,6 +264,7 @@ def rounds(lab: BatchLab) -> dict:
     for turn in range(1, 6):
         code, got = lab.command("plan", "--execution-id", str(lab.execution), "--policy", str(lab.path))
         must(isinstance(got, dict), got)
+        must(sorted(r["lead"] for r in got["records"]) == [x["lead"] for x in lab.batch], f"the answer is about {len(got['records'])} leads, and not about each of the {len(lab.batch)} once")
         if turn == 1:
             facts["found at first"] = got["counts"]
             facts["of each kind"] = states(lab, got)
@@ -294,7 +297,8 @@ def rounds(lab: BatchLab) -> dict:
             if x["status"] not in ("recovered", "not_needed"):
                 facts.setdefault("not done at once", []).append([next(y["kind"] for y in lab.batch if y["lead"] == x["lead"]), x["status"], tidy(lab, x["why"])])
         before = len([x for x in lab.noted() if x["event"] == "sent" and x["kind"]])
-        lab.command("apply", rb)
+        _, r = lab.command("apply", rb)
+        must(isinstance(r, dict), r)
         must(len([x for x in lab.noted() if x["event"] == "sent" and x["kind"]]) == before, "a further apply wrote something")
     raise AssertionError("after five rounds there is still something to recover")
 

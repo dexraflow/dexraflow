@@ -73,9 +73,13 @@ class Counter:
         service, path = SERVICES.get(url.netloc, "n8n"), unquote(url.path)
         raw = request.body or b""
         body = json.loads(raw) if raw and "json" in str(request.headers.get("content-type")) else {}
-        kind = kind_of(service, request.method, path, body)
         self.n += 1
-        row = {"service": service, "method": request.method, "path": re.sub(r"\d{5,}|cam_\w+|[^/]+@[^/]+|[^/]+%40[^/]+", "*", path), "kind": kind}
+        row = {"service": service, "method": request.method, "path": re.sub(r"\d{5,}|cam_\w+|[^/]+@[^/]+|[^/]+%40[^/]+", "*", path), "kind": ""}
+        try:
+            row["kind"] = kind = kind_of(service, request.method, path, body)
+        except SystemExit:                          # noted, so that the lab cannot miss it
+            self.note(event="refused by the lab", **row)
+            raise
         stop = False
         if kind:
             who = about(kind, path, body)

@@ -1,6 +1,10 @@
 """One made-up lead, simulated n8n, HubSpot, lemlist and Slack, and the real recovery engine and adapters."""
+import os
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from dexraflow.crm.hubspot import HubSpotCRM
 from dexraflow.recovery import policy as policies
@@ -20,6 +24,18 @@ ERROR_503 = {"!error": {"message": "Service unavailable", "httpCode": "503"}}
 ERROR_429 = {"!error": {"message": "Too many requests", "httpCode": "429"}}
 ERROR_401 = {"!error": {"message": "Authentication expired", "httpCode": "401"}}
 TIMEOUT = {"!error": {"message": "timeout of 10000ms exceeded", "code": "ECONNABORTED"}}
+
+POSTGRES = os.environ.get("DEXRAFLOW_TEST_LEDGER") == "postgres"
+sqlite_only = pytest.mark.skipif(POSTGRES, reason="about SQLite's file, or about claims by process number. The server's counterpart is in test_server_ledger.py")
+
+
+def stored(world):
+    """Everything that is kept, as one text."""
+    if POSTGRES:
+        tables = ("operations", "plans", "attempts", "claims", "batches", "events")
+        return "\n".join(str(x) for name in tables for x in world.ledger._c.execute(f"select * from recovery_{name}"))
+    with open(world.db, "rb") as raw:
+        return "\n".join(sqlite3.connect(world.db).iterdump()) + raw.read().decode("latin-1")
 
 
 class World:

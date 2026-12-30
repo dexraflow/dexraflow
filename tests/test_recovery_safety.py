@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 import requests
-from recovery_world import ERROR_429, NODES, T0, TIMEOUT, World
+from recovery_world import ERROR_429, NODES, T0, TIMEOUT, World, sqlite_only, stored
 
 from dexraflow import cli as main_cli
 from dexraflow.errors import DexraflowError, mask, render
@@ -294,7 +294,7 @@ def test_a_routing_value_is_not_kept_and_old_proposals_are_purged(full):
     full.edit("source.region", "source.email")
     full.ran()
     full.look()
-    assert b"ada@example.com" not in full.db.read_bytes()
+    assert "ada@example.com" not in stored(full)
 
 
 def test_purge_also_clears_a_proposal_nobody_approved(w):
@@ -703,6 +703,7 @@ def test_a_task_is_not_made_when_the_owner_is_cleared_in_between(full):
     assert full.engine().apply(plan["id"])["status"] == L.FAILED and tasks_made(full) == 0
 
 
+@sqlite_only
 def test_a_worker_that_slept_through_a_cancel_writes_nothing_more(full):
     full.edit("approval_expiry_minutes: 30", "approval_expiry_minutes: 1000")
     full.ran()
@@ -743,6 +744,7 @@ def test_a_cancel_during_the_last_reads_stops_the_write_and_one_during_the_write
     assert w.engine().apply(plan["id"])["status"] == L.DONE and said == ["DX503"]
 
 
+@sqlite_only
 def test_claims_of_another_computer_are_respected_until_they_are_old(w):
     row = "insert or replace into recovery_claims values ('r', 1, 'theirs', 999999, 'another-computer', ?)"
     w.ledger._c.execute(row, (w.now.isoformat(),))

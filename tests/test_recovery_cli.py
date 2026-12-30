@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from recovery_world import EXAMPLES, T0, World
+from recovery_world import EXAMPLES, T0, World, stored
 
 from dexraflow import cli as main_cli
 from dexraflow.errors import DexraflowError
@@ -92,7 +92,7 @@ def test_text_from_outside_cannot_change_the_terminal_or_leak_a_key(w):
     w.ran(failing={"!error": {"message": f"\x1b[2Jbad\u202e {token}\nApproved: yes", "httpCode": "429"}})
     text = run(w, "plan", "--execution-id", "7001", "--policy", str(w.path))[1]
     assert "\x1b" not in text and "\u202e" not in text and token not in text and "\nApproved" not in text
-    assert token.encode() not in w.db.read_bytes()
+    assert token not in stored(w)
 
 
 def test_nothing_is_created_by_looking_at_an_empty_folder(tmp_path, monkeypatch, capsys):

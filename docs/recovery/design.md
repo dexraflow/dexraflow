@@ -134,6 +134,21 @@ What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.jso
 - **Not chosen:** one approval over a changing set of leads, parallel requests, and a queue with workers of its own. None is
   needed to repair a few hundred records, and each makes it harder to say what was approved and what was sent.
 
+## The server's ledger, in development
+
+`dexraflow/server/` keeps the same ledger in PostgreSQL, for several customers and several workers. There is no server to start yet: no API and no
+worker program. It was tested on a real PostgreSQL 14, with simulated n8n, HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none of this.
+
+- **One set of rules.** `PostgresLedger` is the ledger of `ledger.py` with another way to open, lock and ask the database. All recovery tests run on both.
+- **One writer for each customer at a time**, by a lock on the customer's row. SQLite works like this, and the rules rely on it.
+- **Customers are kept apart three times**: a connection is made for one customer, the customer is part of every key, and PostgreSQL's row security
+  hides all other rows. The server's two database users own no table. A user for whom row security does not hold is refused.
+- **The part that takes requests cannot begin a write to a service.** Its database user may neither note an attempt nor hold a contact.
+- **A job belongs to one worker for a limited time** (a lease), which it renews. When the worker dies or freezes, the next one gets the job with a higher number. Every
+  note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
+  nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds.
+- **One job of a customer applies plans at a time.** So a batch has one stop, one limit and one pace.
+
 ## Security
 
 - `inspect`, `detect` and `plan` build a destination that cannot write. `demo` writes only to a simulated one.

@@ -33,6 +33,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The recovery ledger in PostgreSQL, for several customers and workers (in development, `pip install "dexraflow[server]"`). It is the ground for a server:
+  there is no API and no worker program yet, and the command line does not use it. Tested on a real PostgreSQL with simulated services only.
 - `dexraflow recovery detect --plan` (experimental) also proposes a plan for what can be corrected, with `--every` and
   `--notify` too. It approves and writes nothing, and leaves alone what a person has decided. Tested on simulated services only.
 - For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every

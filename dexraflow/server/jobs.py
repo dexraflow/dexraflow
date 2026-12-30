@@ -1,0 +1,172 @@
+"""Jobs, and the lease with which exactly one worker at a time holds one.
+
+A lease is a short reservation. The worker renews it while it lives. When it does not, the lease ends by the clock of the
+database, and the next worker gets the job with a higher number. Every write to the ledger names the number, so whatever the
+worker before still does, once it wakes up, is refused.
+
+At most one job of a customer applies plans at a time. So a batch has one worker, and its stop, its limit and its pace are
+those of that worker. A job that closes an interrupted plan by hand counts as one too: it needs the same hold on the contact.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import psycopg2
+
+from ..errors import DexraflowError
+from ..recovery.model import digest
+from .db import Connection, _name
+from .ledger import LEASE_SECONDS, RENEW_SECONDS, LeaseLost
+
+QUEUED, RUNNING, PAUSED, FINISHED, FAILED, STOPPED = "queued", "running", "waiting", "finished", "failed", "cancelled"
+OVER = (FINISHED, FAILED, STOPPED)
+INSPECT, PLAN, APPLY, CLOSE, DETECT = "inspect", "plan", "apply", "close", "detect"
+FIELDS = "id, kind, status, request, by_whom, created_at, finished_at, stop_asked, result, lease_no, request_digest"
+
+
+def _job(r: tuple) -> dict:
+    out = dict(zip(FIELDS.split(", "), r))
+    return {**out, "request": json.loads(out["request"]), "result": json.loads(out["result"]) if out["result"] else None}
+
+
+class Jobs:
+    """The jobs of one customer."""
+
+    def __init__(self, connect: Callable[[], Connection]):
+        self._c, self._lock = connect(), threading.RLock()
+
+    def close(self) -> None:
+        self._c.close()
+
+    def _write(self, *statements: tuple[str, tuple]) -> list:
+        """All of them or none, after whoever writes for this customer now."""
+        with self._lock:
+            try:
+                self._c.begin()
+                out = [self._c.execute(sql, args) for sql, args in statements]
+                rows = [(q.fetchall() if q.description else [], q.rowcount) for q in out]
+                self._c.execute("commit")
+                return rows
+            except BaseException as e:
+                self._c.execute("rollback")
+                if isinstance(e, psycopg2.Error) and not isinstance(e, psycopg2.errors.UniqueViolation):
+                    raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
+                raise
+
+    def add(self, kind: str, request: dict, by: str = "", key: str | None = None) -> tuple[dict, bool]:
+        """(the job, whether it is new). The same key with the same request is the same job, however often it is sent."""
+        same = digest([kind, request])
+        rows, n = self._write(("insert into jobs (kind, request, by_whom, idempotency_key, request_digest) values (?,?,?,?,?) on conflict (tenant, idempotency_key) do nothing "
+                               f"returning {FIELDS}", (kind, json.dumps(request), by, key, same)))[0]
+        if n:
+            return _job(rows[0]), True
+        old = self._c.execute(f"select {FIELDS} from jobs where idempotency_key=?", (key,)).fetchone()
+        if old[-1] != same:
+            raise DexraflowError("DX602", "This Idempotency-Key was used for another request", fix="Use a new key for a new request.", reason="key_reused")
+        return _job(old), False
+
+    def get(self, job: int) -> dict:
+        r = self._c.execute(f"select {FIELDS} from jobs where id=?", (job,)).fetchone()
+        if not r:
+            raise DexraflowError("DX602", f"There is no job {job}", reason="not_found")
+        return _job(r)
+
+    def stop(self, job: int, by: str) -> dict:
+        """One that waits ends at once, one that runs ends after the lead it is at."""
+        self._write(("update jobs set stop_asked=? where id=? and status in (?,?,?)", (by or "somebody", job, QUEUED, RUNNING, PAUSED)),
+                    ("update jobs set status=?, finished_at=clock_timestamp() where id=? and status in (?,?)", (STOPPED, job, QUEUED, PAUSED)))
+        return self.get(job)
+
+    # -- the worker's side ----------------------------------------------------------
+    def take(self, job: int, worker: str) -> int | None:
+        """The number of the new lease, or None when another worker was faster."""
+        try:
+            rows, _ = self._write(("update jobs set status=?, lease_no=lease_no+1, worker=?, renewed_at=clock_timestamp(), lease_until=clock_timestamp() + make_interval(secs => ?) "
+                                   "where id=? and (status in (?,?) and not_before <= clock_timestamp() or status=? and lease_until < clock_timestamp()) returning lease_no",
+                                   (RUNNING, worker, LEASE_SECONDS, job, QUEUED, PAUSED, RUNNING)))[0]
+        except psycopg2.errors.UniqueViolation:     # another job of this customer applies plans now
+            return None
+        return int(rows[0][0]) if rows else None
+
+    def renew(self, job: int, number: int) -> str | None:
+        """Still here. None when the lease is over, else what `stop` was asked with, or "".
+        It does not wait for the customer's other writes: a long one must not cost a worker its job."""
+        with self._lock:
+            try:
+                self._c.begin(wait=False)
+                r = self._c.execute("update jobs set renewed_at=clock_timestamp(), lease_until=clock_timestamp() + make_interval(secs => ?) "
+                                    "where id=? and lease_no=? and status=? and lease_until > clock_timestamp() returning stop_asked", (LEASE_SECONDS, job, number, RUNNING)).fetchone()
+                self._c.execute("commit")
+            except BaseException:
+                self._c.execute("rollback")
+                raise
+        return r[0] if r else None
+
+    def finish(self, job: int, number: int, status: str, result: dict, again_in: float | None = None) -> bool:
+        """Give the job back: over, or with `again_in` seconds to be taken up again. False when it was no longer this worker's."""
+        over = again_in is None
+        _, n = self._write((f"update jobs set status=?, result=?, finished_at={'clock_timestamp()' if over else 'null'}, not_before=clock_timestamp() + make_interval(secs => ?), lease_until=null "
+                            "where id=? and lease_no=? and status=?", (status if over else PAUSED, json.dumps(result), again_in or 0, job, number, RUNNING)))[0]
+        return bool(n)
+
+
+def next_jobs(dsn: str, schema: str = "public") -> list[tuple[int, int]]:
+    """(customer, job) that can be taken now, the customer who waited longest first."""
+    c = psycopg2.connect(dsn)
+    try:
+        with c, c.cursor() as q:
+            q.execute(f"select tenant, job from {_name(schema)}.next_jobs()")
+            return [(int(a), int(b)) for a, b in q.fetchall()]
+    finally:
+        c.close()
+
+
+@dataclass
+class Lease:
+    """Renews a taken job in the background until it is left. `lost` and `stop` are what the worker has to look at."""
+    jobs: Jobs                               # a connection of its own: the ledger's is busy while something is written
+    job: int
+    number: int
+    every: float = RENEW_SECONDS
+    lost: bool = False
+    asked: str = ""
+    _end: threading.Event = field(default_factory=threading.Event)
+    _thread: Any = None
+
+    def __enter__(self) -> Lease:
+        self._thread = threading.Thread(target=self._go, daemon=True, name=f"lease-{self.job}")
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self._end.set()
+        self._thread.join(timeout=15)
+
+    def _go(self) -> None:
+        while not self._end.wait(self.every):
+            self.renew()
+            if self.lost:
+                return
+
+    def renew(self) -> None:
+        try:
+            said = self.jobs.renew(self.job, self.number)
+        except psycopg2.Error:                  # the next try may work. If none does, the lease ends by itself, and the ledger says so
+            return
+        self.lost, self.asked = said is None, said or self.asked
+
+    def stop(self) -> str:
+        """For `Batches.apply`: a reason to end before the next lead, or ""."""
+        if self.lost:
+            return str(LeaseLost())
+        return f"{self.asked} stopped it" if self.asked else ""
+
+
+def me() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"

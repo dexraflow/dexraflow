@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from batch_world import STEPS, BatchWorld, Flow, lead
-from recovery_world import T0
+from recovery_world import T0, sqlite_only
 
 from dexraflow.errors import DexraflowError, mask
 from dexraflow.recovery import cli, policy as policies
@@ -244,6 +244,7 @@ def test_a_limit_that_was_waited_out_does_not_stop_the_leads_that_follow(w):
     assert [x["status"] for x in r["rows"]] == ["failed", "recovered", "recovered", "recovered"] and not r["stopped"] and many.engine.refused == ""
 
 
+@sqlite_only
 def test_a_blocked_commit_leaves_the_ledger_usable(tmp_path):
     ledger = Ledger(tmp_path / "ledger.db")
     ledger._c.execute("pragma busy_timeout=50")
@@ -278,6 +279,7 @@ def test_data_nested_too_deep_is_no_crash(w):
         w.survey()
 
 
+@sqlite_only
 def test_a_restarted_container_takes_over_the_claim_of_the_one_before(tmp_path, monkeypatch):
     """It has the same host name and process id. A live claim of this process still keeps others out."""
     from dexraflow.recovery import ledger as module
@@ -397,6 +399,7 @@ def test_an_update_that_cannot_be_checked_any_more_names_the_way_out(w):
     assert w.ledger.plan(1001)["status"] == "unresolved"
 
 
+@sqlite_only
 def test_a_ledger_that_cannot_be_read_after_a_write_does_not_hide_the_lead(w):
     """A VACUUM or a backup holds the file for itself alone, so that reads fail as well."""
     w.batch(2, fails=(1, 2), at=UPD, wrote=())
@@ -423,6 +426,7 @@ def test_a_ledger_that_cannot_be_read_after_a_write_does_not_hide_the_lead(w):
     assert w.ledger.plan(1001)["status"] == "applying" and w.ledger.plan(1002)["status"] == "approved"
 
 
+@sqlite_only
 def test_a_disk_that_is_full_after_a_write_does_not_hide_the_lead(w):
     """SQLite ends a transaction by itself when the disk is full, so there is nothing to roll back."""
     w.batch(2, fails=(1, 2), at=UPD, wrote=())

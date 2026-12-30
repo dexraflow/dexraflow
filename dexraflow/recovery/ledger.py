@@ -4,6 +4,10 @@ It lives in the same SQLite file as the rest of Dexraflow, in tables of its own,
 missing (the project's convention). An attempt is committed before its request is sent, so a
 crash leaves a trace, and a claim is taken in an immediate transaction, so two workers never
 correct one record at the same time.
+
+A server keeps the same tables in PostgreSQL (`dexraflow/server/ledger.py`). It takes over everything here but the
+few methods that say how the database is opened, locked and asked, so that there is one set of rules, not two.
+So the SQL in this file must be such that both databases understand it.
 """
 from __future__ import annotations
 
@@ -62,8 +66,11 @@ class Decisions:
 
 
 class Ledger:
+    Failure: Any = sqlite3.Error        # what the database's own errors are
+
     def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
         self.path, self._clock, self._lock = str(path), clock, threading.RLock()
+        self._c: Any = None
         try:
             if self.path != ":memory:" and not Path(self.path).exists():      # it will hold contact values: for this user only
                 os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
@@ -101,36 +108,43 @@ class Ledger:
     def close(self) -> None:
         self._c.close()
 
+    def _begin(self) -> None:
+        self._c.execute("begin immediate")
+
+    def _insert(self, c: Any, sql: str, args: tuple) -> int:
+        """Add one row to a table that counts its own numbers, and return the number."""
+        return int(c.execute(sql, args).lastrowid or 0)
+
     @contextmanager
-    def _tx(self) -> Iterator[sqlite3.Connection]:
+    def _tx(self) -> Iterator[Any]:
         with self._lock:
             try:
-                self._c.execute("begin immediate")
-            except sqlite3.Error as e:
+                self._begin()
+            except self.Failure as e:
                 raise self._busy(e) from e
             try:
                 yield self._c
             except BaseException as e:
                 if self._c.in_transaction:      # on a full disk sqlite has ended it by itself
                     self._c.execute("rollback")
-                if isinstance(e, sqlite3.Error):
+                if isinstance(e, self.Failure):
                     raise self._busy(e) from e
                 raise
             try:
                 self._c.execute("commit")
-            except sqlite3.Error as e:          # a program that reads it can let a transaction begin and not end
+            except self.Failure as e:           # a program that reads it can let a transaction begin and not end
                 if self._c.in_transaction:
                     self._c.execute("rollback")
                 raise self._busy(e) from e
 
-    def _busy(self, e: sqlite3.Error) -> DexraflowError:
+    def _busy(self, e: Exception) -> DexraflowError:
         return DexraflowError("DX502", f"The recovery ledger in {self.path} is not available ({e})", fix=BUSY)
 
-    def _read(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
+    def _read(self, sql: str, args: tuple = ()) -> Any:
         """A program that holds the file for itself alone, such as a VACUUM, stops reads too."""
         try:
             return self._c.execute(sql, args)
-        except sqlite3.Error as e:
+        except self.Failure as e:
             raise self._busy(e) from e
 
     def now(self) -> datetime:
@@ -139,17 +153,21 @@ class Ledger:
     def _now(self) -> str:
         return self._clock().isoformat()
 
-    def _event(self, c: sqlite3.Connection, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
-        c.execute("insert into recovery_events (at, plan_id, op_key, event, detail) values (?,?,?,?,?)",
-                  (self._now(), plan_id, op_key, event, json.dumps(detail, default=str)))
+    def _event(self, c: Any, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
+        self._note(c, event, plan_id, op_key, **detail)
+
+    def _note(self, c: Any, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> int:
+        return self._insert(c, "insert into recovery_events (at, plan_id, op_key, event, detail) values (?,?,?,?,?)",
+                            (self._now(), plan_id, op_key, event, json.dumps(detail, default=str)))
 
     def event(self, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
         with self._tx() as c:
             self._event(c, event, plan_id, op_key, **detail)
 
-    def events(self, plan_id: int | None = None, limit: int = -1) -> list[dict]:
-        where, args = ("where plan_id=?", (plan_id, limit)) if plan_id is not None else ("", (limit,))
-        rows = self._read(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc limit ?", args).fetchall()
+    def events(self, plan_id: int | None = None, limit: int | None = None) -> list[dict]:
+        where, args = ("where plan_id=?", (plan_id,)) if plan_id is not None else ("", ())
+        last, more = ("limit ?", (limit,)) if limit is not None else ("", ())
+        rows = self._read(f"select id, at, plan_id, op_key, event, detail from recovery_events {where} order by id desc {last}", (*args, *more)).fetchall()
         return [{"id": r[0], "at": r[1], "plan": r[2], "operation": r[3], "event": r[4], **json.loads(r[5])} for r in reversed(rows)]
 
     def events_named(self, event: str) -> list[dict]:
@@ -181,8 +199,11 @@ class Ledger:
             data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
-            c.execute("insert or replace into recovery_operations values (?,?,?,?,?,?)",
-                      (f.key, f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str)))
+            row = (f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str), f.key)
+            if old:
+                c.execute("update recovery_operations set execution_state=?, verification_state=?, recovery_state=?, updated_at=?, data=? where key=?", row)
+            else:
+                c.execute("insert into recovery_operations (execution_state, verification_state, recovery_state, updated_at, data, key) values (?,?,?,?,?,?)", row)
             if not old or old[1] != f.verification:
                 self._event(c, "observed", None, f.key, verification=f.verification, execution=f.execution_state)
         return {"recovery": state}
@@ -198,10 +219,10 @@ class Ledger:
     def operations(self, kind: str = "") -> list[dict]:
         return [self._op(r) for r in self._read(
             "select key, execution_state, verification_state, recovery_state, updated_at, data from recovery_operations "
-            "where instr(data, ?) order by updated_at desc", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
+            "where instr(data, ?) > 0 order by updated_at desc", (json.dumps({"kind": kind})[1:-1] if kind else "{",))]
 
     @staticmethod
-    def _held(c: sqlite3.Connection, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
+    def _held(c: Any, held: tuple[int, str] | None, status: tuple[str, ...] = (APPLYING,)) -> bool:
         """Does this worker still hold the record, and is its plan still in that state? One that was
         suspended for hours can have been replaced, and must not touch what came after it."""
         return held is None or bool(c.execute(f"select 1 from recovery_plans p, recovery_claims k where p.id=? and k.token=? and p.status in ({','.join('?' * len(status))})",
@@ -210,7 +231,7 @@ class Ledger:
     def holds(self, held: tuple[int, str]) -> bool:
         try:
             return self._held(self._c, held)
-        except sqlite3.Error as e:
+        except self.Failure as e:
             raise self._busy(e) from e
 
     def set_recovery(self, key: str, state: str, verification: str | None = None, reason: str = "", held: tuple[int, str] | None = None) -> bool:
@@ -234,7 +255,7 @@ class Ledger:
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
         same, keys = digest(proposal), {a["key"] for a in body["actions"]}
-        about = " or ".join(["instr(data, ?)"] * len(keys))          # found by the database: a batch has many open plans
+        about = " or ".join(["instr(data, ?) > 0"] * len(keys))          # found by the database: a batch has many open plans
         replaced: list[int] = []
         with self._tx() as c:
             if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
@@ -273,7 +294,7 @@ class Ledger:
         return self.plan(pid), True
 
     @staticmethod
-    def _reset(c: sqlite3.Connection, data: str) -> None:
+    def _reset(c: Any, data: str) -> None:
         """The operations of a plan that is over no longer wait for a decision."""
         for a in json.loads(data)["actions"]:
             c.execute("update recovery_operations set recovery_state=? where key=? and recovery_state in (?,?)", (NONE, a["key"], AWAITING, OP_APPROVED))
@@ -288,7 +309,7 @@ class Ledger:
     def decisions(self, workflow: str, since: datetime | None = None) -> Decisions:
         """What people decided about this workflow, whatever became of it. A plan that only ran out or was replaced, without an
         approval, does not count. With `since` only what was changed from then on."""
-        rows = self._read("select data from recovery_plans where (status not in (?,?,?) or approval is not null) and updated_at >= ? and instr(data, ?)",
+        rows = self._read("select data from recovery_plans where (status not in (?,?,?) or approval is not null) and updated_at >= ? and instr(data, ?) > 0",
                           (WAITING, EXPIRED, INVALIDATED, since.isoformat() if since else "", json.dumps(workflow))).fetchall()
         out = Decisions(set(), set())
         for body in (json.loads(r[0]) for r in rows):
@@ -301,7 +322,7 @@ class Ledger:
     def waiting(self, workflow: str, policy: str) -> list[dict]:
         """The plans that a person can still decide about."""
         oldest = (self._clock() - timedelta(hours=PLAN_HOURS)).isoformat()
-        rows = self._read("select id from recovery_plans where status=? and created_at > ? and instr(data, ?) order by id", (WAITING, oldest, json.dumps(workflow))).fetchall()
+        rows = self._read("select id from recovery_plans where status=? and created_at > ? and instr(data, ?) > 0 order by id", (WAITING, oldest, json.dumps(workflow))).fetchall()
         return [p for p in (self.plan(r[0]) for r in rows) if (p["body"]["workflow"]["id"], p["body"]["policy"]["name"]) == (workflow, policy)]
 
     def start_telling(self, plans: list[int]) -> int | None:
@@ -316,8 +337,7 @@ class Ledger:
                 heard.update(d.get("plans") or (json.loads(old[0])["plans"] if old else [pid]))
             if set(plans) <= heard:
                 return None
-            self._event(c, TELLING, plans=plans)
-            return int(c.execute("select last_insert_rowid()").fetchone()[0])
+            return self._note(c, TELLING, plans=plans)
 
     def end_telling(self, event_id: int, sent: bool) -> None:
         with self._tx() as c:
@@ -386,7 +406,7 @@ class Ledger:
     def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
         """With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
         subject = digest([words])
-        rows = self._read("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?)", (*SEEN.values(), subject)).fetchall()
+        rows = self._read("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?) > 0", (*SEEN.values(), subject)).fetchall()
         for key, detail in rows:
             if json.loads(detail).get("subject") == subject:
                 o = {} if key == op_key or not chain else self.operation(key) or {}
@@ -446,12 +466,16 @@ class Ledger:
         """Note the write before it is sent. None when this worker no longer holds the record: it
         was suspended for hours, and another command took over or closed the plan."""
         with self._tx() as c:
-            if not self._held(c, (plan_id, token)):
+            if not self._held(c, (plan_id, token)) or not self._may_send():
                 return None
-            n = c.execute("insert into recovery_attempts (op_key, plan_id, action, started_at, result) values (?,?,?,?,?)",
-                          (op_key, plan_id, action, self._now(), INTENT)).lastrowid
+            n = self._insert(c, "insert into recovery_attempts (op_key, plan_id, action, started_at, result) values (?,?,?,?,?)",
+                             (op_key, plan_id, action, self._now(), INTENT))
             self._event(c, "attempt_started", plan_id, op_key, action=action, attempt=n)
-        return int(n or 0)
+        return n
+
+    def _may_send(self) -> bool:
+        """Is this worker still sure that nobody replaced it?"""
+        return True
 
     def finish_attempt(self, attempt_id: int, result: str, reference: str = "", why: str = "") -> None:
         with self._tx() as c:
@@ -476,8 +500,11 @@ class Ledger:
         try:
             yield token
         finally:
-            with self._tx() as c:
-                c.execute("delete from recovery_claims where record=? and token=?", (record, token))
+            self._release(record, token)
+
+    def _release(self, record: str, token: str) -> None:
+        with self._tx() as c:
+            c.execute("delete from recovery_claims where record=? and token=?", (record, token))
 
     # -- retention ----------------------------------------------------------------
     def purge(self, days: int) -> int:

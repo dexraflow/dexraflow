@@ -297,11 +297,11 @@ class RecoveryEngine:
                     stop = newer if newer[0] else self._enrolled_before(f, policy, execution, result.object_id) if f.kind == ENROLL else None
                 if stop:
                     f.verification, f.reason, f.failure_class = stop
-                    f.recoverable, f.human_required, f.changes = False, c.CLASSES[f.failure_class].human, []
+                    f.recoverable, f.human_required, f.changes, f.unread = False, c.CLASSES[f.failure_class].human, [], f.failure_class == c.TRANSIENT
                     if f.kind == OWNER and not result.owner_id:
                         for t in (x for x in result.findings if x.kind == TASK and x.recoverable):      # it would belong to nobody
                             t.verification, t.reason, t.failure_class, t.wait_until = UNKNOWN, "it is not known who should own the task: " + f.reason, f.failure_class, f.wait_until
-                            t.recoverable, t.human_required, t.changes = False, f.human_required, []
+                            t.recoverable, t.human_required, t.changes, t.unread = False, f.human_required, [], f.unread
             if not execution.root_known:        # under the wrong key it would stay open for good
                 continue
             self.ledger.record(f, execution_id=execution.id, execution_started=execution.started_at.isoformat() if execution.started_at else "", workflow_id=execution.workflow_id, policy=policy.name, policy_version=policy.version,
@@ -641,8 +641,9 @@ class RecoveryEngine:
         """(the plan or None, what was found, whether the plan is new). For an execution about one lead."""
         return self.propose(policy, self.inspect(policy, execution_id), by)
 
-    def propose(self, policy: Policy, result: Reconciliation, by: str = "") -> tuple[dict | None, Reconciliation, bool]:
-        """`by` is who asked for the plan. It is kept in the history, not in the plan, so that the same plan stays the same."""
+    def propose(self, policy: Policy, result: Reconciliation, by: str = "", looked_at: datetime | None = None) -> tuple[dict | None, Reconciliation, bool]:
+        """`by` is who asked for the plan. It is kept in the history, not in the plan, so that the same plan stays the same.
+        `looked_at` is for a plan that no person asked for, and says when `result` was read: see `Ledger.add_plan`."""
         todo = [f for f in result.findings if f.recoverable]
         if not todo:
             return None, result, False
@@ -673,10 +674,17 @@ class RecoveryEngine:
             body["channel"] = {"destination": self.channel.name, "account": self.channel.account_id, "id": policy.message.channel}
         if self.outreach and policy.enrollment and any(f.kind == ENROLL for f in todo):
             body["outreach"] = {"destination": self.outreach.name, "account": self.outreach.account_id, "id": policy.enrollment.campaign}
-        plan, new = self.ledger.add_plan(body, **({"by": by} if by else {}))
+        plan, new = self.ledger.add_plan(body, **({"by": by} if by else {}), **({"looked_at": looked_at, "usable": self._usable} if looked_at else {}))
         for f in todo:
             f.recovery = AWAITING if plan["status"] == L.WAITING else APPROVED
         return plan, result, new
+
+    def _usable(self, meant: dict) -> bool:
+        """Can a plan that names this policy still be approved? The same file can lie at two places."""
+        try:
+            return self.policy_store.newest(meant).digest == meant["digest"]
+        except policies.PolicyError:
+            return False
 
     # ------------------------------------------------------------ deciding
     @staticmethod

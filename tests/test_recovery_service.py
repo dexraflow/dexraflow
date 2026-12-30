@@ -288,6 +288,108 @@ def test_without_settings_nothing_is_made(tmp_path, monkeypatch):
     assert not (tmp_path / "x.db").exists()
 
 
+# ---------------------------------------------------------------- planning without being asked
+def command(w, *words):
+    said = []
+    a = main_cli._parser().parse_args(["recovery", *words])
+    return cli.run(a, out=said.append, engine=w.engine(writes=a.action == "apply" and not a.dry_run)), "\n".join(said)
+
+
+def found(w, by="watcher"):
+    s = service(w)
+    return s.propose_found(w.policy, s.detect(w.policy), by)
+
+
+def test_what_is_detected_gets_one_plan_and_nothing_is_approved_or_written(w):
+    w.ran()
+    assert [(x.id, x.new) for x in found(w)] == [("RP-1001", True)]
+    w.now += timedelta(minutes=5)
+    assert [(x.id, x.new) for x in found(w)] == [("RP-1001", False)]
+    assert w.ledger.plan(1001)["status"] == L.WAITING and w.ledger.people(1001) == {"planned": "watcher"}
+    assert not (w.hubspot.writes or w.slack.writes or w.lemlist.writes)
+
+
+@pytest.mark.parametrize("decide", ["reject", "cancel", "approve"])
+def test_what_a_person_decided_is_not_proposed_again_by_itself(w, decide):
+    w.ran()
+    p = found(w)[0]
+    s = service(w)
+    s.approve(p.id, BY, p.plan["digest"][:12]) if decide == "approve" else s.close(p.id, BY, cancel=decide == "cancel")
+    before = w.ledger.plan(1001)["status"]
+    w.edit("max_attempts: 2", "max_attempts: 1")              # also not when the plan would look different now
+    assert found(w) == [] and w.ledger.plan(1001)["status"] == before and len(w.ledger.plans()) == 1
+    if decide != "approve":                                     # who asks for a plan gets one
+        assert service(w).plan(w.policy, "7001").id == "RP-1002"
+
+
+def test_a_plan_nobody_looked_at_in_time_is_proposed_again(w):
+    w.ran()
+    found(w)
+    w.now += timedelta(hours=22)
+    w.ledger._c.execute("update recovery_plans set created_at=?", ((w.now - timedelta(hours=25)).isoformat(),))
+    assert [(x.id, x.new) for x in found(w)] == [("RP-1002", True)] and w.ledger.plan(1001)["status"] == L.INVALIDATED
+
+
+def test_a_batch_of_which_one_lead_was_decided_is_left_to_the_person(b):
+    b.batch(3, wrote=[])
+    p = found(b)[0]
+    assert p.id == "RB-1" and len(p.batch["plans"]) == 3
+    service(b).close(f"RP-{p.batch['plans'][1]}", BY, "not this one")
+    assert found(b) == [] and len(b.ledger.plans()) == 3 and len(b.ledger.batches()) == 1
+
+
+def test_a_fixed_execution_gets_no_plan(w):
+    w.ran()
+    n = w.approved()["id"]
+    w.engine().apply(n)
+    assert found(w) == [] and len(w.ledger.plans()) == 1
+
+
+def test_detect_plan_on_the_command_line(w, monkeypatch):
+    w.ran()
+    sent = []
+
+    class Channel:
+        def send(self, text, card=None, to=None):
+            sent.append(text)
+            return True
+    monkeypatch.setattr("dexraflow.notify.get_notifier", Channel)
+    words = ("detect", "--policy", str(w.path), "--plan", "--notify")
+    code, text = command(w, *words)
+    assert code == 5 and "RP-1001 proposes a correction for 1 lead of execution 7001" in text and "Every plan needs an approval" in text
+    code, text = command(w, *words, "--json")
+    assert json.loads(text)["planned"] == [{"execution": "7001", "id": "RP-1001", "new": False, "held": []}]
+    waiting = [x for x in sent if "RP-1001" in x]
+    assert len(waiting) == 1 and "87" not in waiting[0] and "example.com" not in waiting[0]
+    command(w, "reject", "RP-1001")
+    assert "No plan was made" in command(w, *words)[1] and len(w.ledger.plans()) == 1 and not w.hubspot.writes
+
+
+def test_detect_without_plan_proposes_nothing(w):
+    w.ran()
+    assert "planned" not in json.loads(command(w, "detect", "--policy", str(w.path), "--json")[1]) and w.ledger.plans() == []
+
+
+def test_a_round_that_cannot_plan_does_not_end_the_watching(w, monkeypatch):
+    w.ran()
+    waits, real = [], RecoveryService.propose_found
+
+    def sleep(s):
+        waits.append(s)
+        if len(waits) == 3:
+            raise KeyboardInterrupt
+
+    def once_down(self, *a):
+        if len(waits) == 1:
+            raise errors.DexraflowError("DX502", "the ledger is busy")
+        return real(self, *a)
+    monkeypatch.setattr("dexraflow.recovery.cli.time.sleep", sleep)
+    monkeypatch.setattr(RecoveryService, "propose_found", once_down)
+    with pytest.raises(KeyboardInterrupt):
+        command(w, "detect", "--policy", str(w.path), "--plan", "--every", "5")
+    assert waits == [300] * 3 and [p["id"] for p in w.ledger.plans()] == [1001]
+
+
 # ---------------------------------------------------------------- from the independent review
 def copied(w, n):
     """Somebody who can write to the database copies the row of plan `n`, with its approval, to another number."""
@@ -337,7 +439,8 @@ def full(tmp_path):
 
 
 def one(b):
-    return service(b).plan(b.policy, "7001", BY).plan
+    p = found(b)[0]
+    return p.plan if p.plan else b.ledger.plan(p.batch["plans"][0])
 
 
 @pytest.mark.parametrize("late", ["withdrawn", "down"])
@@ -447,6 +550,176 @@ def test_the_object_that_applied_decides_without_a_connection_that_can_write(w):
     assert s.engine(STORED) is not s.engine(APPLY) and used == [APPLY, STORED]
 
 
+# ---- planning by itself gives way to people
+@pytest.fixture(params=["hubspot", "slack", "lemlist"])
+def outage(request, tmp_path):
+    """(world, the service that stops answering, the read that fails)"""
+    if request.param == "hubspot":
+        b = BatchWorld(tmp_path)
+        b.batch(1, wrote=[])
+        return b, b.hubspot, "/associations/tasks"
+    if request.param == "slack":
+        x = World(tmp_path, "slack-message.yaml")
+        slack_tests.ran(x)
+        return x, x.slack, "conversations.history"
+    x = World(tmp_path, "lemlist-enrollment.yaml")
+    lemlist_tests.ran(x)
+    return x, x.lemlist, "/leads"
+
+
+def test_a_short_outage_of_one_read_does_not_replace_the_complete_plan(outage):
+    x, sim, path = outage
+    whole = one(x)
+    assert len(whole["body"]["actions"]) > 1
+    method = next(m for m, p in sim.calls if path in p)
+    sim.faults.append(Fault(method, path, 503, times=99))
+    x.now += timedelta(minutes=5)
+    s = service(x)
+    d = s.detect(x.policy)
+    assert s.propose_found(x.policy, d, "watcher") == [] and d.left == [("7001", "unsettled")]
+    assert x.ledger.plan(whole["id"])["status"] == L.WAITING and len(x.ledger.plans()) == 1
+    sim.faults.clear()
+    x.now += timedelta(minutes=5)
+    assert one(x)["id"] == whole["id"]
+
+
+def test_a_key_that_stays_wrong_for_one_tool_does_not_stop_the_planning_for_the_others(tmp_path):
+    x = World(tmp_path, "slack-message.yaml")
+    slack_tests.ran(x)
+    x.slack.faults.append(Fault("GET", "conversations.history", {"ok": False, "error": "missing_scope"}, times=99))
+    x.now -= timedelta(minutes=5)
+    assert found(x) == []                                       # perhaps it works again soon
+    x.now += timedelta(minutes=5)
+    assert [a["kind"] for a in one(x)["body"]["actions"]] == ["update_contact_properties"]
+
+
+def test_a_new_message_about_the_lead_makes_a_new_plan_because_the_old_one_could_not_be_applied(tmp_path):
+    x = World(tmp_path, "slack-message.yaml")
+    slack_tests.ran(x)
+    assert found(x)[0].id == "RP-1001"
+    x.slack.add(slack_tests.CHANNEL, "Has anyone called ada@example.com?", x.now)
+    x.now += timedelta(minutes=5)
+    assert [(p.id, p.new) for p in found(x)] == [("RP-1002", True)]
+
+
+def test_an_approval_that_ran_out_or_was_overtaken_still_is_a_decision(w):
+    w.ran()
+    p = found(w)[0]
+    s = service(w)
+    s.approve(p.id, BY, p.plan["digest"][:12])
+    w.now += timedelta(hours=3)
+    assert refused(w.engine().apply, 1001) == "approval_expired"
+    d = s.detect(w.policy)
+    assert s.propose_found(w.policy, d, "watcher") == [] and d.left == [("7001", "decided")]
+
+
+def test_a_rejected_correction_stays_rejected_when_the_policy_gets_another_name(w):
+    w.ran()
+    s = service(w)
+    s.close(found(w)[0].id, BY, "never")
+    name = w.policy.name
+    w.edit(f"policy: {name}", f"policy: {name}_2")
+    assert found(w) == [] and len(w.ledger.plans()) == 1
+    w.now += timedelta(days=100)
+    w.ledger.purge(90)                                          # what is left of the plan is enough
+    assert w.ledger.decisions("lead_qualification").about([("another key", w.ledger.plan(1001)["body"]["actions"][0]["kind"], "Update qualification", "")], {"7001"})
+
+
+def test_the_same_change_in_other_words_does_not_replace_the_waiting_plan(w):
+    w.ran()
+    s = service(w)
+    p = s.propose_found(w.policy, d := s.detect(w.policy), "watcher")[0]
+    w.now += timedelta(minutes=5)
+    d = s.detect(w.policy)
+    for f in d.results[0].findings:
+        f.reason += ", said in other words"
+    assert [(x.id, x.new) for x in s.propose_found(w.policy, d, "watcher")] == [(p.id, False)]
+
+
+def test_a_decision_or_a_plan_made_since_the_look_wins(w):
+    w.ran()
+    s = service(w)
+    d = s.detect(w.policy)
+    w.now += timedelta(seconds=5)
+    w.edit("max_attempts: 2", "max_attempts: 1")
+    asked = service(w).plan(w.policy, "7001", by=BY)            # a person, with the policy as it is now
+    w.edit("max_attempts: 1", "max_attempts: 2")
+    assert s.propose_found(w.policy, d, "watcher") == [] and d.left == [("7001", "in_use")] and w.ledger.plan(asked.plan["id"])["status"] == L.WAITING
+
+
+def test_a_decision_in_the_middle_of_planning_is_not_undone(w, monkeypatch):
+    w.ran()
+    s = service(w)
+    p = found(w)[0]
+    w.edit("max_attempts: 2", "max_attempts: 1")
+    d, real = s.detect(w.policy), RecoveryService._propose
+
+    def slow(self, *a):
+        w.engine(writes=False).reject(p.plan["id"], BY, "no")
+        return real(self, *a)
+    monkeypatch.setattr(RecoveryService, "_propose", slow)
+    assert s.propose_found(w.policy, d, "watcher") == [] and d.left == [("7001", "in_use")] and len(w.ledger.plans()) == 1
+
+
+class Channel:
+    def __init__(self, monkeypatch, *answers):
+        self.sent, self.answers = [], list(answers)
+        monkeypatch.setattr("dexraflow.notify.get_notifier", lambda: self)
+
+    def send(self, text, card=None, to=None):
+        self.sent.append(text)
+        return self.answers.pop(0) if self.answers else True
+
+
+def test_a_message_that_could_not_be_sent_is_sent_at_the_next_look_and_then_never_again(w, monkeypatch, capsys):
+    w.ran()
+    channel = Channel(monkeypatch, False)
+    words = ("detect", "--policy", str(w.path), "--plan", "--notify")
+    command(w, *words)
+    assert "The next look tries again" in capsys.readouterr().err
+    command(w, *words)
+    command(w, *words)
+    assert len([x for x in channel.sent if "RP-1001" in x]) == 2
+
+
+def test_what_was_left_to_a_person_is_named(w):
+    w.ran()
+    command(w, "detect", "--policy", str(w.path), "--plan")
+    command(w, "reject", "RP-1001")
+    said = command(w, "detect", "--policy", str(w.path), "--plan")[1]
+    assert "Execution 7001 got no plan: a person decided about it before" in said and "recovery plan --execution-id 7001" in said
+    out = json.loads(command(w, "detect", "--policy", str(w.path), "--plan", "--json")[1])
+    assert out["planned"] == [] and out["left"] == [{"execution": "7001", "reason": "decided"}]
+
+
+def test_watching_reads_the_policy_again_and_survives_a_half_saved_one(w, monkeypatch, capsys):
+    w.ran()
+    good, rounds = w.path.read_text(encoding="utf-8"), []
+
+    def between(s):
+        rounds.append(s)
+        w.path.write_text({1: good.replace("max_attempts: 2", "max_attempts: 1"), 2: "policy: ["}.get(len(rounds), good), encoding="utf-8")
+        if len(rounds) == 4:
+            raise KeyboardInterrupt
+    monkeypatch.setattr("dexraflow.recovery.cli.time.sleep", between)
+    with pytest.raises(KeyboardInterrupt):
+        command(w, "detect", "--policy", str(w.path), "--plan", "--every", "5")
+    assert "This round failed" in capsys.readouterr().err
+    assert [p["id"] for p in w.ledger.plans()] == [1003, 1002, 1001]
+    newest = w.ledger.plan(1003)
+    assert w.engine(writes=False).approve(1003, BY, newest["digest"][:12])["status"] == L.APPROVED
+
+
+def test_a_message_says_which_plan_it_replaces(w, monkeypatch):
+    w.ran()
+    channel = Channel(monkeypatch)
+    words = ("detect", "--policy", str(w.path), "--plan", "--notify")
+    command(w, *words)
+    w.edit("max_attempts: 2", "max_attempts: 1")
+    command(w, *words)
+    assert "It replaces RP-1001" in channel.sent[-1] and "RP-1002" in channel.sent[-1]
+
+
 # ---------------------------------------------------------------- from the check of those corrections
 @pytest.mark.parametrize("slow, ends", [(11, L.FAILED), (3600, L.FAILED)])
 def test_a_slow_check_of_the_approval_does_not_lead_to_a_write_on_an_old_look(w, slow, ends):
@@ -541,6 +814,121 @@ def test_closing_by_hand_keeps_what_was_known_not_to_be_needed(full):
     assert list(full.ledger.outcomes(plan["id"]).values())[:2] == ["not_needed", "unresolved"]
 
 
+def test_after_a_retry_in_n8n_that_failed_too_the_waiting_plan_is_replaced(w):
+    w.ran()
+    assert found(w)[0].id == "RP-1001"
+    w.now += timedelta(minutes=5)
+    w.ran("7002", started=w.now, retryOf="7001")
+    w.now += timedelta(minutes=5)
+    p = found(w)[0]
+    assert (p.id, p.new) == ("RP-1002", True)
+    service(w).approve(p.id, BY, p.plan["digest"][:12])
+    assert w.engine().apply(1002)["status"] == L.DONE
+
+
+def test_a_policy_that_moved_gets_a_plan_that_can_be_approved(w):
+    w.ran()
+    found(w)
+    w.path = w.path.rename(w.path.with_name("moved.yaml"))
+    p = found(w)[0]
+    assert p.id == "RP-1002" and service(w).approve(p.id, BY, p.plan["digest"][:12])
+
+
+def test_when_the_owners_cannot_be_read_the_complete_plan_stays(full):
+    whole = one(full)
+    full.hubspot.faults.append(Fault("GET", "/crm/v3/owners", 503, times=99))
+    s = service(full)
+    d = s.detect(full.policy)
+    assert s.propose_found(full.policy, d, "watcher") == [] and full.ledger.plan(whole["id"])["status"] == L.WAITING
+
+
+def test_when_no_plan_waits_what_can_be_read_is_proposed_after_an_hour(full):
+    full.hubspot.faults.append(Fault("GET", "/associations/tasks", 503, times=99))
+    full.now -= timedelta(minutes=5)
+    assert found(full) == []
+    full.now += timedelta(minutes=5)
+    plan = one(full)
+    assert "create_follow_up_task" not in [a["kind"] for a in plan["body"]["actions"]] and plan["body"]["remaining"]
+
+
+def test_what_was_decided_is_found_fast_for_many_leads_and_an_unusable_ledger_is_an_ordinary_error(w):
+    many = [(f"key {n}", "create_follow_up_task", "Create task", f"lead {n}") for n in range(2000)]
+    assert not w.ledger.decisions("lead_qualification").about(many, {"7001"})
+    w.ledger._c.execute("drop table recovery_plans")
+    with pytest.raises(errors.DexraflowError):
+        w.ledger.decisions("lead_qualification")
+
+
+def test_a_waiting_plan_is_told_also_when_another_lead_was_decided(b, monkeypatch):
+    b.batch(3, wrote=[])
+    channel = Channel(monkeypatch, False)
+    words = ("detect", "--policy", str(b.path), "--plan", "--notify")
+    command(b, *words)
+    service(b).close("RP-1002", BY, "not this one")
+    for _ in range(2):
+        command(b, *words)
+    assert len([x for x in channel.sent if "RB-1" in x]) == 2
+
+
+def test_two_watchers_send_one_message(w):
+    w.ran()
+    p = found(w)[0]
+    s, sent = service(w), []
+
+    def send():
+        assert service(w).tell(p, lambda: sent.append("second") or True) is None
+        sent.append("first")
+        return True
+    assert s.tell(p, send) is True and s.tell(p, send) is None and sent == ["first"]
+
+
+def test_a_message_that_was_cut_off_is_sent_again_later(w):
+    w.ran()
+    p = found(w)[0]
+    w.ledger.start_telling([1001])
+    assert service(w).tell(p, lambda: True) is None
+    w.now += timedelta(minutes=11)
+    assert service(w).tell(p, lambda: True) is True
+
+
+def test_a_busy_ledger_while_telling_does_not_end_the_watching(w, monkeypatch, capsys):
+    w.ran()
+    Channel(monkeypatch)
+
+    def busy(self, plans):
+        raise errors.DexraflowError("DX502", "the ledger is busy")
+    monkeypatch.setattr(L.Ledger, "start_telling", busy)
+    assert command(w, "detect", "--policy", str(w.path), "--plan", "--notify")[0] == 5 and "The next look tries again" in capsys.readouterr().err
+
+
+def test_a_batch_of_plans_that_were_all_told_about_makes_no_second_message(b):
+    b.batch(3, wrote=[])
+    s, p = service(b), found(b)[0]
+    assert s.tell(p, lambda: True) is True
+    fewer = b.ledger.add_batch({**p.batch, "plans": p.batch["plans"][1:]})[0]         # one lead was fixed by hand
+    assert fewer["id"] == 2 and s.tell(Planned([], batch=fewer), lambda: True) is None
+
+
+def test_a_plan_made_while_the_clock_was_ahead_does_not_block_a_new_one(w):
+    w.ran()
+    w.now += timedelta(hours=3)
+    found(w)
+    w.now -= timedelta(hours=3)
+    w.edit("max_attempts: 2", "max_attempts: 1")
+    assert found(w)[0].id == "RP-1002"
+
+
+def test_a_decision_holds_for_a_later_retry_also_after_the_policy_was_renamed(w):
+    w.ran()
+    for eid, before in (("7002", "7001"), ("7003", "7002"), ("7004", "7003")):
+        w.now += timedelta(minutes=5)
+        w.ran(eid, started=w.now, retryOf=before)
+        if eid == "7002":
+            service(w).close(found(w)[0].id, BY, "never")
+    w.edit(f"policy: {w.policy.name}", f"policy: {w.policy.name}_2")
+    assert found(w) == [] and len(w.ledger.plans()) == 1
+
+
 # ---------------------------------------------------------------- from the last check
 def slow_look(engine, w, service_name, seconds):
     """The first read of the last look before the write takes that long. Returns when it began."""
@@ -599,6 +987,92 @@ def test_a_worker_that_wakes_up_before_its_first_write_says_that_another_one_wro
     assert refused(first.apply, n) == "worker_replaced_after_a_write" and len(w.hubspot.writes) == 1
 
 
+@pytest.mark.parametrize("old, whole", [('{"id": "RP-1001"}', False), ('{"id": "RB-1", "batch": 1}', True)])
+def test_a_message_noted_in_the_older_form_still_counts(w, b, old, whole):
+    x = b if whole else w
+    x.batch(3, wrote=[]) if whole else x.ran()
+    p, s = found(x)[0], service(x)
+    x.ledger.event(L.TOLD, None if whole else 1001, **json.loads(old))
+    assert s.tell(p, lambda: pytest.fail("told twice")) is None
+
+
+def test_a_failed_message_is_sent_later_also_when_no_look_lists_the_execution(w, monkeypatch):
+    w.ran()
+    channel = Channel(monkeypatch, False)
+    words = ("detect", "--policy", str(w.path), "--plan", "--notify", "--lookback-hours", "1")
+    w.now -= timedelta(minutes=30)
+    command(w, *words)
+    w.now += timedelta(hours=2)
+    assert not service(w).detect(w.policy, lookback_hours=1).results
+    command(w, *words)
+    command(w, *words)
+    assert len(channel.sent) == 2
+
+
+@pytest.mark.parametrize("what", ["policy", "retry"])
+def test_a_plan_that_can_no_longer_be_applied_is_replaced_also_while_a_part_cannot_be_read(full, what):
+    one(full)
+    full.hubspot.faults.append(Fault("GET", "/associations/tasks", 403, times=99))
+    if what == "policy":
+        full.edit("max_attempts: 2", "max_attempts: 1")
+    else:
+        full.now += timedelta(minutes=5)
+        full.batch(1, eid="7002", wrote=[], started=full.now, retryOf="7001")
+        full.now += timedelta(hours=2)
+    s = service(full)
+    plans = s.propose_found(full.policy, s.detect(full.policy), "watcher")
+    assert [p.id for p in plans] == ["RP-1002"]
+    s.approve("RP-1002", BY, plans[0].plan["digest"][:12])
+    assert s.check(1002)[2] == ""
+
+
+def test_without_slack_the_message_does_not_disturb_the_json(w, monkeypatch, capsys):
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    w.ran()
+    a = main_cli._parser().parse_args(["recovery", "detect", "--policy", str(w.path), "--plan", "--notify", "--json"])
+    cli.run(a, engine=w.engine(writes=False))
+    streams = capsys.readouterr()
+    assert json.loads(streams.out)["planned"] and "RP-1001" in streams.err
+
+
+def test_two_copies_of_a_policy_do_not_take_turns_in_replacing_the_plan(w):
+    w.ran()
+    first, copy = w.path, w.path.with_name("copy.yaml")
+    copy.write_text(first.read_text())
+    ids = []
+    for n in range(4):
+        w.path = (first, copy)[n % 2]
+        w.now += timedelta(minutes=5)
+        ids += [p.id for p in found(w)]
+    assert ids == ["RP-1001"] * 4
+
+
+@pytest.mark.parametrize("hours, minutes, plans", [(24, 60, 0), (1, 60, 1), (1, 5, 0)])
+def test_waiting_for_the_rest_ends_before_the_execution_leaves_the_list(full, hours, minutes, plans):
+    full.hubspot.faults.append(Fault("GET", "/associations/tasks", 403, times=99))
+    s = service(full)
+    full.now = s.detect(full.policy).results[0].execution.started_at + timedelta(minutes=20)
+    d = s.detect(full.policy, lookback_hours=hours)
+    assert len(s.propose_found(full.policy, d, "watcher", timedelta(minutes=minutes))) == plans
+
+
+def test_a_cut_off_message_from_a_clock_that_was_ahead_does_not_block(w):
+    w.ran()
+    p = found(w)[0]
+    w.now += timedelta(hours=20)
+    w.ledger.start_telling([1001])
+    w.now -= timedelta(hours=20)
+    assert service(w).tell(p, lambda: True) is True
+
+
+def test_an_owner_list_without_results_is_no_answer(full):
+    whole = one(full)
+    full.hubspot.faults.append(Fault("GET", "/crm/v3/owners", {}, times=99))
+    s = service(full)
+    s.propose_found(full.policy, s.detect(full.policy), "watcher")
+    assert full.ledger.plan(whole["id"])["status"] == L.WAITING and len(full.ledger.plans()) == 1
+
+
 def test_a_refusal_speaks_only_of_this_command(w):
     w.ran()
     n = w.approved()["id"]
@@ -619,4 +1093,6 @@ def test_an_approval_time_out_of_range_blocks_neither_the_batch_nor_planning(b, 
     b.ledger._c.execute("update recovery_plans set approval=? where id=?", (json.dumps(approval), broken))
     assert [x["status"] for x in b.batches().apply(batch["id"])["rows"]].count(L.DONE) == 2
     b.edit("max_attempts: 2", "max_attempts: 1")
-    assert service(b).plan(b.policy, "7001", BY).id
+    s = service(b)
+    assert s.propose_found(b.policy, s.detect(b.policy), "watcher") == []          # it was approved once, so a person decides
+    assert s.plan(b.policy, "7001", BY).id

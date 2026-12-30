@@ -443,6 +443,33 @@ rejects the key or cannot be reached at the start, it prints that and sends no m
 does not prove that all is well. When only contacts cannot be read, the steps that n8n shows as failed
 are still told.
 
+## Let Dexraflow find and plan by itself
+
+With `--plan`, `detect` also proposes a plan for each execution it can correct, so that only the decision is left to you:
+
+```bash
+dexraflow recovery detect --policy policy.yaml --every 60 --plan --notify
+```
+
+- **It proposes and nothing more.** Nothing is approved or written. Every plan waits for `recovery approve`,
+  and is checked again right before `recovery apply` writes.
+- With `--notify`, your Slack channel gets one message for each new plan or batch, without contacts and values. When it
+  cannot be sent, the next look tries again.
+- The same plan is not proposed or told twice. A plan that waits is replaced only when something else would be written now, when what was seen
+  in Slack or lemlist changed, when the policy changed, or after 24 hours without a decision. The message names the plan it replaces.
+- **What a person decided is left to the person.** When any plan for an execution was approved, rejected, cancelled or
+  applied, `detect --plan` leaves that execution alone, also after the approval ran out. In a batch this holds for all its leads. Each execution
+  left alone is named, with the command that asks for another plan.
+- **A plan that waits is not replaced while a part of it cannot be read.** When a service does not answer, or a write may still be on its way,
+  the plan stays as it is. Without such a plan, Dexraflow waits until an hour after the execution began, and then proposes what it can read. It
+  does so at once when the next look would not list the execution any more, because of `--lookback-hours` or `--limit`. The plan lists the rest
+  under what it does not fix. So for a busy workflow, set `--limit` higher than its runs in an hour.
+- A lemlist or Slack key that is refused altogether ends the look with an error, and nothing is planned until it works again.
+- The policy file is read again before each look. A mistake in it ends only that round.
+- The history says who asked for a plan: the name in `--by`, or the user who runs the command.
+
+It looks only while the command runs, or when cron starts it, and at most at `--limit` executions.
+
 ## Commands
 
 | Command | Writes to HubSpot | What it does |
@@ -450,7 +477,7 @@ are still told.
 | `dexraflow recovery demo` | never | The whole flow on simulated servers |
 | `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
 | `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
-| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. `--plan` also [proposes plans](#let-dexraflow-find-and-plan-by-itself) |
 | `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |

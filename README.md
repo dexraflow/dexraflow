@@ -277,6 +277,9 @@ dexraflow recovery approve RP-1001                                   # you appro
 dexraflow recovery apply RP-1001                                     # writes it, then reads it back
 ```
 
+**Let it find and plan by itself.** `dexraflow recovery detect --policy policy.yaml --every 60 --plan`
+proposes a plan for each execution it can correct. You still approve every one.
+
 **Get an alert when a step keeps failing.** Repairing a contact does not fix the workflow behind it.
 With `--notify`, your Slack channel gets one message when 3 runs in 24 hours failed at the same step
 with the same cause:

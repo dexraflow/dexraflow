@@ -59,7 +59,7 @@ to three times before it says a write did not take effect.
 | `ledger.py` | Operations, plans, attempts, claims and an append-only event log. |
 | `engine.py` | Inspect, plan, approve, apply. |
 | `batch.py` | The same for the plans of one batch, one lead after the other. |
-| `service.py` | What every way into the engine goes through: which connection may write, splitting into leads, limits, clean words. No recovery logic of its own. |
+| `service.py` | What every way into the engine goes through: which connection may write, splitting into leads, limits, clean words, planning by itself. No recovery logic of its own. |
 | `cli.py`, `demo.py` | The commands and the offline demo. The commands go through `service.py`. |
 
 `promises.py` and the reliability contracts stay read-only and know nothing about recovery.

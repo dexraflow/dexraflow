@@ -269,6 +269,7 @@ class Finding:
     recovery: str = NONE
     wait_until: datetime | None = None
     detail: str = ""                     # the destination's own words about a failed read: shown, never stored
+    unread: bool = False                 # it could not be looked at now, so more can be known later
     held: bool = False                   # it could be done, but waits for an earlier one that is not settled
 
 

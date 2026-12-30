@@ -6,6 +6,7 @@ The engine decides what is safe to write. This layer holds the rules around it t
 - an execution is always split into its leads first, so a batch is never taken for one lead
 - nothing is approved without the code of the plan as it is now, which only somebody who was shown it has
 - numbers from outside have limits, and words from outside are cleaned before they are stored
+- planning by itself, without a person asking, gives way to people: to what they decided, and to the plan they are looking at
 
 It holds no recovery logic of its own, prints nothing, and knows nothing about files, terminals or HTTP.
 One object is for one run in one thread: the engine keeps notes about what it is doing.
@@ -14,12 +15,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from datetime import datetime, timedelta
+from typing import Any, Callable, Iterable
 
 from ..errors import DexraflowError, mask
 from . import ledger as L
 from .batch import Batches
 from .engine import RecoveryEngine
+from .model import Execution
 from .policy import Policy
 from .reconcile import Reconciliation
 
@@ -85,6 +88,17 @@ class Detected:
     results: list[Reconciliation]
     complete: bool                          # False: there were more executions than the limit
     unfinished: int                         # still running in n8n, so not looked at
+    at: datetime                            # when the look began
+    lookback_hours: int = 24
+    planned: list[Planned] = field(default_factory=list)
+    left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
+
+
+DECIDED, UNSETTLED, IN_USE = "decided", "unsettled", "in_use"
+PATIENCE = timedelta(hours=1)            # how long after its start an execution waits for what cannot be read, before the rest is proposed
+LEFT = {DECIDED: "a person decided about it before, so another plan is made only on request",
+        UNSETTLED: "not everything could be read, or a write may still be on its way. A plan that waits stays as it is",
+        IN_USE: "a plan for it is being applied, or was made a moment ago"}
 
 
 class RecoveryService:
@@ -114,21 +128,90 @@ class RecoveryService:
 
     def plan(self, policy: Policy, execution_id: str, by: str = "") -> Planned:
         """Look, and store a proposal for what can be recovered."""
-        results = self.inspect(policy, execution_id)
+        return self._propose(policy, self.inspect(policy, execution_id), by)
+
+    def _propose(self, policy: Policy, results: list[Reconciliation], by: str, looked_at: datetime | None = None) -> Planned:
         out, by = Planned(results), name(by)
         if out.several:
             many = self.batches(LOOK)
-            out.batch, out.new = many.propose(policy, results, by)
+            out.batch, out.new = many.propose(policy, results, by, looked_at)
             out.held = many.held
         else:
-            out.plan, _, out.new = self.engine(LOOK).propose(policy, results[0], by)
+            out.plan, _, out.new = self.engine(LOOK).propose(policy, results[0], by, looked_at)
         return out
 
     def detect(self, policy: Policy, lookback_hours: int = 24, limit: int = 50, include_success: bool = False) -> Detected:
         """Every outcome among recent executions that is not confirmed."""
         engine = self.engine(LOOK)
+        at = engine.clock()
         results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success)
-        return Detected(results, complete, engine.unfinished)
+        return Detected(results, complete, engine.unfinished, at, lookback_hours)
+
+    def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE) -> list[Planned]:
+        """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.
+
+        - What a person decided stays decided: an execution of which any plan was approved, rejected, cancelled or applied is left alone.
+        - A plan that waits is replaced only when something else would be written now, never because of other words.
+        - A plan that waits is not replaced while a part of it cannot be read: that part would be missing in the new one, and after its approval
+          for good. Without such a plan, what can be read is proposed an hour after the execution began, or now when the next look, after
+          `next_look`, would not list it any more.
+
+        `found.left` says which executions got no plan, and why."""
+        found.planned, found.left, decided, waits = [], [], None, None
+        for results in _by_execution(found.results):
+            every, ex = [f for r in results for f in r.findings], results[0].execution
+            if not any(f.recoverable for f in every):
+                continue
+            decided = decided or self.ledger.decisions(policy.workflow_id)
+            chain = _chain(ex)
+            waits = [p["body"] for p in self.ledger.waiting(policy.workflow_id, policy.name)] if waits is None else waits
+            unread = {f.key for f in every if f.unread or f.wait_until}
+            better = any(b["workflow"]["execution_id"] == ex.id and b["policy"]["digest"] == policy.digest and unread & {a["key"] for a in b["actions"]} for b in waits)
+            if decided.about([(f.key, f.kind, f.step, r.execution.item) for r in results for f in r.findings], chain):
+                found.left.append((ex.id, DECIDED))
+            elif unread and (better or not ex.started_at or found.at - ex.started_at < PATIENCE and self._comes_again(ex, found, next_look)):
+                found.left.append((ex.id, UNSETTLED))
+            else:
+                try:
+                    p = self._propose(policy, results, by, found.at)
+                except DexraflowError as e:             # recovered, decided, or being applied, since it was looked at
+                    if e.code != "DX503":
+                        raise
+                    p = Planned(results)
+                if p.id:
+                    found.planned.append(p)
+                else:
+                    found.left.append((ex.id, IN_USE))
+        return found.planned
+
+    @staticmethod
+    def _comes_again(ex: Execution, found: Detected, next_look: timedelta) -> bool:
+        return found.complete and found.at + next_look - ex.started_at < timedelta(hours=found.lookback_hours)
+
+    def waiting(self, policy: Policy) -> list[Planned]:
+        """What waits for a decision, whoever asked for it and also when no look lists its execution any more. A batch once, the newest first."""
+        plans = {p["id"]: p for p in self.ledger.waiting(policy.workflow_id, policy.name)}
+        batches = [b for b in self.ledger.batches() if any(n in plans for n in b["plans"])] if plans else []
+        inside = {n for b in batches for n in b["plans"]}
+        return [Planned([], batch=b) for b in batches] + [Planned([], plan=p) for n, p in plans.items() if n not in inside]
+
+    def tell(self, p: Planned, send: Callable[[], bool]) -> bool | None:
+        """Call `send` to tell a person that this waits, unless somebody was told already, also by another process. None: it was
+        not needed. False: it could not be sent, and the next call tries again."""
+        plans = [p.plan] if p.plan else self.batches().plans(p.batch) if p.batch else []
+        note = self.ledger.start_telling([x["id"] for x in plans if x["status"] == L.WAITING])
+        if note is None:
+            return None
+        sent = False
+        try:
+            sent = send()
+        finally:
+            self.ledger.end_telling(note, sent)
+        return sent
+
+    def replaced(self, p: Planned) -> list[int]:
+        """The plans that were withdrawn for this one."""
+        return next((e.get("replaces", []) for e in self.ledger.events(p.plan["id"]) if e["event"] == "plan_created"), []) if p.plan else []
 
     # ------------------------------------------------------------ deciding. Touches the ledger only
     def approve(self, target: str, by: str, code: str) -> dict:
@@ -168,6 +251,19 @@ class RecoveryService:
             return self.ledger.events(plan_id(target) if target else None)
         theirs = set(self.ledger.batch(rb)["plans"])
         return [e for e in self.ledger.events() if e["plan"] in theirs or e.get("batch") == rb]
+
+
+def _chain(ex: Execution) -> set[str]:
+    """An execution and those it retries."""
+    return {x for x in (ex.id, ex.root_id, ex.retry_of, *(e.id for e in ex.earlier)) if x}
+
+
+def _by_execution(results: Iterable[Reconciliation]) -> list[list[Reconciliation]]:
+    """The leads of one execution belong together, as when a person asks for a plan of it."""
+    out: dict[str, list[Reconciliation]] = {}
+    for r in results:
+        out.setdefault(r.execution.id, []).append(r)
+    return list(out.values())
 
 
 def from_env(use: str) -> RecoveryEngine:

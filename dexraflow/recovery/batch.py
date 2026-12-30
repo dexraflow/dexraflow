@@ -7,6 +7,7 @@ single lead. A second worker leaves alone what the first one has claimed.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Callable
 
 from ..errors import DexraflowError
@@ -49,10 +50,10 @@ class Batches:
         self.engine, self.ledger = engine, engine.ledger
         self.held: list[DexraflowError] = []        # why a lead got no new plan: an open one is in the way
 
-    def propose(self, policy: Policy, results: list[Reconciliation], by: str = "") -> tuple[dict | None, bool]:
+    def propose(self, policy: Policy, results: list[Reconciliation], by: str = "", looked_at: datetime | None = None) -> tuple[dict | None, bool]:
         """A plan for every lead that can be recovered: (the batch or None, whether it is new)."""
         plans, others, self.held = [], [], []
-        who: dict[str, Any] = {"by": by} if by else {}
+        who: dict[str, Any] = {**({"by": by} if by else {}), **({"looked_at": looked_at} if looked_at else {})}
         for r in results:
             try:
                 plan = self.engine.propose(policy, r, **who)[0]

@@ -14,15 +14,16 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, ENROLL, INCOMPLETE, MESSAGE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
+from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -36,8 +37,28 @@ BUSY = "Check DEXRAFLOW_DB, and close what else uses it. If this was `apply`, so
 
 # attempt results
 INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
+TELLING, TOLD, NOT_TOLD = "waiting_telling", "waiting_told", "waiting_not_told"         # the channel hears that plans wait
+TELLING_MINUTES = 10             # after that, whoever wanted to send it is gone
 OUTCOMES = "outcomes_noted"      # of a plan that is not over. When it ends, they are in the event of its end
 SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
+
+
+def _writes(body: dict) -> list:
+    """What a plan would write, and on what condition, without the words that explain it. For what is looked up in another tool
+    the words stay: they say what was seen there, and `apply` refuses a plan that no longer matches them."""
+    return [{k: v for k, v in body["policy"].items() if k != "path"}, {k: v for k, v in body["workflow"].items() if k != "status"}, body["record"], body["preconditions"], body.get("channel"), body.get("outreach"),
+            [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]]]
+
+
+@dataclass
+class Decisions:
+    """What people decided: about which operations, and about which changes, so that it holds after a policy was renamed too."""
+    keys: set[str]
+    changes: set[tuple[str, str, str | None, str]]             # (execution, kind, step, lead)
+
+    def about(self, actions: Iterable[tuple[str, str, str, str]], executions: set[str]) -> bool:
+        """Is one of these (key, kind, step, lead) decided for one of these executions?"""
+        return any(key in self.keys or any((e, kind, s, item) in self.changes for e in executions for s in (step, None)) for key, kind, step, item in actions)
 
 
 class Ledger:
@@ -204,17 +225,23 @@ class Ledger:
         return True
 
     # -- plans --------------------------------------------------------------------
-    def add_plan(self, body: dict, by: str = "") -> tuple[dict, bool]:
+    def add_plan(self, body: dict, by: str = "", looked_at: datetime | None = None, usable: Callable[[dict], bool] = lambda meant: True) -> tuple[dict, bool]:
         """(the plan, whether it is new). The same proposal is stored once. An older open plan
-        for one of the same operations is withdrawn: only one can be approved."""
+        for one of the same operations is withdrawn: only one can be approved.
+
+        With `looked_at`, no person asked for this plan. Then it gives way (DX503): to what a person decided, and to a plan made
+        after that moment. An open plan that would write the same stays as it is, also when it is explained in other words."""
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
         same, keys = digest(proposal), {a["key"] for a in body["actions"]}
         about = " or ".join(["instr(data, ?)"] * len(keys))          # found by the database: a batch has many open plans
+        replaced: list[int] = []
         with self._tx() as c:
             if any(c.execute("select 1 from recovery_operations where key=? and recovery_state=?", (k, RECOVERED)).fetchone() for k in keys):
                 raise DexraflowError("DX503", "Another command recovered this while the proposal was being made",
                                      fix="Run `dexraflow recovery plan` again to see the current state.")
+            if looked_at and self.decisions(body["workflow"]["id"], since=looked_at).about([(a["key"], a["kind"], a["step"], body["workflow"].get("item", "")) for a in body["actions"]], {body["workflow"]["execution_id"]}):
+                raise DexraflowError("DX503", "A person has decided about this already", fix="Ask for another plan with `dexraflow recovery plan`.")
             for (pid, status, same_as, data, approval, made) in c.execute(f"select id, status, same_as, data, approval, created_at from recovery_plans where status in (?,?,?) and ({about})",
                                                                                (WAITING, APPROVED, APPLYING, *keys)).fetchall():
                 if not keys & {a["key"] for a in json.loads(data)["actions"]}:
@@ -226,11 +253,15 @@ class Ledger:
                     until = parse_ts(json.loads(approval)["expires_at"]) if approval else parse_ts(made) + timedelta(hours=PLAN_HOURS)
                 except (TypeError, KeyError, ValueError, OverflowError, OSError):
                     until = None                    # an approval that cannot be read counts for nothing
-                if until and same_as == same and self._clock() < until:
+                old = json.loads(data)
+                if until and self._clock() < until and (same_as == same or looked_at and _writes(old) == _writes(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
                     return self.plan(pid), False
+                if looked_at and looked_at < parse_ts(made) <= self._clock():
+                    raise DexraflowError("DX503", f"RP-{pid} was made in the meantime", fix="Look at that one.")
                 c.execute("update recovery_plans set status=?, updated_at=?, result=? where id=?",
                           (INVALIDATED, self._now(), "a newer plan replaced it", pid))
                 self._event(c, "plan_invalidated", pid, why="a newer plan replaced it")
+                replaced.append(pid)
                 self._reset(c, data)
             pid = max(1000, c.execute("select coalesce(max(id), 0) from recovery_plans").fetchone()[0]) + 1
             full = {**body, "id": pid, "created_at": self._now()}
@@ -238,7 +269,7 @@ class Ledger:
                       (pid, WAITING, digest(full), same, full["created_at"], full["created_at"], json.dumps(full)))
             for k in keys:
                 c.execute("update recovery_operations set recovery_state=?, updated_at=? where key=?", (AWAITING, self._now(), k))
-            self._event(c, "plan_created", pid, digest=digest(full), actions=[a["kind"] for a in body["actions"]], **({"by": by[:100]} if by else {}))
+            self._event(c, "plan_created", pid, digest=digest(full), actions=[a["kind"] for a in body["actions"]], **({"by": by[:100]} if by else {}), **({"replaces": replaced} if replaced else {}))
         return self.plan(pid), True
 
     @staticmethod
@@ -253,6 +284,44 @@ class Ledger:
             raise DexraflowError("DX602", f"There is no recovery plan RP-{plan_id}", fix="List the plans with `dexraflow recovery status`.")
         return {"id": r[0], "status": r[1], "digest": r[2], "created_at": r[3], "updated_at": r[4], "body": json.loads(r[5]),
                 "approval": json.loads(r[6]) if r[6] else None, "result": r[7]}
+
+    def decisions(self, workflow: str, since: datetime | None = None) -> Decisions:
+        """What people decided about this workflow, whatever became of it. A plan that only ran out or was replaced, without an
+        approval, does not count. With `since` only what was changed from then on."""
+        rows = self._read("select data from recovery_plans where (status not in (?,?,?) or approval is not null) and updated_at >= ? and instr(data, ?)",
+                          (WAITING, EXPIRED, INVALIDATED, since.isoformat() if since else "", json.dumps(workflow))).fetchall()
+        out = Decisions(set(), set())
+        for body in (json.loads(r[0]) for r in rows):
+            about = body["workflow"]
+            out.keys.update(a["key"] for a in body["actions"])
+            if about["id"] == workflow:                 # a purged plan does not know the step any more
+                out.changes.update((about["execution_id"], a["kind"], a.get("step"), about.get("item", "")) for a in body["actions"])
+        return out
+
+    def waiting(self, workflow: str, policy: str) -> list[dict]:
+        """The plans that a person can still decide about."""
+        oldest = (self._clock() - timedelta(hours=PLAN_HOURS)).isoformat()
+        rows = self._read("select id from recovery_plans where status=? and created_at > ? and instr(data, ?) order by id", (WAITING, oldest, json.dumps(workflow))).fetchall()
+        return [p for p in (self.plan(r[0]) for r in rows) if (p["body"]["workflow"]["id"], p["body"]["policy"]["name"]) == (workflow, policy)]
+
+    def start_telling(self, plans: list[int]) -> int | None:
+        """Take over telling a person that these plans wait. None when somebody was told about all of them, or is being told now."""
+        with self._tx() as c:
+            recent = (self._clock() - timedelta(minutes=TELLING_MINUTES)).isoformat()
+            rows = c.execute("select plan_id, detail from recovery_events where event=? or event=? and at > ? and at <= ?", (TOLD, TELLING, recent, self._now())).fetchall()
+            heard: set[int] = set()
+            for pid, detail in rows:
+                d = json.loads(detail)              # without "plans": noted by a development version
+                old = c.execute("select data from recovery_batches where id=?", (d.get("batch"),)).fetchone() if "plans" not in d else None
+                heard.update(d.get("plans") or (json.loads(old[0])["plans"] if old else [pid]))
+            if set(plans) <= heard:
+                return None
+            self._event(c, TELLING, plans=plans)
+            return int(c.execute("select last_insert_rowid()").fetchone()[0])
+
+    def end_telling(self, event_id: int, sent: bool) -> None:
+        with self._tx() as c:
+            c.execute("update recovery_events set event=? where id=?", (TOLD if sent else NOT_TOLD, event_id))
 
     def outcomes(self, plan_id: int) -> dict[str, str]:
         """How each change of this plan ended, by the key of its operation, also after a later plan did it over. {} when it

@@ -242,8 +242,9 @@ def test_a_deleted_message_with_replies_does_not_count_as_there(w):
     assert (f.verification, f.human_required) == (UNKNOWN, True) and "not in the channel now" in f.reason
 
 
-def test_our_message_about_one_lead_is_not_taken_for_that_of_another(w):
-    w.edit("Region: source.region", "Referred by: source.referrer")
+@pytest.mark.parametrize("label", ["Referred by", "Lead"])
+def test_our_message_about_one_lead_is_not_taken_for_that_of_another(w, label):
+    w.edit("Region: source.region", f"{label}: source.referrer")
     ran(w, eid="7000", lead={"email": "bob@example.com", "referrer": "ada@example.com"}, contact="556")
     w.hubspot.add_contact("556", T0 + timedelta(seconds=3), email="bob@example.com")
     w.engine().apply(w.approved("7000")["id"])

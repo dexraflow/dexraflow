@@ -500,13 +500,18 @@ def _stand(plans: list[dict]) -> str:
     return ", ".join(f"{n} {STANDS_AT[s]}" for s, n in progress(plans).items())
 
 
+def _who(leads: list[str]) -> str:
+    """Lead 3, or leads 1, 2, 5. With many, how many there are, and the first of them."""
+    return f"lead {leads[0]}" if len(leads) == 1 else f"leads {', '.join(leads)}" if len(leads) <= 20 else f"{len(leads)} leads: {', '.join(leads[:20])} and {len(leads) - 20} more"
+
+
 def _undone(leads: Iterable[tuple[Any, list[str]]]) -> list[str]:
     """The steps that did not finish and that no rule covers, each once, with the leads it is about."""
     steps: dict[str, list[str]] = {}
     for lead, names in leads:
         for name in names:
             steps.setdefault(name, []).append(str(lead))
-    return [f"  n8n step {text(name)}: did not finish, and the policy does not cover it (lead{'s' if len(who) > 1 else ''} {text(', '.join(who), 200)})." for name, who in steps.items()]
+    return [f"  n8n step {text(name)}: did not finish, and the policy does not cover it ({_who(who)})." for name, who in steps.items()]
 
 
 def _in_part(plans: list[dict]) -> list[dict]:

@@ -969,3 +969,70 @@ def test_a_switched_off_node_hands_each_item_on_as_it_is(tmp_path):
     f.ran(NEW, ids, "Score lead").ran("Old step", ids, NEW).fails(UPD, "Old step", 0).into(w)
     w.n8n.executions["7001"] = f.raw()
     assert all(x.recoverable for r in w.survey() for x in r.findings) and len(w.survey()) == 4
+
+
+def retried_after_a_change(w, change, rank=None, **settings):
+    """Run 7001 fails at the update. Then somebody changes the step "Rank", and 7001 is retried with the workflow as it is now: 7002."""
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), (NEW, "httpRequest"), ("Rank", "code"), ("Score lead", "httpRequest"), *((s, "httpRequest") for s in STEPS[1:]), **settings)
+    f.link("Webhook", "Split leads", NEW, "Rank", "Score lead", *STEPS[1:])
+    f.ran("Webhook", [{"body": {"leads": FOUR}}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
+    (rank or (lambda f: f.ran("Rank", [{"contact": x["id"]} for x in reversed(IDS)], NEW)))(f)        # new items in another order, which n8n links by their place
+    f.ran("Score lead", [{k: v for k, v in x.items() if k != "email"} for x in reversed(FOUR)], "Rank").fails(UPD, "Score lead", 0).into(w)
+    first = json.loads(json.dumps(f.raw()))
+    w.n8n.executions["7001"], second = first, json.loads(json.dumps(first))
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=2)).isoformat())
+    second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    change(next(n for n in second["workflowData"]["nodes"] if n["name"] == "Rank"))
+    w.n8n.executions["7002"] = second
+
+
+@pytest.mark.parametrize("change", [
+    lambda n: n.update(disabled=True), lambda n: n.update(type="n8n-nodes-base.set"), lambda n: n.update(type="n8n-nodes-base.httpRequest"), lambda n: n.update(notes="nothing that matters")])
+def test_a_step_that_was_changed_before_a_retry_does_not_mix_up_the_leads(w, change):
+    retried_after_a_change(w, change)
+    assert [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
+    assert [x.verification for r in w.survey("7002") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
+    batch = w.proposed("7002")
+    if batch:
+        w.approved_batch("7002")
+        w.batches().apply(batch["id"])
+    assert values(w) == [None] * 4
+
+
+def test_a_step_that_was_switched_off_after_it_ran_is_not_trusted_without_a_retry_either(w):
+    """A run from the editor can take over old output too. A switched-off step hands on its input, and this one did not."""
+    retried_after_a_change(w, lambda n: None)
+    only = w.n8n.executions["7001"]
+    next(n for n in only["workflowData"]["nodes"] if n["name"] == "Rank")["disabled"] = True
+    assert [x.verification for r in w.survey("7001") for x in r.findings if x.kind == UPDATE] == [UNKNOWN] * 4
+
+
+def test_a_retry_with_the_same_workflow_or_a_harmless_change_is_still_recovered(w):
+    rank = lambda f: f.ran("Rank", list(reversed(IDS)), NEW, pairs=[{"item": i} for i in (3, 2, 1, 0)])     # noqa: E731
+    retried_after_a_change(w, lambda n: n.update(notes="only a note"), rank, Rank={"type": "n8n-nodes-base.sort"})
+    batch = w.proposed("7002")
+    w.approved_batch("7002")
+    w.batches().apply(batch["id"])
+    assert values(w) == [str(x["qualification_score"]) for x in FOUR]
+
+
+def test_a_step_that_once_worked_for_all_leads_is_not_taken_for_the_first_one_after_a_change(w):
+    """With "Execute Once" n8n links the one result to the first lead. Switched off before the retry, nothing in today's workflow says so."""
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), (NEW, "httpRequest"), ("Score lead", "set"), *((s, "httpRequest") for s in STEPS[1:]))
+    f.link("Webhook", "Split leads", NEW, "Score lead", *STEPS[1:])
+    f.ran("Webhook", [{"body": {"leads": FOUR}}]).ran("Split leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(NEW, IDS, "Split leads")
+    f.ran("Score lead", [{"qualification_score": 99, "status": "qualified", "region": "emea"}], NEW, pairs=[{"item": 0}]).fails(UPD, "Score lead", 0).into(w)
+    first = json.loads(json.dumps(f.raw()))
+    next(n for n in first["workflowData"]["nodes"] if n["name"] == "Score lead")["executeOnce"] = True
+    second = json.loads(json.dumps(f.raw()))
+    second.update(id="7002", retryOf="7001", mode="retry", startedAt=(T0 + M(5)).isoformat(), stoppedAt=(T0 + M(5) + timedelta(seconds=2)).isoformat())
+    second["data"]["resultData"]["runData"][UPD][0]["startTime"] = int((T0 + M(5) + timedelta(seconds=1)).timestamp() * 1000)
+    w.n8n.executions.update({"7001": first, "7002": second})
+    for eid in ("7001", "7002"):
+        assert not [x for r in w.survey(eid) for x in r.findings if x.kind == UPDATE and x.recoverable], eid
+
+
+def test_a_long_list_of_leads_says_how_many_there_are():
+    said = cli._undone([(n, ["Assign owner"]) for n in range(1, 101)])[0]
+    assert "(100 leads: 1, 2, 3," in said and said.endswith("19, 20 and 80 more).")
+    assert cli._undone([(3, ["Assign owner"])])[0].endswith("(lead 3).") and cli._undone([(3, ["Assign owner"]), (5, ["Assign owner"])])[0].endswith("(leads 3, 5).")

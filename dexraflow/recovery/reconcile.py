@@ -452,7 +452,7 @@ def _is_it(m: Message, expected: dict[str, str], key: str, others: set[str] | fr
     if text not in " ".join(says.split()):
         return ""
     if m.key or marker("") in m.text:        # Dexraflow's own, under another key: only its own line says who it is about
-        return "yes" if _plain(f"Lead: {expected['about']}") in says.split("\n") else ""
+        return "yes" if _plain(f"Lead: {expected['about']}") == _own_line(says, text) else ""
     rest = re.sub(r"\s+".join(re.escape(w) for w in text.split()), "|", says)
     told = _about(rest, about)
     if told == "yes" and any(x in rest and _about(rest, x) == "yes" for x in others):
@@ -460,10 +460,16 @@ def _is_it(m: Message, expected: dict[str, str], key: str, others: set[str] | fr
     return "yes" if told == "yes" and m.by_app and _mentions(says, text) else "maybe" if told else ""
 
 
+def _own_line(says: str, text: str) -> str:
+    """The line in which Dexraflow says who its message is about: the first one after the policy's text. A policy can add another called Lead."""
+    lines = [x for x in says.split("\n") if x.startswith("lead: ")][sum(x.startswith("lead: ") for x in text.split("\n")):]
+    return lines[0] if lines else ""
+
+
 def _of_another(m: Message, expected: dict[str, str], execution: Execution) -> bool:
     """Did Dexraflow send this about another lead of this batch? Its own line says who it is about."""
-    lines, mine = {*_plain(m.text).split("\n")}, {_plain(f"Lead: {x}") for x in (expected["about"], execution.address)}
-    return bool(m.key or marker("") in m.text) and not lines & mine and bool(lines & execution.told_apart)
+    line, mine = _own_line(_plain(m.text), _plain(expected["text"])), {_plain(f"Lead: {x}") for x in (expected["about"], execution.address)}
+    return bool(m.key or marker("") in m.text) and line not in mine and line in execution.told_apart
 
 
 def _judge_message(execution: Execution, step: Step, expected: dict[str, str], channel: MessageDestination | None, key: str,

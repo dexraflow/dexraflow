@@ -113,7 +113,12 @@ class _Splitter:
 
     def tells(self, node: str, r: int) -> bool:
         n = self.nodes.get(node, {})
-        return bool(n.get("disabled") or _kind(n) in _TELLS) and not self.for_all(node, r)     # a switched-off node hands each item on as it is
+        return bool(self.handed_on(node, r) if n.get("disabled") else _kind(n) in _TELLS) and not self.for_all(node, r)
+
+    def handed_on(self, node: str, r: int) -> bool:
+        """Did this run hand on each item as it was given? A switched-off node does. But it can have been switched off after it ran."""
+        given = self.sources(node, r)
+        return given is not None and [((self.item(at) or {}).get("json")) for at in given] == [it.get("json") if isinstance(it, dict) else None for out in _outputs(self.runs[node][r]) for it in out]
 
     def for_all(self, node: str, r: int) -> bool:
         """Did this run make one result of several items? n8n links it to the first of them, whoever it is about: with
@@ -657,6 +662,26 @@ def _split(execution: Execution, x: _Splitter) -> Split:
         out.leads.append(lead)
     out.refused = _refused(x, front)
     return out
+
+
+def as_it_ran(lead: Execution, before: Execution, retried: Execution, whole: Execution) -> None:
+    """A retry takes over what the steps before it did, but its workflow is the one of today. Somebody can have switched off a
+    step since, or changed how it treats several leads, and then today's workflow says something wrong about whose an old item
+    is. So what was taken over counts only as the workflow told it that was there when it ran. `before` is this lead in the
+    execution `retried`, and `whole` is the retry with all its leads."""
+    for name, step in lead.steps.items():
+        first, now = retried.steps.get(name), whole.steps.get(name)
+        if not first or not now or not first.started_at or first.started_at != now.started_at:
+            continue                                            # it ran again, or it is from another execution
+        then = before.steps.get(name)
+        if not then or (then.state, then.items) != (step.state, step.items) or then.batch and not step.batch:
+            step.state, step.items, step.error, step.several = UNKNOWN, [], None, True
+            lead.several.add(name)
+        lead.common |= {name} & before.common
+        lead.once |= {name} & before.once
+        lead.own -= {name} - before.own if name in lead.common else set()
+        if name in before.twins:
+            lead.twins[name] = [*lead.twins.get(name, []), *before.twins[name]]
 
 
 def _merged(runs: list[dict]) -> dict:

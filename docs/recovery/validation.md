@@ -161,7 +161,7 @@ them is right. The owner and the task do not wait: when a person changed a prope
 
 | On real services | What happened | Record |
 |---|---|---|
-| lemlist refused the lead | HubSpot was repaired, **nobody was told** in Slack | 6, a05 |
+| The lab refused the lead in lemlist's place (403) | HubSpot was repaired, **nobody was told** in Slack | 6, a05 |
 | The answer about the lead was lost | The message was sent only after the lead had been found | 6, a03 |
 | The contact had another address in HubSpot | No lead, no message | 6, a07 |
 | Only the last two were missing | Nothing was written to HubSpot | 6, a02 |
@@ -191,7 +191,7 @@ the last series. The first one, on an earlier version, took 3 min 20 s, 18 min 3
 - "Most in one second" is over any stretch of one second. It was counted from the lab's request log, which is not in the repository.
 - About 10% of the requests with 100 leads asked again for settings that had not changed.
 - A [custom script](benchmark.md) needs about a quarter of the requests, in simulation. It got as many cases right, 6 of 8. In the other two it wrote something
-  wrong or twice, and Dexraflow left them to a person.
+  wrong or twice. Dexraflow got one of those right and left the other to a person, and it also left one to a person that the script got right.
 
 ## What is not solved
 
@@ -201,7 +201,7 @@ the last series. The first one, on an earlier version, took 3 min 20 s, 18 min 3
 - Whether lemlist sends the right email after a lead was added. A running campaign, or one that launches leads by itself.
 - Alerts in a real Slack channel.
 - n8n Cloud, n8n in queue mode, versions other than 2.50.21.
-- n8n's own HubSpot node. Its Slack and lemlist nodes ran only once each, with a made-up key that was refused. All other steps were HTTP Request nodes.
+- n8n's own HubSpot node. Its Slack and lemlist nodes ran in one scenario each, always with a made-up key that was refused. All other steps were HTTP Request nodes.
 - Two Dexraflow processes at the same moment.
 - Dates and multi-select properties.
 - An opt-out in HubSpot, and an unsubscribe link.
@@ -209,7 +209,7 @@ the last series. The first one, on an earlier version, took 3 min 20 s, 18 min 3
 **Tried in simulation only**
 
 - Batches with loops, pages, merges or Code nodes, more than 100 leads, several workers on one batch.
-- A service that slows down, limits or refuses requests by itself. The lab injected every 429, 503, lost answer and outage.
+- A service that slows down, limits or refuses requests by itself. The lab injected every 429, 503, lost answer and outage, and the 403 of record 6.
 - The scenarios named under [Capabilities](#capabilities), with the newest code.
 
 **Cannot be solved here, by the services' design**
@@ -249,7 +249,7 @@ Pull requests are squashed, so most tested commits are not in the history of `ma
 | 6 | `d1cad5247d249d1313f39869b71bfdfcb1d1e494` | [107](https://github.com/dexraflow/dexraflow/pull/107) | `e7e732a` | yes |
 | 7, the lab with 5 leads | `78ed9a75315e11c5521656ceed68fc4ffd48a7f0` | [108](https://github.com/dexraflow/dexraflow/pull/108) | with pull request 108 | no: later reviews corrected it |
 | 8, first series | `566be698b3e82c576b960acb7d6241c91795015e` | 108 | with pull request 108 | no: see record 8 |
-| 8, last series, and 9 | `c891bc5b076cc732e7696eb34ea79177a19e6a2c` | 108 | with pull request 108 | |
+| 8, last series, and 9 | `c891bc5b076cc732e7696eb34ea79177a19e6a2c` | 108 | with pull request 108 | no: corrected after the reviews before the merge, with simulated tests only |
 
 Records 2 and 3 have no commit: they looked at n8n and HubSpot, before record 1.
 
@@ -563,6 +563,12 @@ No lead was written twice, none got a value of another, and nothing was called d
 It confirmed nine smaller mistakes. Eight are corrected, each with a test: what the approver of a batch is told about one lead (five), a crash or a switched-off
 step that all leads share (two), and a workflow label from before batches that was refused (one). The ninth is a documented limit: a loop that can be
 entered in two ways. The corrections change what is shown and which leads are proposed, not how something is written. They were **not** run on real services.
+
+A second independent review, of these corrections, found one serious mistake, made partly by them. When a workflow was changed between a failed run and its retry in n8n,
+the old results were read as today's workflow describes them. With a step switched off, replaced, or no longer set to "Execute Once" in the meantime, leads could get each
+other's values proposed, and an approval would have written them. Now a result that a retry took over counts only as the workflow of the first run told it, and is otherwise
+"not known". Each case has a test that fails without the correction. That n8n keeps the old results next to the changed workflow was read from its records and was not tried again on a real n8n for this.
+Three smaller mistakes were corrected too: a message with an extra line called "Lead", a list of leads that was cut off without a count, and wrong words in this report.
 
 Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an
 owner, a task and for some the properties.

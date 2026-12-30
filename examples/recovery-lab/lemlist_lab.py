@@ -5,7 +5,7 @@
     python examples/recovery-lab/lemlist_lab.py --lemlist real --campaign cam_XXXX --remove FILE.leads.json
 
 HubSpot is always simulated here. In lemlist it writes to the one campaign you name, at most 12 made-up leads
-at example.com, removes one of them and unsubscribes another. It never launches a lead, and it stops before
+at example.com, removes one or two of them and unsubscribes one. It never launches a lead, and it stops before
 the first write unless the campaign is empty, has no steps, and does not launch leads by itself. See README.md.
 """
 from __future__ import annotations
@@ -177,7 +177,7 @@ class LemlistLab(Lab):
         """Stop before the first write if anything could be sent from this campaign."""
         here = f"/campaigns/{self.campaign}"
         steps = self.call("GET", f"{here}/sequences")
-        must(isinstance(steps, dict) and all(isinstance(s, dict) and s.get("steps") == [] for s in steps.values()), "the campaign has steps. Use one without any")
+        must(isinstance(steps, dict) and steps and all(isinstance(s, dict) and s.get("steps") == [] for s in steps.values()), "the campaign has steps. Use one without any")
         must(self.call("GET", f"{here}/settings")["automation"]["autoReview"] is False, "the campaign launches new leads by itself. Switch that off")
         must(self.call("GET", f"{here}/leads/") == [], "the campaign has leads already. Use an empty one, or remove the lab's with --remove")
         self.lemlist.open = True
@@ -414,7 +414,7 @@ def remove(lab: LemlistLab, file: Path) -> int:
     lab.lemlist.made = dict(here)
     for lead in here:
         lab.call("DELETE", f"/campaigns/{lab.campaign}/leads/{lead}", params={"action": "remove"})
-    print(f"Removed {len(here)} of the lab's leads from the campaign. Their contacts are still in lemlist.")
+    print(f"Removed {len(here)} leads. The file names {len(kept['leads'])}: any other was not in the campaign any more. Their contacts are still in lemlist.")
     return 0
 
 
@@ -431,6 +431,8 @@ def main() -> int:
         p.error("set " + ", ".join(lacking))
     if real and (not re.fullmatch(r"cam_\w+", a.campaign) or a.campaign not in {x.strip() for x in os.environ.get("ALLOWED_WRITE_CAMPAIGNS", "").split(",")}):
         p.error("--campaign must name the test campaign, and it must be in ALLOWED_WRITE_CAMPAIGNS")
+    if a.remove and not real:
+        p.error("--remove needs --lemlist real: a simulated lemlist forgets its leads when the lab ends")
     a.campaign = a.campaign or "cam_A1B2C3D4E5F6G7H8I"
     lab, rows = LemlistLab(a), []
     if a.remove:

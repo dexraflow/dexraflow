@@ -218,6 +218,7 @@ class SimLemlist(_Server):
         self.leads: list[dict] = []
         self.contacts: dict[str, dict] = {}
         self.unsubscribed: set[str] = set()                 # addresses and domains
+        self.ignores_capitals = False                       # a real one did on 2026-12-30, but its documentation does not promise it
         self.shows: Callable[[dict], bool] = lambda lead: True
         self._ids = itertools.count(1)
 
@@ -233,6 +234,9 @@ class SimLemlist(_Server):
         self.leads.append(lead)
         return lead
 
+    def _same(self, a: str, b: str) -> bool:
+        return a.lower() == b.lower() if self.ignores_capitals else a == b
+
     def remove(self, email: str) -> None:
         self.leads = [x for x in self.leads if x["variables"]["email"] != email]
 
@@ -247,10 +251,12 @@ class SimLemlist(_Server):
         m = re.fullmatch(r"/leads/(.+)", path)
         if m and params.get("version") == "v2":
             rows = [{**x, "campaign": {"id": x["campaign"], **{k: self.campaigns[x["campaign"]][k] for k in ("name", "status")}}}
-                    for x in self.leads if x["variables"]["email"] == m[1] and self.shows(x)]
+                    for x in self.leads if self._same(x["variables"]["email"], m[1]) and self.shows(x)]
             return FakeResponse(200, rows) if rows else FakeResponse(404, text="Lead not found")
         if path == "/contacts" and params.get("idsOrEmails"):
-            c = self.contacts.get(params["idsOrEmails"])
+            c = next((c for e, c in self.contacts.items() if self._same(e, params["idsOrEmails"])), None)
+            if c and self.ignores_capitals:                 # and it answers in small letters
+                c = {**c, "email": c["email"].lower()}
             return FakeResponse(200, [{**c, "campaigns": [{"campaignId": x["campaign"], "leadId": x["_id"]} for x in self.leads if x["contactId"] == c["_id"]]}]) if c else \
                 FakeResponse(404, {"error": "Contact not found"})
         if path.startswith("/contacts/"):                   # it does not decode the address, so an encoded @ is no address

@@ -28,9 +28,9 @@ State of 2026-12-30. For the evidence behind each line see [validation.md](valid
 |---|---|---|---|---|---|
 | n8n | executions | never | not needed | not needed | 3 |
 | HubSpot | contacts, history, owners, tasks | 3 kinds, contacts only | yes | no key: Dexraflow reads first, and never sends a task twice | 3 |
-| Slack, bot token | messages of one channel | one message per plan | yes, by an id in the message | no key: Dexraflow reads first, and never sends a message twice | 2 |
+| Slack, bot token | messages of one channel | one message per plan | yes, by an id in the message | no key: Dexraflow reads first, and never sends a message twice | 3 |
 | Slack, incoming webhook | no | alerts only | no: it answers "ok" and nothing else | no | 1 |
-| lemlist | one address and one campaign | one lead per plan | yes, by address and a variable on the lead | yes: lemlist refuses a second one | 2 |
+| lemlist | one address and one campaign | one lead per plan | yes, by address and a variable on the lead | yes: lemlist refuses a second one | 3 |
 | Smartlead, Instantly, Apollo | no | no | no | not built | none |
 
 What the official documentation says about services that are not built yet (read on 2026-12-29, not

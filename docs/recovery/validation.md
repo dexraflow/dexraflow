@@ -168,17 +168,21 @@ Limits of this record:
 | l07 | Four workers at once | pass | One added the lead, three were refused |
 | l08 | A person removed the lead | pass | Not put back |
 | l09 | The address in capitals | pass | Found |
-| l10 | The person opted out | pass | Not added |
+| l10 | The person opted out, through the API | pass | Not added |
 | l11 | Dexraflow's own request never arrives | pass | Not called recovered, not sent a second time |
 
-**A first run failed**, on `39307b0`, in all eleven scenarios. It added 4 made-up leads, all by the lab. What the real
-lemlist did differently from its documentation, and what was changed for it:
+**A first run failed**, on `39307b0`, in all eleven scenarios. It added 4 made-up leads, all by the lab. The table is from
+a second run, with a corrected Dexraflow and a corrected lab. What the real lemlist did differently from its documentation:
 
 - `GET /contacts/{email}` takes an encoded `@` literally and answers 400, and with another encoded character it can say
   "Contact not found" about somebody who is there. Dexraflow could not read the contact and added nobody. It now asks with
   `GET /contacts?idsOrEmails=`. The simulator had been too kind and now refuses the same way.
-- Who opts out by email gets `unsubEmail` in the contact's fields and an entry on the unsubscribe list, while the
-  contact's `unsubscribed` stays `false`. Dexraflow asked the list already. It now reads the field too.
+- The lab asked to unsubscribe a lead by its id and got 404: lemlist does that only by address. The lab was corrected.
+- Found while looking into it: after an opt-out for the address, made through the API, the person has `unsubEmail` in
+  the contact's fields and an entry on the unsubscribe list, while the contact's `unsubscribed` stays `false`. Dexraflow asked the list already. It now reads the field too.
+
+After the second run two checks were made stricter: a contact without `fields` counts as unreadable, and the lab stops
+when lemlist names no sequence. All contacts and the campaign on the real account pass both.
 
 Also seen: lemlist's lookups ignore capitals. A contact stays when its lead is removed, with an empty list of campaigns.
 A second request for a lead that is there got 409 "Lead already in the campaign", also in capitals and without
@@ -188,7 +192,8 @@ Limits of this record:
 
 - One team, one user, one campaign, one day. No email was ever sent, so when emails start was not tried.
 - Lost answers, the crash and the 429 of the update were injected by the lab. lemlist itself refused only the made-up
-  key and the leads that were there already. It never limited a request.
+  key and the leads that were there already. No scenario failed because of a rate limit. Repeated requests were not counted.
+- An unsubscribe link in an email was not tried.
 - The four leads that Dexraflow did not add came from the lab or its relay, not from n8n's lemlist node.
 - HubSpot, lemlist and Slack have not been tried together on real accounts.
 - `apply` was called through the engine, not the command line.

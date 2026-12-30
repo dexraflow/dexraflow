@@ -49,7 +49,7 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 - **Nothing may be sent:** no connected mailbox, a campaign without steps, and leads left in review.
 - **Records:** up to 12 made-up leads at `example.com`, added by [the lab](../../examples/recovery-lab/).
 - **Check:** `dexraflow doctor` reads the campaign and adds nobody.
-- **Remove it** with `action=remove`. Without that, lemlist unsubscribes the address.
+- **Remove it** with `action=remove`. Without that, lemlist unsubscribes the person when you name the address.
 - **Scenarios:** 4 and 5.
 
 ## The plan

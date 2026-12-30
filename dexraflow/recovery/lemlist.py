@@ -107,7 +107,7 @@ class LemlistCampaigns(OutreachDestination):
         if found is None:
             return []
         if not isinstance(found, list) or not found or not all(isinstance(x, dict) and x.get("_id") and isinstance(x.get("unsubscribed"), bool)
-                                                               and isinstance(x.get("campaigns"), list) and isinstance(x.get("fields") or {}, dict) for x in found):
+                                                               and isinstance(x.get("campaigns"), list) and isinstance(x.get("fields"), dict) for x in found):
             raise DestinationError(INVALID, "lemlist sent a contact without the fields that say whether and where it may be written to")
         if any(str(x.get("email") or "").strip().casefold() != email.casefold() for x in found):
             raise DestinationError(INVALID, "lemlist answered with a contact that has another address")
@@ -141,7 +141,7 @@ class LemlistCampaigns(OutreachDestination):
     def standing(self, email: str) -> tuple[str, bool]:
         contacts = [x for spelled in self._spellings(email) for x in self._contacts(spelled)]
         # Who opts out of email only gets `unsubEmail`, and `unsubscribed` stays false. Seen on the real account too.
-        if any(x["unsubscribed"] or (x.get("fields") or {}).get("unsubEmail") for x in contacts):
+        if any(x["unsubscribed"] or x["fields"].get("unsubEmail") for x in contacts):
             return "the contact is unsubscribed in lemlist", True
         for value, what in ((email, "the address"), (email.rpartition("@")[2], "the address's domain")):
             for spelled in self._spellings(value):

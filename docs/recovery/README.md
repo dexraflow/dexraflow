@@ -198,8 +198,8 @@ that one person, after the same approval.
   purpose. It names runs of the last 30 days that may have added this lead.
 - For someone Dexraflow added before, lemlist can keep the older `dexraflowRecovery`. If then an answer is lost too,
   Dexraflow says that it cannot tell who added the lead. It does not send again.
-- The address is looked up as the workflow wrote it and in small letters. Whether lemlist itself ignores capitals
-  is not known yet.
+- The address is looked up as the workflow wrote it and in small letters. A real lemlist ignored
+  capitals, but its documentation does not promise that.
 - It can only be undone in part: remove the lead in lemlist. An email that was sent stays sent.
 
 ## Send a missing Slack message

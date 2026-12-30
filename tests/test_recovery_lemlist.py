@@ -489,6 +489,14 @@ def test_an_address_typed_with_capitals_is_found_as_lemlist_has_it(w):
     assert look(w).verification == COMPLETE
 
 
+def test_an_answer_in_small_letters_is_the_same_person(w):
+    """What a real lemlist does: it finds the person under any spelling, and answers in its own."""
+    w.lemlist.ignores_capitals = True
+    ran(w, lead={"email": TYPED})
+    assert w.engine().apply(w.approved()["id"])["status"] == L.DONE
+    assert look(w).verification == COMPLETE and len(w.lemlist.writes) == 1
+
+
 @pytest.mark.parametrize("where", ["example.com", ADA, "contact"])
 def test_an_opt_out_is_found_whatever_the_capitals(w, where):
     ran(w, lead={"email": TYPED})
@@ -917,7 +925,7 @@ def test_the_contact_used_in_these_tests_is_a_good_one(w):
 
 @pytest.mark.parametrize("path,answer", [
     ("/leads/", 500), ("/leads/", {}), ("/leads/", {"error": "x"}), ("/contacts", 500), ("/contacts", {"error": "x"}), ("/contacts", []), ("/contacts", ["x"]),
-    ("/contacts", [{**ONE, "unsubscribed": None}]), ("/contacts", [{**ONE, "campaigns": None}]), ("/contacts", [{**ONE, "fields": "x"}]), ("/contacts", [{**ONE, "_id": ""}]),
+    ("/contacts", [{**ONE, "unsubscribed": None}]), ("/contacts", [{**ONE, "campaigns": None}]), ("/contacts", [{**ONE, "fields": "x"}]), ("/contacts", [{**ONE, "fields": None}]), ("/contacts", [{k: v for k, v in ONE.items() if k != "fields"}]), ("/contacts", [{**ONE, "_id": ""}]),
     ("/contacts", [{**ONE, "email": "bob@example.com"}]), ("/contacts", [{k: v for k, v in ONE.items() if k != "email"}]), ("/contacts", [{k: v for k, v in ONE.items() if k != "unsubscribed"}]),
     ("/contacts", [{k: v for k, v in ONE.items() if k != "campaigns"}]), ("/unsubscribes/", 503), (f"/campaigns/{CAMPAIGN}", 404),
     (f"/campaigns/{CAMPAIGN}", {"_id": "cam_other", "status": "running"}), (f"/campaigns/{CAMPAIGN}", {"_id": CAMPAIGN}), ("/settings", 500), ("/leads/", 404), ("/contacts", 404), ("/unsubscribes/", 404)])

@@ -24,6 +24,7 @@ from . import classify as c
 from . import ledger as L
 from . import policy as policies
 from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, Batches, counts, progress, state_of
+from .engine import NOT_KNOWN
 from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
 
 Out = Callable[[str], None]
@@ -617,14 +618,16 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
         bad = [r for r in rows if r["problem"]]
         now = many.plans(batch)
         ended = {p["status"] for p in now} - {*OK, L.REJECTED, L.CANCELLED}
+        not_seen = sum(p["status"] in (L.WAITING, L.APPROVED, L.APPLYING) for p in now if p["id"] not in {r["plan"] for r in rows})       # because of --max-leads
         closed = not ended & {L.WAITING, L.APPROVED, L.APPLYING}         # nothing to try: how the batch stands, as `apply` says it
         if a.json:
-            out(json.dumps({"batch": f"RB-{n}", "dry_run": True, "progress": progress(now), "write_permission_checked": False, "would_write": sum(not r["problem"] and any(x["state"] == "ready" for x in r["actions"]) for r in rows), "leads": rows}, indent=2))
+            out(json.dumps({"batch": f"RB-{n}", "dry_run": True, "progress": progress(now), "write_permission_checked": False, "would_write": sum(not r["problem"] and any(x["state"] == "ready" for x in r["actions"]) for r in rows), "not_looked_at": not_seen, "leads": rows}, indent=2))
         elif closed:
             out(ui.verdict(f"Dry run of RB-{n}: nothing is open. {_stand(now)}.", ui.WARN if ended else ui.GOOD))
             out("Nothing was written.")
         else:
-            out(ui.verdict(f"Dry run of RB-{n}: {len(rows) - len(bad)} of {ui.plural(len(rows), 'open plan')} would be applied.", ui.WARN if bad else ui.GOOD))
+            out(ui.verdict(f"Dry run of RB-{n}: {len(rows) - len(bad)} of {ui.plural(len(rows), 'open plan')} would be applied"
+                           + (f", and {not_seen} more {'was' if not_seen == 1 else 'were'} not looked at, because of --max-leads {a.max_leads}." if not_seen else "."), ui.WARN if bad else ui.GOOD))
             for r in bad:
                 out(f"  RP-{r['plan']}, contact {r['contact']}: {text(r['problem'], 600)}")
             out("Nothing was written. Whether the key may write was not checked.")
@@ -745,7 +748,7 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
     else:
         body = engine.ledger.plan(n)["body"]
         good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
-        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {_and(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
+        out(ui.verdict(f"RP-{n}: " + {L.DONE: "recovered, but how the contact stands now is not known." if any(NOT_KNOWN in x["why"] for x in r["results"]) else f"recovered, and verified in {_and(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
                                      L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") or body.get("outreach") else "Please check the contact") + " by hand.",
                                      L.APPLYING: "sent, but not verified yet."}[r["status"]], ui.GOOD if good else ui.WARN if unsure else ui.BAD))
         if r.get("note"):

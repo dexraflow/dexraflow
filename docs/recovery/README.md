@@ -359,7 +359,8 @@ dexraflow recovery apply RB-1                                       # go on with
   comes last in the next run.
 - **After a stop or a crash**, run `apply RB-1` again. Finished leads are skipped. What was sent and not verified is only read.
   A lead that was interrupted half-way needs a new plan for what is left: run `plan` again. `PARTLY DONE` means that some
-  corrections of a lead were written before one failed, and names them.
+  corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
+  such as a second message, or a contact that was deleted before the next `apply` could look at it again.
 - **The approval can end before the batch does.** One lead with three corrections took about 20 seconds on the HubSpot test
   account, so 30 minutes are enough for about 90. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and
@@ -367,17 +368,20 @@ dexraflow recovery apply RB-1                                       # go on with
   wrong. An item from there counts only when the lead's own address is in it, under the name it has in `subject.correlation`
   (or as `properties.email`), and the address of no other lead of the batch. So let a Code node hand the address on.
 - **An address that is in the batch twice**, or a lead without one, is listed and left to a person. So are a lead that
-  n8n's links show to be in the list a second time without its address, two leads that lead to the same contact, and a
+  n8n's links show to be in the list a second time without its address, or may be there a second time because a Merge and a
+  Code node come before the list and one item has no address, two leads that lead to the same contact, and a
   message whose `about` fits two leads, such as their company.
 - **What the workflow does once for all leads** is never made for each: a node with "Execute Once", what comes after an
   Aggregate or Summarize node, and a step beside the list that gets one item for all of them, or for several, such as one for each page.
+  The same holds for a task, an enrollment or a message of a step in front of the list.
 - **A lead that waited for a later round of a loop** counts as "should have run". n8n starts the next round only when the round
   before hands something on. If a filter, an If or a lookup inside the loop can hand on nothing, the loop could have ended
   without this lead, and n8n does not record that. Look at such a plan before you approve it.
 - **Leads that never got to the list** cannot be seen there. When the workflow stopped before all of them did, for example in
   the second branch of an If in front of it, nothing of that execution is proposed.
   Items that a step in front of the list refused are counted by `detect`, `inspect` and `plan`, and shown again before the approval,
-  also when only one lead is left on the list: check in n8n that no lead is missing.
+  also when only one lead is left on the list: check in n8n that no lead is missing. The number is a
+  hint: when n8n's links do not say what became of an item, it can be too high, and in rare cases too low.
 - **Two items of one lead in the step a value comes from**, for example behind a Merge that puts two branches one after the other: when
   they disagree, no value is taken.
 - **Take each value from the step that lists the leads, or from one after it.** A place in a list from before it, such as

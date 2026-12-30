@@ -421,3 +421,69 @@ def test_a_ledger_that_cannot_be_read_after_a_write_does_not_hide_the_lead(w):
             read()
     other.execute("rollback")
     assert w.ledger.plan(1001)["status"] == "applying" and w.ledger.plan(1002)["status"] == "approved"
+
+
+def test_a_disk_that_is_full_after_a_write_does_not_hide_the_lead(w):
+    """SQLite ends a transaction by itself when the disk is full, so there is nothing to roll back."""
+    w.batch(2, fails=(1, 2), at=UPD, wrote=())
+    w.approved_batch()
+    db, real, out = w.ledger._c, w.hubspot.request, []
+
+    def full(method, url, **kw):
+        r = real(method, url, **kw)
+        if method == "PATCH":
+            db.execute(f"pragma max_page_count={db.execute('pragma page_count').fetchone()[0]}")
+            with pytest.raises(sqlite3.Error):
+                while True:
+                    db.execute("insert into recovery_events (at, event, detail) values ('', 'fill', ?)", ("x" * 300,))
+        return r
+    w.hubspot.request = full
+    p = argparse.ArgumentParser()
+    cli.add_arguments(p)
+    with pytest.raises(DexraflowError, match="disk is full") as e:
+        cli.run(p.parse_args(["apply", "RB-1"]), out.append, None, w.engine())
+    assert e.value.code == "DX502" and "something may have been written" in e.value.fix
+    assert "UNCERTAIN  RP-1001" in "\n".join(out)
+    assert w.ledger.plan(1001)["status"] == "applying" and w.ledger.plan(1002)["status"] == "approved"
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda w: w.hubspot.contacts.pop("1001"), "not known: HubSpot has no such contact"),
+    (lambda w: w.hubspot.change("1001", "email", "other@example.com"), "not known: the contact that n8n's record leads to has another email"),
+    (lambda w: w.slack.add("C0123456789", w.slack.channels["C0123456789"][0]["text"].split("\nSent by")[0]), "please look there: the channel has 2")])
+@pytest.mark.parametrize("target", ["RB-1", "RP-1001"])
+def test_what_is_left_to_look_at_after_an_interruption_is_said(slack, target, change, why):
+    w = slack
+    w.batch(2, fails=(1, 2), at=TSK, goes_on=True, error=LIMITED, wrote=())
+    batch, real = w.approved_batch(), w.slack.request
+
+    def dies(method, url, **kw):
+        r = real(method, url, **kw)
+        if url.endswith("chat.postMessage"):
+            raise Crash
+        return r
+    w.slack.request = dies
+    with pytest.raises(Crash):
+        w.batches().apply(batch["id"])
+    w.slack.request = real
+    w.now += timedelta(minutes=10)
+    change(w)
+    code, said = run(w, "apply", target)
+    line = next(x for x in said.splitlines() if "RECOVERED" in x)
+    assert code == 0 and why in line, said
+    if "not known" in why:
+        assert "verified in" not in said and why in run(w, "show", target)[1]
+    assert len(w.slack.writes) == (2 if target == "RB-1" else 1)
+
+
+def test_a_lead_that_was_not_finished_keeps_that_as_its_outcome(w):
+    """The task was made, the contact is gone, and what came after it was not reached."""
+    results = [{"label": "a", "outcome": "recovered", "why": "found in HubSpot after an interruption. How the contact stands now is not known: x", "wrote": False},
+               {"label": "b", "outcome": "not_attempted", "why": "the earlier run stopped before this correction", "wrote": False}]
+    w.batch(1, fails=(1,), at=UPD, wrote=())
+    n = w.approved_batch()["plans"][0]
+    engine, plan = w.engine(), w.ledger.plan(n)
+    with w.ledger.claim(engine._record(plan), n) as token:
+        assert w.ledger.move(n, "applying", ("approved",), held=(n, token))
+        assert engine._settle({**plan, "body": {**plan["body"], "actions": []}}, results, token)["status"] == "failed"
+    assert w.ledger.plan(n)["result"] == "the earlier run stopped before this correction"

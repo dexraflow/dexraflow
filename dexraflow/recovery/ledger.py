@@ -88,8 +88,11 @@ class Ledger:
                 raise self._busy(e) from e
             try:
                 yield self._c
-            except BaseException:
-                self._c.execute("rollback")
+            except BaseException as e:
+                if self._c.in_transaction:      # on a full disk sqlite has ended it by itself
+                    self._c.execute("rollback")
+                if isinstance(e, sqlite3.Error):
+                    raise self._busy(e) from e
                 raise
             try:
                 self._c.execute("commit")

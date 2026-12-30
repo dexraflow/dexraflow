@@ -14,7 +14,7 @@ from ..util import parse_ts
 from . import classify as c
 from . import ledger as L
 from .destinations import AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE
-from .engine import RecoveryEngine, Refused
+from .engine import RecoveryEngine, Refused, to_look_at
 from .model import COMPLETE, CONFLICTED, NONE, RECOVERED, digest
 from .policy import Policy
 from .reconcile import Reconciliation
@@ -166,7 +166,7 @@ class Batches:
                 engine.refused, busy = "", False
                 try:
                     r = engine.apply(n)
-                    row = {**_lead(plan), "status": r["status"], "why": next((x["why"] for x in r["results"] if x["outcome"] not in ("recovered", "not_needed")), ""),
+                    row = {**_lead(plan), "status": r["status"], "why": next((x["why"] for x in r["results"] if x["outcome"] not in ("recovered", "not_needed")), "") or to_look_at(r["results"]),
                            "results": r["results"]}
                 except DexraflowError as e:
                     busy = e.code == "DX503"

@@ -521,7 +521,10 @@ def test_the_whole_way_on_the_command_line(w):
     assert run(w, "apply", "RB-1")[0] == cli.EXIT_FOUND and not w.hubspot.writes         # they wait for a decision
     assert "2 plans approved" in run(w, "approve", "RB-1")[1]
     code, said = run(w, "apply", "RB-1", "--dry-run")
-    assert code == 0 and "2 of 2 open plans would be applied" in said and not w.hubspot.writes
+    assert code == 0 and "2 of 2 open plans would be applied" in said and "looked at" not in said and not w.hubspot.writes
+    code, said = run(w, "apply", "RB-1", "--dry-run", "--max-leads", "1")
+    assert code == 0 and "1 of 1 open plan would be applied, and 1 more was not looked at, because of --max-leads 1" in said
+    assert [json.loads(run(w, "apply", "RB-1", "--dry-run", "--json", *more)[1])["not_looked_at"] for more in ((), ("--max-leads", "1"))] == [0, 1]
     code, said = run(w, "apply", "RB-1", "--max-leads", "1")
     assert code == cli.EXIT_FOUND and "the limit of 1" in said and "go on with the 1 lead left" in said
     assert "RB-1  1 approved" in run(w, "status")[1]

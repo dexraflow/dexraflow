@@ -40,6 +40,7 @@ REPLACED = "was closed or taken over while this command was suspended, so it sto
 MAY_ARRIVE = "it is there, but nothing shows that Dexraflow made it, and its request may still be on its way. Run this again after the settle time"
 NOT_ALONE = {TASK: "Dexraflow's task is in HubSpot, but please look at the contact", ENROLL: "Dexraflow added the lead to the campaign, but please look there",
              MESSAGE: "Dexraflow's message is in the channel, but please look there"}
+NOT_KNOWN = "How the contact stands now is not known"
 THING, WHERE = {TASK: "the task", ENROLL: "the lead", MESSAGE: "the message"}, {TASK: "HubSpot", ENROLL: "the campaign", MESSAGE: "the channel"}
 MAYBE_DONE = {TASK: "an earlier attempt may have created the task. Creating it again could make a second one",
               ENROLL: "an earlier attempt may have added the lead. If someone removed it since, adding it again would be wrong",
@@ -82,6 +83,11 @@ class _Once:
                 self._known[name, args] = real(*args)
             return self._known[name, args]
         return read
+
+
+def to_look_at(results: list[dict]) -> str:
+    """What was recovered, but leaves something for a person to look at: the first reason."""
+    return next((r["why"] for r in results if r["outcome"] == "recovered" and (NOT_KNOWN in r["why"] or r["why"].startswith(tuple(NOT_ALONE.values())))), "")
 
 
 class _NotNow(Exception):
@@ -895,7 +901,7 @@ class RecoveryEngine:
         else:
             status = (L.UNRESOLVED if "unresolved" in outcomes else L.FAILED if "failed" in outcomes else
                       L.FAILED if "not_attempted" in outcomes else L.DONE if "recovered" in outcomes else L.NOT_NEEDED)
-            why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None)
+            why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None) or next((r["why"] for r in results if NOT_KNOWN in r["why"]), None)
             if not self.ledger.move(plan["id"], status, (L.APPLYING,), why, held=(plan["id"], token)):
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
@@ -1053,7 +1059,7 @@ class RecoveryEngine:
                 outcome, why = "not_attempted", "the earlier run stopped before this correction. Plan again for what is left"
             elif state == "unknown":                # it can stay so for ever, after what a person changed. Our own mark still tells
                 ours = self._ours(a, plan) if once else None
-                outcome, why = (("recovered", f"found in {at} after an interruption. How the contact stands now is not known: {why}") if ours else
+                outcome, why = (("recovered", f"found in {at} after an interruption. {NOT_KNOWN}: {why}") if ours else
                                 ("unresolved", f"the earlier run was interrupted, and {at} does not show the change") if ours is False and settled else
                                 ("unverified", why))
             elif state == "changed" and once and self._ours(a, plan):

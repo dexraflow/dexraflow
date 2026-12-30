@@ -297,3 +297,103 @@ def test_rows_that_all_leads_were_made_from_are_looked_at_once(monkeypatch):
     monkeypatch.setattr(_Splitter, "parents", lambda x, at: asked.append(at) or parents(x, at))
     leads = [lead(i) for i in range(1, 61)]
     assert len(leads_of(from_aggregate(leads), "Split leads").leads) == 60 and len(asked) < 60 * 20
+
+
+# ---------------------------------------------------------------- what may be done must not be done again, and what is done once not for each
+TELL, SAID = "Tell the sales channel", [{"error": REFUSED}] * 4
+GOES_ON = {"Tell_the_sales_channel": {"onError": "continueErrorOutput"}}
+
+
+def tells(tmp_path, flow, sent=0):
+    w = BatchWorld(tmp_path, "slack-message.yaml")
+    w.edit("source: Score lead", "source: Split leads")
+    w.edit("contact: Create contact", "contact: Split leads")
+    w.edit("key: hubspot_contact_id", "key: email")
+    w.edit("from: contact.id", "from: contact.email")
+    for i in range(sent):                                       # what n8n sent. It does not name the lead by its address
+        w.slack.add("C0123456789", f"New qualified lead, contact {1001 + i}", at=T0)
+    flow.into(w)
+    found = w.survey()
+    return [f for r in found for f in r.findings if f.kind == "send_channel_message"], found
+
+
+OK = [{"ok": True, "channel": "C0123456789", "ts": f"17000000{i}.000100"} for i in range(4)]
+
+
+def import_and_rows(pages, rows="splitOut", last=None):
+    """The rows of each page, and HubSpot's answers, which have no address, are put one after the other. The message failed for the rows and worked for the answers."""
+    of = [{"item": k} for k, p in enumerate(pages) for _ in p]
+    both = "Both" if last else "Split leads"
+    f = Flow(("Webhook", "webhook"), ("Get pages", "httpRequest"), ("Rows", rows), ("Import", "httpRequest"), (both, "merge"), *([("Split leads", last)] if last else []), (TELL, "slack"), (UPD, "httpRequest"))
+    f.link("Webhook", "Get pages", "Rows", both, *(["Split leads"] if last else []), TELL, UPD).link("Get pages", "Import", both)
+    f.ran("Webhook", [{}]).ran("Get pages", [{"leads": p} for p in pages], "Webhook", pairs=[{"item": 0}] * len(pages))
+    f.ran("Rows", FOUR, "Get pages", pairs="none" if rows == "code" else of).ran("Import", IDS, "Get pages", pairs=of)
+    f.ran(both, [*FOUR, *IDS], "Rows", pairs=[{"item": i, "input": k} for k in (0, 1) for i in range(4)])
+    f.data[both][0]["source"].append({"previousNode": "Import", "previousNodeRun": 0, "previousNodeOutput": 0})
+    if last:
+        f.ran("Split leads", [*FOUR, *IDS], both, pairs="none")
+    return f.ran(TELL, SAID + OK, "Split leads").fails(UPD, TELL, 0)
+
+
+@pytest.mark.parametrize("flow", [import_and_rows([[x] for x in FOUR]), import_and_rows([FOUR[:2], FOUR[2:]]), import_and_rows([FOUR]), import_and_rows([FOUR], "code"),
+                                  import_and_rows([[x] for x in FOUR], last="code")])
+def test_a_lead_that_is_in_the_list_again_without_its_address_is_not_told_of_twice(tmp_path, flow):
+    messages, _ = tells(tmp_path, flow, 4)
+    assert not any(f.recoverable for f in messages)
+
+
+def test_a_row_without_an_address_that_a_merge_enriched_does_not_hold_up_the_others(tmp_path):
+    f = Flow(("Webhook", "webhook"), ("Get rows", "splitOut"), ("Lookup", "httpRequest"), ("Split leads", "merge"), (TELL, "slack"), (UPD, "httpRequest"))
+    f.link("Webhook", "Get rows", "Split leads", TELL, UPD).link("Get rows", "Lookup", "Split leads")
+    f.ran("Webhook", [{}]).ran("Get rows", NAMELESS, "Webhook", pairs=[{"item": 0}] * 4).ran("Lookup", [{"size": 9}] * 4, "Get rows")
+    f.ran("Split leads", NAMELESS, "Get rows", pairs=[[{"item": i}, {"item": i, "input": 1}] for i in range(4)])
+    f.data["Split leads"][0]["source"].append({"previousNode": "Lookup", "previousNodeRun": 0, "previousNodeOutput": 0})
+    messages, _ = tells(tmp_path, f.ran(TELL, SAID, "Split leads").fails(UPD, TELL, 0))
+    assert sum(f.recoverable for f in messages) == 3
+
+
+@pytest.mark.parametrize("kind", ["set", "merge", "code"])
+@pytest.mark.parametrize("whose", [FOUR, [lead(i) for i in range(6, 10)]])
+def test_a_second_run_in_front_of_the_list_can_have_sent_what_the_first_did_not(tmp_path, kind, whose):
+    """`whose`: the second run was about the same leads, or its answers name four others."""
+    same = whose is FOUR
+    f = Flow(("Webhook", "webhook"), ("Get leads", "splitOut"), ("Again", kind), (TELL, "slack"), ("Split leads", "set"), (UPD, "httpRequest"), **GOES_ON)
+    f.link("Webhook", "Get leads", TELL).link(TELL, "Split leads", output=1).link("Get leads", "Again", TELL).link("Split leads", UPD)
+    f.ran("Webhook", [{}]).ran("Get leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran(TELL, [{**x, "error": REFUSED} for x in FOUR], "Get leads", on=1)
+    f.ran("Split leads", FOUR, TELL, output=1).ran("Again", whose, "Get leads").ran(TELL, OK if same else [{**a, **x} for a, x in zip(OK, whose)], "Again").fails(UPD, "Split leads", 0)
+    messages, _ = tells(tmp_path, f, 4 if same else 0)
+    assert [f.recoverable for f in messages] == [not same] * 4
+
+
+@pytest.mark.parametrize("pages, where, each", [([FOUR], "front", False), ([FOUR[:2], FOUR[2:]], "front", False), ([[x] for x in FOUR], "front", True), ([FOUR], "beside", False)])
+def test_a_refused_message_for_several_leads_is_not_sent_for_each(tmp_path, pages, where, each):
+    f = Flow(("Webhook", "webhook"), ("Get pages", "httpRequest"), (TELL, "slack"), ("Split leads", "splitOut"), (UPD, "httpRequest"), **GOES_ON)
+    f.link("Webhook", "Get pages", TELL).link("Split leads", UPD).link(*((TELL, "Split leads") if where == "front" else ("Get pages", "Split leads")), output=int(where == "front"))
+    f.ran("Webhook", [{}]).ran("Get pages", [{"leads": p} for p in pages], "Webhook", pairs=[{"item": 0}] * len(pages)).ran(TELL, [{"leads": p, "error": REFUSED} for p in pages], "Get pages", on=1)
+    f.ran("Split leads", FOUR, *((TELL, 0, 1) if where == "front" else ("Get pages",)), pairs=[{"item": k} for k, p in enumerate(pages) for _ in p]).fails(UPD, "Split leads", 0)
+    messages, found = tells(tmp_path, f)
+    assert [f.recoverable for f in messages] == [each] * 4 and (each or all("once for all leads" in f.reason for f in messages))
+    assert all(any(f.recoverable for f in r.findings) for r in found)                          # the rest of each lead still is
+
+
+# ---------------------------------------------------------------- how many were refused in front of the list
+def checked(kind, row, keep=(0, 2, 3)):
+    """Lead 2 was refused at 'Check'. Its item is `row`. A step hands it on, and a filter drops it."""
+    f = Flow(("Webhook", "webhook"), ("Get leads", "splitOut"), ("Check", "httpRequest"), ("Tidy", kind), ("Split leads", "filter"), Check={"onError": "continueRegularOutput"}).link("Webhook", "Get leads", "Check", "Tidy", "Split leads")
+    rows = [FOUR[0], {**row, "error": REFUSED}, *FOUR[2:]]
+    f.ran("Webhook", [{}]).ran("Get leads", FOUR, "Webhook", pairs=[{"item": 0}] * 4).ran("Check", rows, "Get leads").ran("Tidy", rows, "Check")
+    return f.ran("Split leads", [FOUR[i] for i in keep], "Tidy", pairs=[{"item": i} for i in keep])
+
+
+@pytest.mark.parametrize("keep", [(0, 2, 3), (0,)])
+@pytest.mark.parametrize("row", [{}, FOUR[1], {**FOUR[1], "referred_by": "lead1@example.com"}, {"referred_by": "lead1@example.com"}])
+def test_a_refused_lead_is_counted_once_also_when_it_names_another_on_the_list(row, keep):
+    assert leads_of(checked("set", row, keep), "Split leads").refused == {"Check": 1}
+
+
+@pytest.mark.parametrize("n", [1, 4])
+def test_a_refused_lookup_beside_the_way_of_a_lead_on_the_list_is_no_missing_lead(n):
+    f = Flow(("Webhook", "webhook"), ("Get leads", "splitOut"), ("Lookup", "httpRequest"), ("Split leads", "merge")).link("Webhook", "Get leads", "Split leads").link("Get leads", "Lookup", "Split leads")
+    f.ran("Webhook", [{}]).ran("Get leads", FOUR[:n], "Webhook", pairs=[{"item": 0}] * n).ran("Lookup", [{"size": 9}] * (n - 1) + [{"error": REFUSED}], "Get leads")
+    f.ran("Split leads", FOUR[:n], "Get leads").data["Split leads"][0]["source"].append({"previousNode": "Lookup", "previousNodeRun": 0, "previousNodeOutput": 0})
+    assert leads_of(f, "Split leads").refused == {}

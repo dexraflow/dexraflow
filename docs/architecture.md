@@ -113,7 +113,8 @@ flowchart LR
 - **Recovery writes only approved plans.** `recovery apply` is its one command that can write, through
   the same guard. The others open HubSpot read-only (`tests/test_recovery_engine.py`).
 - **Narrow writes.** Dexraflow can create a contact, set an owner and create a task. An approved
-  recovery can also set the contact properties its policy names. It does not delete CRM records,
+  recovery can also set the contact properties its policy names, add a lead to a lemlist campaign (which can
+  start emails) and send one Slack message. It does not delete CRM records,
   except for a HubSpot reminder task that Dexraflow created itself, when you request undo before
   anyone has started the task. It never edits workflows, properties or settings.
 - **AI is optional.** Only `dexraflow ask` sends anything to a model: the rules and totals,

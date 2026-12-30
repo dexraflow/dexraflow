@@ -22,7 +22,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, INCOMPLETE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, words_of
+from .model import AWAITING, ENROLL, INCOMPLETE, MESSAGE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -34,6 +34,7 @@ SCHEMA = 1
 
 # attempt results
 INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
+SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
 
 
 class Ledger:
@@ -228,19 +229,36 @@ class Ledger:
 
     # -- tasks and messages that were there ---------------------------------------
     def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
-        """This task or message was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
+        """This task, message or enrollment was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
         if not self.seen(op_key, words) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
-            self.event("task_seen" if kind == TASK else "message_seen", op_key=op_key, subject=digest([words]))
+            self.event(SEEN[kind], op_key=op_key, subject=digest([words]))
 
     def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str]] | None = None) -> bool:
         """With `chain` (kind, step, account, workflow, executions) also under the key of a renamed policy."""
-        rows = self._c.execute("select op_key, detail from recovery_events where event in ('task_seen', 'message_seen')").fetchall()
+        rows = self._c.execute("select op_key, detail from recovery_events where event in (?,?,?)", tuple(SEEN.values())).fetchall()
         for key, detail in rows:
             if json.loads(detail).get("subject") == digest([words]):
                 o = {} if key == op_key or not chain else self.operation(key) or {}
                 if key == op_key or chain and (o.get("kind"), o.get("step")) == chain[:2] and self._same_chain(o, *chain[2:]):
                     return True
         return False
+
+    def enrolled(self, account: str, object_id: str, email: str, campaign: str) -> bool:
+        """Was this person in this campaign at an earlier look, or may Dexraflow have added them, whichever execution that
+        was about? The address counts too, for a contact that was deleted and made again. After a purge only the id is left."""
+        for o in self.operations():
+            if (o.get("kind"), o.get("account")) != (ENROLL, account) or \
+                    str(o.get("object_id")) != str(object_id) and str((o.get("expected") or {}).get("email", "")).casefold() != email.casefold():
+                continue
+            if self.seen(o["key"], campaign) or any(self._campaign(x["plan"], o["key"]) in ("", campaign) for x in self.attempts(o["key"]) if x["result"] != NOT_APPLIED):
+                return True
+        return False
+
+    def _campaign(self, plan_id: int, op_key: str) -> str:
+        """The campaign an attempt was for. "" when a purge by an older version removed it."""
+        r = self._c.execute("select data from recovery_plans where id=?", (plan_id,)).fetchone()
+        a = next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key), {})
+        return a.get("campaign") or (a.get("expected") or {}).get("campaign", "")
 
     @staticmethod
     def _same_chain(o: dict, account: str, workflow_id: str, family: set[str]) -> bool:
@@ -257,8 +275,8 @@ class Ledger:
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
     def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
-                      where: tuple[str | None, str | None] = (None, None)) -> list[dict]:
-        """Every attempt to create this task, or send this message, for this execution or a retry of it, under any key:
+                      target: tuple = (None, None)) -> list[dict]:
+        """Every attempt to create this task, add this person or send this message, for this execution or a retry of it, under any key:
         a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
         out = []
         for (key,) in self._c.execute("select distinct op_key from recovery_attempts where action=?", (kind,)).fetchall():
@@ -266,7 +284,7 @@ class Ledger:
                 continue
             for x in self.attempts(key):
                 a = self.attempted(x, key)          # what was sent. The policy may ask for something else by now
-                if not a or a["step"] == step or (words_of(a["expected"]), a["expected"].get("channel"), a["expected"].get("about")) == (subject, *where):
+                if not a or a["step"] == step or (words_of(a["expected"]), target_of(kind, a["expected"])) == (subject, target):
                     out.append(x)
         return out
 
@@ -324,8 +342,13 @@ class Ledger:
                 if body.get("purged"):
                     continue
                 kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
-                        "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"]} for a in body["actions"]]}
-                c.execute("update recovery_plans set data=? where id=?", (json.dumps(kept), pid))
+                        "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"], **({"campaign": a["expected"]["campaign"]} if a["kind"] == ENROLL else {})}
+                                                              for a in body["actions"]]}
+                c.execute("update recovery_plans set data=?, result=null where id=?", (json.dumps(kept), pid))
+                for eid, detail in c.execute("select id, detail from recovery_events where plan_id=?", (pid,)).fetchall():
+                    d = json.loads(detail)              # a reason can hold a value, or the name of a campaign
+                    if d.pop("why", None) is not None:
+                        c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
                 n += 1
             for key, data in c.execute("select key, data from recovery_operations where updated_at < ?", (before,)).fetchall():
                 d = json.loads(data)

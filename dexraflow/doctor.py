@@ -383,6 +383,41 @@ def check_slack_bot(f: Facts, http: Any) -> None:
             _line(f, WARN, f"Slack channel {i} of {len(channels)}", f"cannot be read: {e}.", e.code)
 
 
+def check_lemlist(f: Facts, http: Any) -> None:
+    """The key that `dexraflow recovery` uses. Only reads, and only warns: nothing else needs it."""
+    from .config import allowed_write_campaigns
+    from .recovery.destinations import DestinationError
+    from .recovery.lemlist import LemlistCampaigns
+    from .recovery.reconcile import GOES_ON
+    key, campaigns = os.environ.get("LEMLIST_API_KEY") or "", sorted(allowed_write_campaigns())
+    if not key.strip():
+        if campaigns:
+            _line(f, WARN, "lemlist", "is not set up: ALLOWED_WRITE_CAMPAIGNS is filled in, but LEMLIST_API_KEY is not.", "DX102")
+        return
+    lemlist = LemlistCampaigns(key, session=http)
+    try:
+        lemlist.check_account()
+    except DestinationError as e:
+        _line(f, WARN, "lemlist", f"could not be checked: {e}.", e.code)
+        return
+    _line(f, PASS, "lemlist", "has a valid API key.")
+    if not campaigns:
+        _line(f, PASS, "Setting ALLOWED_WRITE_CAMPAIGNS", "is empty, so a recovery cannot add a lead in lemlist. That is the safe start.")
+    for i, campaign in enumerate(campaigns, 1):
+        what = f"lemlist campaign {i} of {len(campaigns)}"
+        try:
+            now = lemlist.campaign(campaign)
+        except DestinationError as e:
+            _line(f, WARN, what, f"cannot be read: {e}.", e.code)
+            continue
+        if now.status not in GOES_ON:
+            _line(f, WARN, what, f"can be read, but its status is {now.status[:20]}, so a recovery adds nobody there.", "DX602")
+            continue
+        only = f" when their email status is {' or '.join(now.only)}" if now.only else ""
+        starts = {True: f"It launches new leads by itself{only}", False: "New leads wait there for a review", None: "lemlist did not say whether new leads launch by themselves"}[now.launches]
+        _line(f, PASS, what, f"can be read (status {now.status[:20]}), and a recovery may add a lead there. {starts}. Nothing was added.")
+
+
 def check_storage(f: Facts) -> None:
     path = db_path()
     if str(path) == ":memory:":
@@ -573,6 +608,7 @@ def examine(*, http: Any = None, send_test: bool = False, ai_probe: Callable[[st
     if network:
         check_slack(f, http, send_test)
         check_slack_bot(f, http)
+        check_lemlist(f, http)
     check_storage(f)
     check_ai(f, ai_probe if network else None)
     check_clock(f, date)

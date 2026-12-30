@@ -23,15 +23,13 @@ from . import alerts
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .model import COMPLETE, INCOMPLETE, MESSAGE, REPORTED_SUCCESS, UNKNOWN, Execution, place
+from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
 WITH_PLAN = ("show", "approve", "reject", "cancel", "apply")
 EXIT_UNSURE, EXIT_FOUND = 4, 5
-SCOPE = "Dexraflow repairs the HubSpot record. It does not resume or change the n8n workflow."
-SCOPE_SLACK = "Dexraflow repairs the HubSpot record and sends the missing Slack message. It does not resume or change the n8n workflow."
-SCOPE_ONLY_SLACK = "Dexraflow sends the missing Slack message. It does not resume or change the n8n workflow."
+DOES = {"HubSpot": "repairs the HubSpot record", "lemlist": "adds the missing lead to the lemlist campaign", "Slack": "sends the missing Slack message"}
 DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "report", "purge")
 
 
@@ -80,17 +78,21 @@ def _need(a: argparse.Namespace, *names: str) -> None:
         raise DexraflowError("DX602", f"`dexraflow recovery {a.action}` needs {' and '.join(missing)}")
 
 
+def _and(words: list[str]) -> str:
+    return " and ".join(x for x in (", ".join(words[:-1]), *words[-1:]) if x)
+
+
 def _written(body: dict) -> list[str]:
     """The services a plan writes to."""
     return list(dict.fromkeys(place(a["kind"]) for a in body["actions"]))
 
 
 def _scope(services: list[str]) -> str:
-    return SCOPE if "Slack" not in services else SCOPE_SLACK if "HubSpot" in services else SCOPE_ONLY_SLACK
+    return f"Dexraflow {_and([does for name, does in DOES.items() if name in services] or [DOES['HubSpot']])}. It does not resume or change the n8n workflow."
 
 
 def _where(body: dict) -> str:
-    return " and ".join({"HubSpot": "the contact in HubSpot", "Slack": "the channel in Slack"}[x] for x in _written(body))
+    return _and([LOOK_AT[x] for x in _written(body)])
 
 
 # ---------------------------------------------------------------- running
@@ -110,13 +112,15 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     if engine is None:
         from .engine import RecoveryEngine
         from .hubspot import HubSpotDestination
+        from .lemlist import LemlistCampaigns
         from .n8n import N8nEvidence
         from .slack import SlackChannels
         nothing: Any = None
         remote = a.action not in DATABASE_ONLY
         engine = RecoveryEngine(N8nEvidence.from_env() if remote else nothing,
                                 HubSpotDestination.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else nothing, L.Ledger(db_path()),
-                                channel=SlackChannels.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None)
+                                channel=SlackChannels.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None,
+                                outreach=LemlistCampaigns.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None)
     by = (a.by or "").strip() or getpass.getuser()
     if a.action == "inspect":
         _need(a, "execution_id")
@@ -207,7 +211,7 @@ def _found(result: Any) -> list[str]:
     rows = []
     for f in result.findings:
         word, tone = MARK[f.verification]
-        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 260)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
+        rows.append(f"  {ui.status(word.upper(), tone)}  {f.label}: {text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
         if f.wait_until:
@@ -228,6 +232,11 @@ def _code(results: list) -> int:
     return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {COMPLETE} else 0
 
 
+def _seen(kinds: Any) -> list[str]:
+    """The services that were read: HubSpot always."""
+    return ["HubSpot", *(PLACE[k] for k in PLACE if k in kinds)]
+
+
 def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out) -> int:
     r = engine.inspect(policy, execution_id)
     if as_json:
@@ -235,10 +244,10 @@ def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out:
         return _code([r])
     out(ui.heading(f"What n8n says about execution {text(r.execution.id)} ({r.execution.status})"))
     out("\n".join(_steps(r.execution)) if r.execution.readable else f"  Its detail cannot be read: {r.execution.why_unreadable}.")
-    slack = any(f.kind == MESSAGE for f in r.findings)
-    out("\n" + ui.heading(f"What HubSpot{' and Slack show' if slack else ' shows'}{f' (contact {r.object_id})' if r.object_id else ''}"))
+    seen = _seen([f.kind for f in r.findings])
+    out("\n" + ui.heading(f"What {_and(seen)} show{'s' if len(seen) == 1 else ''}{f' (contact {r.object_id})' if r.object_id else ''}"))
     out("\n".join(_found(r)))
-    out(f"\nRead-only: nothing was written to HubSpot{', Slack' if slack else ''} or n8n.")
+    out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
     if any(f.recoverable for f in r.findings):
         out(ui.next_line(f"dexraflow recovery plan --execution-id {text(r.execution.id)} --policy {text(policy.path)}", "propose a correction"))
     return _code([r])
@@ -250,7 +259,7 @@ def _alert(engine: Any, policy: Any, found: list, complete: bool, notifier: Any,
     from ..notify import ConsoleNotifier
     problems: list = []
     try:
-        problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds() if k != MESSAGE}, after, engine.clock() - timedelta(hours=hours))
+        problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds() if k not in PLACE}, after, engine.clock() - timedelta(hours=hours))
         due = alerts.due(problems, engine.ledger, after, alerts.channel_name(notifier))
         if not due:
             sure = complete and all(r.execution.fetched and not any(f.execution_state == REPORTED_SUCCESS and f.verification == UNKNOWN for f in r.findings)
@@ -348,22 +357,29 @@ def proposal(p: dict) -> list[str]:
     for i, a in enumerate(b["actions"], 1):
         cls = c.CLASSES[a["failure_class"]]
         out += ["", ui.heading(f"Change {i}: {a['label']}")]
-        if a["kind"] == "create_follow_up_task":
+        if a["kind"] == TASK:
             out.append(f"  create the task {shown(a['expected']['subject'])}" + (f" for owner {text(a['task_owner'])}" if a.get("task_owner") else ", without an owner"))
             if a["expected"]["body"]:
                 out.append(f"  with the note {shown(a['expected']['body'])}")
+        if a["kind"] == ENROLL:
+            out.append(f"  add {shown(a['expected']['email'])} to the lemlist campaign {text(a['expected']['campaign'])}, with")
+            out += [f"    {k}: {shown(v)}" for k, v in a["expected"].items() if k not in ("campaign", "email")] or ["    no other values"]
+            out.append("  and a variable dexraflowRecovery, by which it is found again. Values that lemlist already has are kept")
         if a["kind"] == MESSAGE:
             out.append(f"  post to the Slack channel {text(a['expected']['channel'])}:")
             out += [f"    {shown(line)}" for line in a["expected"]["message"].split("\n")]
             out.append("  and a last line that says Dexraflow sent it, with the id by which it is found again")
-        for x in a["changes"] if a["kind"] not in ("create_follow_up_task", MESSAGE) else []:
+        for x in a["changes"] if a["kind"] not in CREATES else []:
             out.append(f"  {x['field']}: {shown(str(x['before'])) if x['before'] else 'empty'} -> {shown(x['after'])}")
-        out += [f"  {'Why it is needed':<18} {text(a['explanation'], 260)}.", f"  {'What went wrong':<18} {cls.title}. {text('; '.join(a['evidence']), 260)}",
+        out += [f"  {'Why it is needed':<18} {text(a['explanation'], 600)}.", f"  {'What went wrong':<18} {cls.title}. {'; '.join(text(x, 400) for x in a['evidence'])}",
                 f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
-    slack, crm = bool(b.get("channel")), any(a["kind"] != MESSAGE for a in b["actions"])
+    slack, lemlist, crm = bool(b.get("channel")), bool(b.get("outreach")), any(a["kind"] not in PLACE for a in b["actions"])
     out += ["", ui.heading("Why this is considered safe")]
     if crm:
         out.append("  HubSpot was read directly, and shows these values missing and unchanged since the execution started.")
+    if lemlist:
+        out += ["  lemlist was read directly: this person is in no campaign there and has not opted out, in lemlist or in HubSpot.",
+                "  lemlist refuses a second enrollment by itself, and Dexraflow sends the request once."]
     if slack:
         out += ["  The Slack channel was read from the start of the execution, and has no such message. n8n's record shows",
                 "  that it was never sent. If the answer to our own request is lost, it is looked for, not sent again."]
@@ -390,8 +406,8 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
         out(json.dumps({"plan": plan, "new": new, **_as_json(result)}, indent=2))
         return 0 if plan or not _code([result]) else EXIT_UNSURE
     if plan is None:
-        done = _code([result]) == 0
-        out(ui.verdict(f"Nothing to recover: HubSpot{' and Slack show' if policy.message else ' shows'} every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
+        done, seen = _code([result]) == 0, _seen(policy.kinds())
+        out(ui.verdict(f"Nothing to recover: {_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome." if done else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done else ui.WARN))
         out("\n".join(_found(result)))
         return 0 if done else EXIT_UNSURE
     out("\n".join(proposal(plan)))
@@ -404,9 +420,10 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
         out(ui.next_line(f"dexraflow recovery approve RP-{plan['id']}", "review and decide"))
     if notify and new:
         from ..notify import get_notifier
-        slack = sum(x["kind"] == MESSAGE for x in plan["body"]["actions"])
-        crm = len(plan["body"]["actions"]) - slack
-        what = f"{ui.plural(crm, 'change')} to one HubSpot contact{' and 1 Slack message' if slack else ''}" if crm else "1 Slack message about one HubSpot contact"
+        kinds = [x["kind"] for x in plan["body"]["actions"]]
+        crm = sum(k not in PLACE for k in kinds)
+        more = [words for k, words in ((ENROLL, "1 lead added to a lemlist campaign"), (MESSAGE, "1 Slack message")) if k in kinds]
+        what = _and([f"{ui.plural(crm, 'change')} to one HubSpot contact", *more]) if crm else f"{_and(more)}, about one HubSpot contact" if ENROLL in kinds else f"{_and(more)} about one HubSpot contact"
         sent = get_notifier().send(f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({what}, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`")
         out("The channel was told." if sent else "The message could not be sent. The plan is stored all the same.")
     return 0
@@ -446,8 +463,8 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
         if as_json:
             out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "dry_run": True, "write_permission_checked": False, "would_write": any(r["state"] == "ready" for r in rows) and ok, "problem": problem, "actions": rows}, indent=2))
         else:
-            out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 260)}."), ui.GOOD if ok else ui.WARN))
-            out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 260)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
+            out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 600)}."), ui.GOOD if ok else ui.WARN))
+            out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 600)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
         return 0 if ok else EXIT_UNSURE
     r = engine.apply(n)
     if as_json:
@@ -455,13 +472,13 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
     else:
         body = engine.ledger.plan(n)["body"]
         good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
-        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {' and '.join(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
-                                     L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") else "Please check the contact") + " by hand.",
+        out(ui.verdict(f"RP-{n}: " + {L.DONE: f"recovered, and verified in {_and(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
+                                     L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") or body.get("outreach") else "Please check the contact") + " by hand.",
                                      L.APPLYING: "sent, but not verified yet."}[r["status"]], ui.GOOD if good else ui.WARN if unsure else ui.BAD))
         if r.get("note"):
             out(f"  {r['note']}")
         for x in r["results"]:
-            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 260)}" + (f". {x['place']} said: {text(x['detail'], 300)}" if x.get("detail") else ""))
+            out(f"  {ui.status(*WORDS[x['outcome']])}  {x['label']}: {text(x['why'], 600)}" + (f". {x['place']} said: {text(x['detail'], 300)}" if x.get("detail") else ""))
         if r["status"] == L.APPLYING:
             out(ui.next_line(f"dexraflow recovery apply RP-{n}", "only reads: it checks what the first one did"))
             out(f"  If it can never be checked, look at {_where(body)} and close the plan: dexraflow recovery cancel RP-{n}")

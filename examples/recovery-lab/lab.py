@@ -41,8 +41,8 @@ PORT = 5691
 TITLE, COMPANY, SUBJECT = "Head of Testing", "Dexraflow test data", "Dexraflow test follow-up"
 STEPS = (("Create contact", "contact"), ("Update qualification", "qualify"), ("Assign owner", "owner"), ("Create follow-up task", "task"))
 BLOCKED = {3: ("missing downstream notification", "in a lab of its own: slack_lab.py"),
-           4: ("missing outreach enrollment", "no outreach connector exists, and no test account is available"),
-           5: ("duplicate enrollment", "no outreach connector exists, and no test account is available"),
+           4: ("missing outreach enrollment", "in a lab of its own: lemlist_lab.py"),
+           5: ("duplicate enrollment", "in a lab of its own: lemlist_lab.py"),
            17: ("cross-tenant isolation", "Dexraflow has no tenants. One installation serves one HubSpot account")}
 
 POLICY = """policy: dxlab

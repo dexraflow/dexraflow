@@ -39,16 +39,17 @@ Put keys into the `.env` file of a separate folder. Never into a chat, an issue 
 - **Check:** `dexraflow doctor` reads the channel and posts nothing.
 - **Scenarios:** 3, 6 and 7 for messages.
 
-## 4. An outreach tool, for a later step
+## 4. lemlist
 
-lemlist fits best for a first test: <https://app.lemlist.com>. Its 14-day trial needs no card and
-includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-trial-what-s-included-and-how-it-works>).
-
-- **Key:** Settings, Integrations. It has no scopes, so use a team made for this.
+- **Setup:** <https://app.lemlist.com>. Its 14-day trial needs no card and
+  includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-trial-what-s-included-and-how-it-works>).
+- **Plan:** outside the trial, lemlist answers every request with 402 below its Email Pro plan. Seen on 2026-12-30.
+- **Key:** Settings, Integrations, into `LEMLIST_API_KEY`. It has no scopes, so use a team made for this. The
+  campaign's id goes into `ALLOWED_WRITE_CAMPAIGNS`.
 - **Nothing may be sent:** no connected mailbox, a campaign without steps, and leads left in review.
-- **Records:** one lead, with an address you own.
-- **Check:** the lead is found by email with its campaign, and a second enrollment is refused (409).
-- **Remove it** with `action=remove`. Without that, lemlist unsubscribes the address.
+- **Records:** up to 12 made-up leads at `example.com`, added by [the lab](../../examples/recovery-lab/).
+- **Check:** `dexraflow doctor` reads the campaign and adds nobody.
+- **Remove it** with `action=remove`. Without that, lemlist unsubscribes the person when you name the address.
 - **Scenarios:** 4 and 5.
 
 ## The plan
@@ -58,8 +59,8 @@ includes the API (<https://help.lemlist.com/en/articles/4941590-lemlist-free-tri
 | 1 | Missing CRM qualification | 429 on the update | The values are there, written once | passed |
 | 2 | Missing owner | 429 on the owner | Only owner and task are written | passed |
 | 3 | Missing downstream notification | The message step fails | One message with the id | passed |
-| 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | needs an outreach tool |
-| 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | needs an outreach tool |
+| 4 | Missing outreach enrollment | The enroll step fails | One enrollment, nothing sent | passed |
+| 5 | Duplicate enrollment | The answer to an enrollment is lost | Still one enrollment | passed |
 | 6 | Lost successful response | The relay writes, then hangs up | No second write | passed |
 | 7 | Lost unsuccessful response | The relay hangs up without writing | One write after the settle time | passed |
 | 8 | Worker crash | An error right behind the write | The next run only reads | passed |

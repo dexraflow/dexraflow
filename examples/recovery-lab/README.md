@@ -58,6 +58,29 @@ python examples/recovery-lab/slack_lab.py --slack real --channel <channel id>
 
 The ids of its messages are in a `.messages.json` file next to the results, noted as they are posted. Those messages stay until you delete them.
 
+## With lemlist leads
+
+`lemlist_lab.py` tries eleven ways a lead can go missing from a campaign, with a real n8n and a simulated
+HubSpot. It needs `credential:create` and `credential:delete` too, for n8n's own lemlist node with a made-up
+key: lemlist refuses it. That happens in both modes.
+
+```bash
+python examples/recovery-lab/lemlist_lab.py               # a simulated lemlist
+```
+
+With a real lemlist it **adds at most 12 made-up leads** at `example.com` to one campaign, removes one or two of
+them and unsubscribes one. It never launches a lead. Use a team made for this, with no mailbox connected. The lab
+stops before the first write unless the campaign is empty, has no steps, and does not launch leads by itself:
+
+```bash
+export LEMLIST_API_KEY=
+export ALLOWED_WRITE_CAMPAIGNS=<campaign id>
+python examples/recovery-lab/lemlist_lab.py --lemlist real --campaign <campaign id>
+```
+
+The ids of its leads are in a `.leads.json` file next to the results. The same command with `--remove FILE.leads.json`
+takes them out of the campaign. Their contacts, and the one opt-out, stay in lemlist until you delete them there.
+
 ## Afterwards
 
 - If a run broke off, `--contacts FILE.cleanup.json` uses its contacts again and makes no new ones. It

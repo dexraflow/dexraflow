@@ -125,3 +125,8 @@ def allowed_write_accounts() -> set[str]:
 def allowed_write_channels() -> set[str]:
     """Slack channel ids a recovery may post to (ALLOWED_WRITE_CHANNELS, comma separated)."""
     return {p.strip() for p in os.environ.get("ALLOWED_WRITE_CHANNELS", "").split(",") if p.strip()}
+
+
+def allowed_write_campaigns() -> set[str]:
+    """lemlist campaign ids a recovery may add a lead to (ALLOWED_WRITE_CAMPAIGNS, comma separated)."""
+    return {p.strip() for p in os.environ.get("ALLOWED_WRITE_CAMPAIGNS", "").split(",") if p.strip()}

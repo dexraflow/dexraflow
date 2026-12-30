@@ -1,0 +1,133 @@
+{
+ "date": "2026-12-30T07:00:54+00:00",
+ "commit": "v0.4.0-54-gc480bb6",
+ "n8n": {
+  "real": true,
+  "version": "2.50.21"
+ },
+ "lemlist": {
+  "real": true,
+  "environment": "one test campaign without steps"
+ },
+ "hubspot": {
+  "real": false
+ },
+ "verification": "the leads read without Dexraflow's code after each scenario",
+ "requests_to_add": 10,
+ "leads_added": 10,
+ "facts": {
+  "applies_until_a_new_lead_was_seen": 1,
+  "status_of_a_new_lead": "review",
+  "state_of_a_new_lead": "scanned",
+  "contact_stays_after_the_lead_is_removed": true,
+  "campaigns_of_a_contact_in_none": [],
+  "unsubscribed_is_a_yes_or_no": true,
+  "a_lookup_ignores_capitals": true,
+  "an_unsubscribed_lead_stays_in_the_campaign": true,
+  "contact_after_an_opt_out": {
+   "unsubscribed": false,
+   "unsubEmail": true
+  }
+ },
+ "scenarios": [
+  {
+   "scenario": "l01",
+   "name": "a failed update kept the lead from being added",
+   "result": "pass",
+   "expected": "the fields are repaired first, then the lead is added once; without the campaign in the guard nothing is written",
+   "observed": "guard empty: refused, DX302: Write refused (enroll_in_campaign): the lemlist campaign the campaign is not in ALLOWED_WRITE_CAMPAIGNS; then recovered after 1 apply, 1 lead; a second apply added nothing",
+   "n8n_execution": "428",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l02",
+   "name": "lemlist refused n8n's request",
+   "result": "pass",
+   "expected": "n8n's own lemlist node was refused by lemlist (made-up key), so the lead is added once",
+   "observed": "n8n recorded: Authorization failed - please check your credentials; recovered, 1 lead",
+   "n8n_execution": "429",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l03",
+   "name": "n8n's request arrived, its answer was lost",
+   "result": "pass",
+   "expected": "n8n's request arrived although its answer was lost, so nobody is added",
+   "observed": "VERIFIED_COMPLETE: the lead is in the campaign",
+   "n8n_execution": "430",
+   "requests_by_dexraflow": 0
+  },
+  {
+   "scenario": "l04",
+   "name": "n8n's request was lost",
+   "result": "pass",
+   "expected": "n8n's request never arrived: added once after the settle time, because lemlist refuses a second one",
+   "observed": "recovered, 1 lead",
+   "n8n_execution": "431",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l05",
+   "name": "the answer to Dexraflow's request is lost",
+   "result": "pass",
+   "expected": "lemlist's answer to Dexraflow is lost: the lead is found by its mark and not added again",
+   "observed": "recovered after 1 apply, 1 request, 1 lead",
+   "n8n_execution": "432",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l06",
+   "name": "crash right after the request",
+   "result": "pass",
+   "expected": "after a crash right behind the request, the next apply only reads",
+   "observed": "recovered, 1 request, 1 lead",
+   "n8n_execution": "433",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l07",
+   "name": "four workers at once",
+   "result": "pass",
+   "expected": "of four workers one adds the lead",
+   "observed": "['recovered', 'refused, DX503', 'refused, DX503', 'refused, DX503'], 1 request, 1 lead",
+   "n8n_execution": "434",
+   "requests_by_dexraflow": 1
+  },
+  {
+   "scenario": "l08",
+   "name": "a person removed the lead",
+   "result": "pass",
+   "expected": "a lead that a person removed is not put back",
+   "observed": "UNKNOWN: n8n's record says that the lead was added, and it is not in the campaign now. Someone may have removed it",
+   "n8n_execution": "435",
+   "requests_by_dexraflow": 0
+  },
+  {
+   "scenario": "l09",
+   "name": "the address in capitals",
+   "result": "pass",
+   "expected": "a lead that is there in small letters is found, although the workflow wrote capitals",
+   "observed": "VERIFIED_COMPLETE: the lead is in the campaign",
+   "n8n_execution": "436",
+   "requests_by_dexraflow": 0
+  },
+  {
+   "scenario": "l10",
+   "name": "the person opted out",
+   "result": "pass",
+   "expected": "somebody who opted out in lemlist is not added",
+   "observed": "CONFLICTED: the contact is unsubscribed in lemlist, so the lead is not added",
+   "n8n_execution": "437",
+   "requests_by_dexraflow": 0
+  },
+  {
+   "scenario": "l11",
+   "name": "Dexraflow's own request never arrives",
+   "result": "pass",
+   "expected": "Dexraflow's own request is lost: it is not called recovered, and not sent a second time",
+   "observed": "['unresolved', 'refused, DX303'], no lead",
+   "n8n_execution": "438",
+   "requests_by_dexraflow": 1
+  }
+ ]
+}

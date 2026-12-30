@@ -1,0 +1,43 @@
+# The score, and then the lead into a lemlist campaign.
+# Check it with:  dexraflow recovery validate examples/recovery/lemlist-enrollment.yaml
+policy: recover_lead_enrollment
+version: 1
+mode: approval_required            # every write needs a person's yes; read_only only proposes
+
+workflow:
+  connector: n8n
+  id: lead_qualification           # the id in the workflow's address in n8n
+
+sources:                           # a short name for each n8n node a value may come from
+  lead: Webhook
+  source: Score lead
+  contact: Create contact
+
+subject:
+  key: hubspot_contact_id
+  from: contact.id
+  correlation: lead.email
+
+outcome:
+  destination: hubspot
+  object: contact
+  step: Update qualification
+  required_fields:
+    lead_score: {expected_from: source.qualification_score, type: number, min: 0, max: 100}
+  enrollment:                      # done after HubSpot is right. lemlist can then start to email this person
+    destination: lemlist
+    step: Add to campaign          # the n8n node that should have added the lead
+    campaign: cam_A1B2C3D4E5F6G7H8I    # the campaign's id, not its name. Also in ALLOWED_WRITE_CAMPAIGNS
+    email: lead.email              # must be the contact's email in HubSpot too
+    include: {region: source.region}   # variables the campaign's texts use
+
+recovery:
+  allowed_actions: [update_contact_properties, enroll_in_campaign]
+  allowed_fields: [lead_score]
+  max_attempts: 2
+  max_batch_size: 1
+  approval_expiry_minutes: 30
+  settle_minutes: 5
+  on_conflict: escalate
+  on_unknown: abstain
+  verification_required: true

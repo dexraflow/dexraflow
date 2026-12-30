@@ -31,9 +31,9 @@ class FixtureError(AssertionError):
 
 
 class FakeResponse:
-    def __init__(self, status: int = 200, body: Any = None, headers: dict | None = None):
+    def __init__(self, status: int = 200, body: Any = None, headers: dict | None = None, text: str = ""):
         self.status_code, self._body, self.headers = status, body, headers or {}
-        self.text = "" if body is None else json.dumps(body)
+        self.text = text if body is None else json.dumps(body)
         self.ok = status < 400
 
     def json(self) -> Any:

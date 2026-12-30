@@ -30,6 +30,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow recovery` (experimental) can add a lead to a lemlist campaign that a workflow did not add.
+  A policy names it under `outcome.enrollment`. It is proposed only when lemlist shows the person in no
+  campaign and not opted out, in lemlist or in HubSpot. The plan says whether emails can start by themselves.
+  Tested in one real lemlist campaign without steps, with made-up leads, so no email was sent. New settings: `LEMLIST_API_KEY` and
+  `ALLOWED_WRITE_CAMPAIGNS`, which is empty by default, so nobody can be added. `dexraflow doctor` checks
+  both and adds nobody. New error codes: DX209 and DX305.
+  What changes for policies without an enrollment:
+  - a step after a failed lemlist node that adds a lead counts as wanted, so it can be proposed
+  - an approved plan with only a Slack message is closed when a person changes the contact after the approval
+  - a Slack message is not sent when something before it in the plan is no longer right
+  - `recovery purge` also removes the outcome of old plans and the reasons in their history
 - `dexraflow recovery` (experimental) can send a Slack message that a workflow provably did not send.
   A policy names it under `outcome.message`. It is sent last, once, after the same approval, and found
   again in the channel by its id. When n8n may have sent it, a person has to look. Tested in one
@@ -39,7 +50,8 @@ All notable changes to this project are recorded here. The format follows
 - `examples/recovery-lab`: an opt-in script that runs the recovery engine against your own test n8n,
   scenario by scenario, with a simulated HubSpot or a HubSpot test account. All 14 scenarios that
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
-  ten passed in a real test channel.
+  ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads: eleven of
+  eleven passed in a real test campaign.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

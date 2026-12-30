@@ -125,6 +125,8 @@ def _passes_on(node: dict) -> bool:
         return not _fetches(node)
     if kind == "merge":
         return p.get("mode") == "append"
+    if kind == "lemlist":                   # its default is to list activities, but for a lead it is to create one
+        return p.get("resource") == "lead" and p.get("operation", "create") == "create"
     if kind not in _WRITERS:
         return False
     return bool(_WRITES.match(str(p["operation"]))) if p.get("operation") else _WRITERS[kind] and not p.get("resource")

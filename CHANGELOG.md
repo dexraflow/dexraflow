@@ -61,7 +61,7 @@ All notable changes to this project are recorded here. The format follows
   Dexraflow supports passed on both. `slack_lab.py` next to it does the same for Slack messages: ten of
   ten passed in a real test channel. `lemlist_lab.py` does it for lemlist leads: eleven of
   eleven passed in a real test campaign. `batch_lab.py` does it for one execution about 10, 25 or 100 leads, kills the process on the way, and has a
-  separate script without Dexraflow's code check every lead.
+  separate script without Dexraflow's code check every lead. All results are in one report: `docs/recovery/validation.md`.
 - `email`, an experimental notifier that sends each message as one plain-text email through your
   mail server, with the same facts as in Slack. It needs an encrypted connection (TLS on port
   465, STARTTLS on every other one) and checks the server's certificate; otherwise nothing is

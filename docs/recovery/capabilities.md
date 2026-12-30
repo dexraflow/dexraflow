@@ -1,6 +1,6 @@
 # Recovery: what exists, what is missing
 
-State of 2026-12-30. For the evidence behind each line see [validation.md](validation.md).
+State of 2026-12-30. The level of each capability, and the evidence behind it, is in [validation.md](validation.md#capabilities).
 
 ## Capabilities and gaps
 
@@ -11,11 +11,12 @@ State of 2026-12-30. For the evidence behind each line see [validation.md](valid
 | Check the outcome in HubSpot | Works | Contacts only |
 | Tell a lost answer from a failure | Works | |
 | Propose the smallest correction | Works | One contact per plan, one plan for each lead |
-| Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads |
+| Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
-| Recover an outreach enrollment | Works in a real lemlist test campaign | No email was sent there. One campaign per policy |
+| Recover an outreach enrollment | Works in a real lemlist test campaign | That is being in the campaign, not getting an email: none was sent there. One campaign per policy |
+| Tell a Slack channel that a step keeps failing | Counting and wording work in simulation | Sending was tried only with a stand-in, never in a real channel. It is not the message about a lead above, and nobody checks that it arrived |
 | Recover part of a batch | Works on test accounts of HubSpot, lemlist and Slack, with up to 100 leads | Not on real leads yet. A policy can allow 1000, one after the other. Loops, pages and merges in the workflow only in simulation |
 | Run without a person's yes, for safe cases | Missing, on purpose | |
 | Evidence from Make, Zapier or others | Missing | n8n only |

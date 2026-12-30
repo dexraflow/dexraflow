@@ -123,7 +123,7 @@ python examples/recovery-lab/batch_lab.py --size 10 --real --account <test accou
 ```
 
 The campaign may only hold leads that the lab made: name the files of all earlier runs behind `--earlier`. In our runs 10 leads took
-about 6 minutes, 25 about 23 and 100 about 66.
+about 6 minutes, 25 about 22 and 100 about an hour.
 
 Three programs keep an eye on each other:
 

@@ -6,7 +6,7 @@ and of the Slack message that tells your team about the lead.
 
 > **Experimental.** Tested on a real n8n 2.50.21 and one HubSpot developer test account, with made-up
 > contacts. The Slack message was tested in one private Slack channel, and adding a lead in one
-> lemlist test campaign that could not send. Nobody has used it on real leads yet. See
+> lemlist test campaign that could not send, for one lead and for up to 100 in one execution. Nobody has used it on real leads yet. See
 > [what was tested on what](validation.md). Start with the [sandbox procedure](#try-it-on-a-sandbox).
 
 - [The problem](#the-problem)

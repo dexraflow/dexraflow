@@ -54,8 +54,8 @@ ends with what it could not see.
 ## Recovery
 
 - **`dexraflow recovery` is experimental.** It was tested on one real n8n, one HubSpot test account and one
-  private Slack channel, with made-up contacts, and for lemlist in one campaign that could not send. It covers one
-  contact at a time. The levels: [recovery/validation.md](recovery/validation.md).
+  private Slack channel, with made-up contacts, and for lemlist in one campaign that could not send. It does one
+  lead after the other, up to 100 in one execution so far. The levels: [recovery/validation.md](recovery/validation.md).
 - **It is not exactly-once.** HubSpot has no conditional update and no idempotency key for these
   writes. What is and is not guaranteed: [recovery/README.md](recovery/README.md#what-is-guaranteed-and-what-is-not).
 - **The approver's name is not a login.** It is the user name on the computer, or what `--by` says.

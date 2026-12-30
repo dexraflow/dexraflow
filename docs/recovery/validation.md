@@ -51,6 +51,7 @@ Two pairs are easy to mix up:
 ## Capabilities
 
 "Last on real services" is the newest code with which it passed there. The code under review is `c891bc5`.
+Later corrections, made after the last real run, have only simulated tests: see [the review before the merge](#the-review-before-the-merge).
 
 | Capability | Level | Last on real services | Record | Where it ends |
 |---|---|---|---|---|
@@ -552,6 +553,16 @@ Four generators, written by different reviewers, compared random workflows with 
 had really sent. In about 40,000 with the last version, no lead got a value of another and nothing that had worked was proposed again, except
 in two where the workflow itself had merged two leads into one item. The number of items refused in front of the list was wrong in about 1 of 25.
 Where a loop or a merge leaves open whether a step was wanted, the lead is left to a person or, in a loop, shown as "should have run" (see the [limits](README.md)). For a policy with `max_batch_size: 1`, 1,764 results were the same as before batches were added.
+
+### The review before the merge
+
+After the last real run, an independent review went through the whole change once more, on simulated services only. It tried about 636 ways to crash
+or disturb a batch, some by really killing the process, and about 52,800 generated workflows. It also compared 1,900 single-lead results with `main`.
+No lead was written twice, none got a value of another, and nothing was called done that was not. All single-lead results were the same.
+
+It confirmed nine smaller mistakes. Eight are corrected, each with a test: what the approver of a batch is told about one lead (five), a crash or a switched-off
+step that all leads share (two), and a workflow label from before batches that was refused (one). The ninth is a documented limit: a loop that can be
+entered in two ways. The corrections change what is shown and which leads are proposed, not how something is written. They were **not** run on real services.
 
 Requests to the simulated HubSpot, with 1,000 leads: 3 for each lead to look and plan. To recover the first 300, about 24 for each, with an
 owner, a task and for some the properties.

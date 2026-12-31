@@ -673,7 +673,7 @@ def test_s14_nothing_of_a_test_server_counts_on_another_one(tmp_path):
         b.close()
 
 
-@pytest.mark.parametrize("settings", [{}, {"DEXRAFLOW_ENVIRONMENT": "test"}, {"DEXRAFLOW_ENVIRONMENT": "production", "DEXRAFLOW_TEST_ACCOUNTS": "hubspot:1"}, {"DEXRAFLOW_ENVIRONMENT": "prod"}])
+@pytest.mark.parametrize("settings", [{}, {"DEXRAFLOW_ENVIRONMENT": "test"}, {"DEXRAFLOW_ENVIRONMENT": "production", "DEXRAFLOW_TEST_ACCOUNTS": "hubspot:1"}, {"DEXRAFLOW_ENVIRONMENT": "prod"}, {"DEXRAFLOW_ENVIRONMENT": "local"}])
 def test_s14_a_server_that_does_not_know_which_one_it_is_does_not_start(monkeypatch, settings):
     from dexraflow.server.run import _only
     for name in ("DEXRAFLOW_ENVIRONMENT", "DEXRAFLOW_TEST_ACCOUNTS"):

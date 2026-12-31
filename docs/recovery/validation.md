@@ -238,7 +238,7 @@ the last series. The first one, on an earlier version, took 3 min 20 s, 18 min 3
 **Limits of Dexraflow today**
 
 - The command line: one computer, one SQLite file. Two computers do not know of each other. The approver's name is not a login, and whoever can write to the file can forge an approval.
-- The [server](server.md) is in development, and has [limits of its own](server.md#what-it-does-not-do).
+- The [server](server.md) is in development, and has [limits of its own](server.md#what-it-does-not-do). Its console, logins, key service, restore and all it needs to run for others are at **level 2**: [what is tested, and what is still to show](security.md).
 - One HubSpot account, one campaign and one channel for each policy.
 - **There is no undo.** Property values can be put back by hand from the plan.
 - n8n deletes finished runs after 14 days by default. After that, a lead that a person removed can be proposed again.

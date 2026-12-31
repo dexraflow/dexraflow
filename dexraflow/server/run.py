@@ -35,12 +35,12 @@ AWS = ".amazonaws.com"
 def _only(local: bool) -> frozenset[str] | None:
     """Which accounts this server may use. A test server needs a list, and one for customers may not have one, so that neither is taken for the other."""
     kind, listed = os.environ.get("DEXRAFLOW_ENVIRONMENT", ""), os.environ.get("DEXRAFLOW_TEST_ACCOUNTS", "")
-    if local and not kind:
+    if local and kind in ("", "local"):         # "local" is what `init` stores when nothing else is said
         if not listed:
             return None
         kind = "test"                           # a list is never ignored
     if kind not in ("test", "production"):
-        raise DexraflowError("DX102", "DEXRAFLOW_ENVIRONMENT must be test or production")
+        raise DexraflowError("DX102", "DEXRAFLOW_ENVIRONMENT must be test or production", fix="local is for a server on this computer, started with --local.")
     if (kind == "test") != bool(listed):
         raise DexraflowError("DX102", "A test server needs DEXRAFLOW_TEST_ACCOUNTS, and one for customers must not have it",
                              fix="For example DEXRAFLOW_TEST_ACCOUNTS=hubspot:12345678,n8n:n8n.example.com")

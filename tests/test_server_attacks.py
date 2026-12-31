@@ -845,9 +845,11 @@ def test_a_list_of_test_accounts_is_never_ignored(monkeypatch):
     from dexraflow.server import run
     monkeypatch.setenv("DEXRAFLOW_TEST_ACCOUNTS", "hubspot:4242")
     monkeypatch.delenv("DEXRAFLOW_ENVIRONMENT", raising=False)
-    assert run._only(True) == {"hubspot:4242"}
-    with pytest.raises(DexraflowError):
-        run._only(False)
+    for said in ("", "local"):                  # "local" is what `init` stores on a server for one computer
+        monkeypatch.setenv("DEXRAFLOW_ENVIRONMENT", said)
+        assert run._only(True) == {"hubspot:4242"}
+        with pytest.raises(DexraflowError):
+            run._only(False)
 
 
 def test_the_log_holds_no_address_of_a_lead(monkeypatch):

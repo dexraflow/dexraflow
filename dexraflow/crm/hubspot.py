@@ -187,7 +187,9 @@ class HubSpotCRM(CRM):
             if after:
                 params["after"] = after
             j = self._call("GET", f"{API}/crm/v3/owners", params=params)
-            out += parse_hubspot(j.get("results", []), active=not archived)     # id and name only; no email is kept
+            if not isinstance(j, dict) or not isinstance(j.get("results"), list):
+                raise CRMError("HubSpot's owner list has no `results`")
+            out += parse_hubspot(j["results"], active=not archived)      # id and name only; no email is kept
             after = j.get("paging", {}).get("next", {}).get("after")
             if not after:
                 return out

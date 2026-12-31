@@ -26,7 +26,7 @@ from . import policy as policies
 from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
 from .engine import NOT_KNOWN
 from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
-from .service import APPLY, LIMITS, LOOK, STORED, Planned, RecoveryService, batch_id, from_env, plan_id, text
+from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -49,6 +49,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--lookback-hours", type=int, default=24, metavar="N", help="detect: how far back, 1 to 336 (default 24)")
     p.add_argument("--limit", type=int, default=50, metavar="N", help="detect: at most this many executions, 1 to 200 (default 50)")
     p.add_argument("--include-success", action="store_true", help="detect: also check executions that n8n calls successful")
+    p.add_argument("--plan", action="store_true", help="detect: also propose a plan for what can be recovered. It approves and writes nothing")
     p.add_argument("--every", type=int, metavar="MINUTES", help="detect: look again every 5 to 1440 minutes until stopped")
     p.add_argument("--notify", action="store_true", help="tell your Slack channel. plan: that a plan waits. detect: that a step keeps failing (no values, no contacts)")
     p.add_argument("--alert-after", type=int, metavar="N", help="detect --notify: after this many failed runs with the same cause, 2 to 200 (default 3)")
@@ -109,7 +110,7 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
         return cmd_inspect(service, policies.load(a.policy), a.execution_id, a.json, out)
     if a.action == "detect":
         _need(a, "policy")
-        return cmd_detect(service, a, out)
+        return cmd_detect(service, a, by, out)
     if a.action == "plan":
         _need(a, "execution_id", "policy")
         return cmd_plan(service, policies.load(a.policy), a.execution_id, a.json, out, a.notify, by)
@@ -332,7 +333,23 @@ def _channel(as_json: bool) -> Any:
     return channel
 
 
-def cmd_detect(service: RecoveryService, a: argparse.Namespace, out: Out) -> int:
+def _say_planned(seen: Detected, policy: Any, path: str, out: Out) -> None:
+    """What `detect --plan` proposed, and what it left alone. Nothing is approved by it."""
+    if not seen.planned:
+        out("\nNo plan was made." + ("" if seen.left else " Nothing was found that Dexraflow can safely correct."))
+    for x in seen.planned:
+        n = len(x.batch["plans"]) if x.batch else 1
+        out(f"\n{x.id} {'proposes' if x.new else 'still proposes'} a correction for {ui.plural(n, 'lead')} of execution {text(x.execution)}."
+            + (" The policy is read_only, so it cannot be approved." if policy.mode == "read_only" else f" Review it: dexraflow recovery approve {x.id}"))
+        for e in x.held:
+            out(f"  One lead got no plan now: {text(e, 260)}")
+    for eid, why in seen.left:
+        out(f"\nExecution {text(eid)} got no plan: {LEFT[why]}." + (f" Ask for one: dexraflow recovery plan --execution-id {text(eid)} --policy {text(path)}" if why == DECIDED else ""))
+    if seen.planned:
+        out("Nothing was written. Every plan needs an approval.")
+
+
+def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Out) -> int:
     after = alerts.DEFAULT_AFTER if a.alert_after is None else a.alert_after
     if a.alert_after is not None and not a.notify:
         raise DexraflowError("DX602", "--alert-after needs --notify")
@@ -346,9 +363,12 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, out: Out) -> int
     channel = _channel(a.json) if a.notify else None
     while True:
         try:
+            if a.plan and not first:                # edited in the meantime: a plan of the old one could not be approved
+                policy = policies.load(a.policy)
             seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success)
             found, complete = seen.results, seen.complete
-        except DexraflowError as e:
+            planned = service.propose_found(policy, seen, by, timedelta(minutes=a.every or 60)) if a.plan else []
+        except (DexraflowError, policies.PolicyError) as e:
             if first or not a.every:                # a wrong setting should stop at once, an outage later should not
                 raise
             print(f"This round failed, the next is in {a.every} minutes: {text(e, 260)}", file=sys.stderr)
@@ -359,6 +379,9 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, out: Out) -> int
         problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
+            if a.plan:
+                more["planned"] = [{"execution": x.results[0].execution.id, "id": x.id, "new": x.new, "held": [str(e) for e in x.held]} for x in planned]
+                more["left"] = [{"execution": eid, "reason": why} for eid, why in seen.left]
             if lost := {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}:
                 more["refused_before_the_list"] = lost
             out(json.dumps({"complete": complete, "unfinished": seen.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
@@ -381,8 +404,12 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, out: Out) -> int
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not a.include_success:
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
+            if a.plan:
+                _say_planned(seen, policy, a.policy, out)
             if channel:
                 out("\n" + TOLD[told])
+        if a.plan and a.notify and policy.mode != "read_only":
+            _tell_all(service, policy, channel)
         if not a.every:
             return code
         time.sleep(a.every * 60)
@@ -552,10 +579,7 @@ def cmd_plan_batch(service: RecoveryService, policy: Any, p: Planned, as_json: b
     if waiting := [p["id"] for p in plans if p["status"] == L.WAITING]:
         out(ui.next_line(f"dexraflow recovery approve RB-{batch['id']}", f"review and decide. To leave one lead out first: dexraflow recovery reject RP-{waiting[0]}"))
     if notify and new:
-        from ..notify import get_notifier
-        sent = get_notifier().send(f"Dexraflow has a batch of {ui.plural(len(plans), 'recovery plan')} waiting for approval: RB-{batch['id']} (n8n execution {batch['execution']}, "
-                                   f"{ui.plural(batch['leads'], 'lead')}). Review it with `dexraflow recovery approve RB-{batch['id']}`")
-        out("The channel was told." if sent else "The message could not be sent. The plans are stored all the same.")
+        out("The channel was told." if _tell_waiting(service, p) else "The message could not be sent. The plans are stored all the same.")
     return 0
 
 
@@ -658,6 +682,36 @@ def cmd_batch(service: RecoveryService, a: argparse.Namespace, n: int, by: str, 
     return EXIT_UNSURE if states & {L.UNRESOLVED, L.APPLYING} else EXIT_FOUND if r["left"] or waits else 0
 
 
+def _tell_waiting(service: RecoveryService, p: Planned, channel: Any = None) -> bool:
+    """Tell the channel that a plan waits, but only once. False when it could not be sent."""
+    from ..notify import get_notifier
+    return service.tell(p, lambda: (channel or get_notifier()).send(_waiting(p, service.replaced(p)))) is not False
+
+
+def _tell_all(service: RecoveryService, policy: Any, channel: Any) -> None:
+    """Also about what was left alone in this look: a message can have failed before. Nothing here ends the watching."""
+    try:
+        for x in service.waiting(policy):
+            if not _tell_waiting(service, x, channel):
+                print(f"The message about {x.id} could not be sent. The next look tries again.", file=sys.stderr)
+    except DexraflowError as e:
+        print(f"Not every message about a waiting plan could be sent. The next look tries again: {text(e, 260)}", file=sys.stderr)
+
+
+def _waiting(p: Planned, replaced: list[int]) -> str:
+    """No values, no contacts."""
+    if p.batch:
+        return (f"Dexraflow has a batch of {ui.plural(len(p.batch['plans']), 'recovery plan')} waiting for approval: RB-{p.batch['id']} (n8n execution {p.batch['execution']}, "
+                                   f"{ui.plural(p.batch['leads'], 'lead')}). Review it with `dexraflow recovery approve RB-{p.batch['id']}`")
+    plan: Any = p.plan
+    kinds = [x["kind"] for x in plan["body"]["actions"]]
+    crm = sum(k not in PLACE for k in kinds)
+    more = [words for k, words in ((ENROLL, "1 lead added to a lemlist campaign"), (MESSAGE, "1 Slack message")) if k in kinds]
+    what = _and([f"{ui.plural(crm, 'change')} to one HubSpot contact", *more]) if crm else f"{_and(more)}, about one HubSpot contact" if ENROLL in kinds else f"{_and(more)} about one HubSpot contact"
+    instead = f" It replaces {_and([f'RP-{n}' for n in replaced])}: what was found is not the same any more." if replaced else ""
+    return (f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({what}, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`{instead}")
+
+
 def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False, by: str = "") -> int:
     p = service.plan(policy, execution_id, by)
     if p.several:
@@ -683,13 +737,7 @@ def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: 
     if plan["status"] == L.WAITING:
         out(ui.next_line(f"dexraflow recovery approve RP-{plan['id']}", "review and decide"))
     if notify and new:
-        from ..notify import get_notifier
-        kinds = [x["kind"] for x in plan["body"]["actions"]]
-        crm = sum(k not in PLACE for k in kinds)
-        more = [words for k, words in ((ENROLL, "1 lead added to a lemlist campaign"), (MESSAGE, "1 Slack message")) if k in kinds]
-        what = _and([f"{ui.plural(crm, 'change')} to one HubSpot contact", *more]) if crm else f"{_and(more)}, about one HubSpot contact" if ENROLL in kinds else f"{_and(more)} about one HubSpot contact"
-        sent = get_notifier().send(f"Dexraflow has a recovery plan waiting for approval: RP-{plan['id']} ({what}, n8n execution {plan['body']['workflow']['execution_id']}). Review it with `dexraflow recovery approve RP-{plan['id']}`")
-        out("The channel was told." if sent else "The message could not be sent. The plan is stored all the same.")
+        out("The channel was told." if _tell_waiting(service, p) else "The message could not be sent. The plan is stored all the same.")
     return 0
 
 

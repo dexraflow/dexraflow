@@ -33,6 +33,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dexraflow recovery detect --plan` (experimental) also proposes a plan for what can be corrected, with `--every` and
+  `--notify` too. It approves and writes nothing, and leaves alone what a person has decided. Tested on simulated services only.
 - For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every
   caller has to go through, and the command line uses it. Every refused plan or approval (DX303) has a `reason` code. A policy can come from a
   store of versions instead of a file. A worker can check an approval by itself, before it starts and again before every write. A batch can be stopped between two leads.

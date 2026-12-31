@@ -790,6 +790,7 @@ def test_polling_survives_an_outage_but_not_a_wrong_start(w, monkeypatch, capsys
 
     class Engine:
         unfinished = 0
+        clock = staticmethod(lambda: T0)
 
         def detect(self, *a):
             rounds.append(1)

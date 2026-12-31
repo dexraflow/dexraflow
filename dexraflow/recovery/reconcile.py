@@ -179,8 +179,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                               .get(step.state, f"n8n: no reliable record of {step.name!r}"))
         return f
 
-    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN, detail: str = "") -> Reconciliation:
-        out.findings = [finding(k, state, why, cls, detail=detail) for k in kinds]
+    def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN, detail: str = "", unread: bool = False) -> Reconciliation:
+        out.findings = [finding(k, state, why, cls, detail=detail, unread=unread) for k in kinds]
         return out
 
     # 1. Is this evidence something to build on?
@@ -211,7 +211,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)
     except DestinationError as e:
-        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail)
+        return all_unknown(f"HubSpot could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), detail=e.detail, unread=True)
 
     if execution.item and (snapshot.fields["email"].value or "").strip().casefold() != execution.address:       # n8n's links can be wrong. This is the proof
         out.object_id, out.subject_problem = None, "the contact that n8n's record leads to has another email address in HubSpot than this lead"
@@ -244,16 +244,17 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         ambiguous |= execution.reuses_old_steps or any(
             c.classify_step(e.step(step.name), kind)[1] or e.step(step.name).batch and e.step(step.name).state == FAILED for e in execution.earlier)     # a retry inherits every doubt, and an error of several items is about one of them
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
-        detail = ""
+        detail, unread = "", False
         try:
             key = operation_key(destination.account_id, execution, policy.name, kind)
             state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous) if kind == MESSAGE else
                                          _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
                                          _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous))
         except DestinationError as e:
+            unread = True
             state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
-        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail)
+        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail, unread=unread)
         f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
@@ -313,6 +314,7 @@ def _task_owner(out: Reconciliation, destination: Destination) -> None:
                 why = f"the contact's owner {who} is not an active HubSpot owner, so nobody would see the task"
         except DestinationError as e:
             why, cls = f"HubSpot could not say whether the contact's owner is active: {e}", READ_CLASS.get(e.kind, c.TRANSIENT)
+            task.unread = True
     if why:
         task.verification, task.reason, task.failure_class, task.recoverable, task.human_required, task.changes = UNKNOWN, why, cls, False, c.CLASSES[cls].human, []
 

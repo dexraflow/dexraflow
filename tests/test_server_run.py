@@ -447,7 +447,7 @@ class Programs:
 
     def connect(self):
         for service, address in (("n8n", "https://n8n.example.com/api/v1"), ("hubspot", "4242")):
-            r = self.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key"})
+            r = self.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key-1"})
             assert r.status_code == 201, r.text
 
     def ask_for_work(self, execution):
@@ -558,7 +558,7 @@ def test_a_worker_reaches_what_is_connected_through_its_door(programs):
     job = p.ask_for_work("7001")
     p.wait(lambda: p.call("GET", f"/v1/jobs/{job}").json()["status"] in ("finished", "failed"), "worker", 60)
     assert p.confirmed() == {"n8n": True, "hubspot": True}, p.log("worker") + p.log("egress")
-    assert ("n8n.example.com", "/api/v1/executions", "made-up-n8n-key") in p.asked and ("api.hubapi.com", "/account-info/v3/details", "Bearer made-up-hubspot-key") in p.asked
+    assert ("n8n.example.com", "/api/v1/executions", "made-up-n8n-key-1") in p.asked and ("api.hubapi.com", "/account-info/v3/details", "Bearer made-up-hubspot-key-1") in p.asked
     assert p.direct.read_text() == ""                       # neither the worker nor the API looked up a name
     done = subprocess.run([sys.executable, "-m", "dexraflow.server.health", "worker"], env=p.env(DEXRAFLOW_HEARTBEAT=f"{p.folder}/worker.beat"), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

@@ -196,6 +196,10 @@ a line that the owner of the database adds at the end, after the last copy.
 - A key that does not belong there or comes twice, a day in the future, an empty name or proof, or the number of another server: it does not count, and the command says what is wrong.
 - **The worker decides, and believes neither the API nor the database.** It reads the record anew before it opens anything for writing, before each lead and right before each change, like its list of approvers. Take the record away, and writing stops without a restart, also in the middle of a batch. What was approved stays so until the approval ends, and a new job goes on with it.
 - When the record cannot be read, nothing is written. The job is tried again for about half an hour. Once the use of an approval is noted, right before the first change of a lead, only the running job may go on with it: it asks again for half a minute, and then this lead ends as failed and needs a new plan.
+- **The record knows the server by its number only, and the number stays when what is under it changes.** So take the record away *first*, show the requirements that the change touches again, enter their new day and proof, and only then put the record back. The program does not notice any of these:
+  - a move to another database service, account, region, key service or store (of the journal, the copy of the audit log, the list of approvers or the record itself);
+  - an upgrade that touches one of the fifteen;
+  - a [restore](#after-the-database-was-put-back): the old record goes on fitting.
 - What had left before is still read back and noted, over connections that cannot write. For that alone `apply` is taken while the lock is on.
 - It holds back what a plan writes. Withdrawing a login at HubSpot that an admin removed works all the same.
 - API and worker need the right to read the record, and no right to change it. **Whoever can change it, or the settings of the worker, can switch writing on.** The program does not see whether a proof is true.
@@ -210,7 +214,7 @@ A backup also brings back access that was taken away, and forgets what was sent 
 3. `dexraflow-server checked` ends the hold. Connect the accounts again, make new keys, and let each customer go on with `dexraflow-server resume 1`.
 
 The server keeps its number, so the [record of its requirements](#the-lock-on-writing) still fits. It opens nothing by itself: everything is held until `checked`, every customer is paused until `resume`, and no approval from before counts. `dexraflow-server qualification` names what was shown before the restore.
-Before the first `resume`, look whether it still holds for this database, S12 above all. When you are not sure, take the record away first.
+So take the record away before `checked`, show again what the restore touches, S12 above all, and put it back with the new days and proofs before the first `resume`.
 
 What began before the restore is not repaired any more. Logins at HubSpot that were removed since the backup have to be removed there by hand. **Do not run `restored` on a server that is well**: it does all of this there too.
 
@@ -253,7 +257,7 @@ A key at the key service cannot be exchanged for another one yet, and `upgrade` 
 2. Run `dexraflow-server users` with all four passwords, as [above](#start-one-on-your-computer): the first version had only two users. `upgrade` refuses while one is missing.
 3. Run `dexraflow-server upgrade`, and start the parts of the new version. A part of the earlier version that was forgotten gets no rows any more: its API answers 401, its worker writes nothing. Its `dexraflow-server` still works as the owner, so remove it.
 4. The approvers run `pip install --upgrade dexraflow` and log in again. API keys, policies, connections, the history and plans that wait stay. What was approved before the upgrade and not applied yet does not count any more: an approver takes the approval back in the console, or the worker does when somebody starts it, without a write. Then ask for the plan again, and approve the new one.
-5. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing).
+5. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing). If it has one already and the upgrade touches one of the fifteen, take the record away before step 1 and show those again.
 
 ## What it does not do
 

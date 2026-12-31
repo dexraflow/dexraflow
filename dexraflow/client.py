@@ -81,7 +81,7 @@ class Cancelled(ApiError):
 
 
 class TookTooLong(DexraflowError):
-    """The job goes on. Ask for it again with `dx.jobs.get(id)`."""
+    """Nobody waits any longer. That does not end the job: ask for it again with `dx.jobs.get(id)`."""
 
 
 @dataclass(frozen=True)
@@ -322,10 +322,24 @@ class Connections:
         return self._c._send("DELETE", f"/v1/connections/{quote(service, safe='')}")
 
 
+def as_it_is(request: Any) -> Any:
+    """For `requests`: the login is in the headers already. Without this, a password in ~/.netrc would be sent in place of the key."""
+    return request
+
+
+def shorter(limit: Any, most: float) -> Any:
+    """`limit` as `requests` takes it: seconds, None, or a pair for the connection and the answer."""
+    if isinstance(limit, tuple):
+        return tuple(shorter(x, most) for x in limit)
+    if limit is None:
+        return most
+    return min(limit, most) if isinstance(limit, (int, float)) else limit
+
+
 def own_session() -> requests.Session:
-    """Without this, a password in ~/.netrc would be sent in place of the key. A proxy and certificates from the environment still count."""
+    """A proxy and certificates from the environment still count, but no password from ~/.netrc."""
     s = requests.Session()
-    s.auth = lambda request: request
+    s.auth = as_it_is
     return s
 
 
@@ -362,18 +376,18 @@ class Dexraflow:
         return self._send("POST", path, body, again=True, headers={"Idempotency-Key": uuid.uuid4().hex})
 
     def _send(self, method: str, path: str, body: Any = None, query: dict | None = None, again: bool = False, headers: dict | None = None, end: float | None = None) -> dict:
-        def too_late(pause: float) -> TookTooLong | None:
+        def too_late(pause: float, why: str) -> TookTooLong | None:
             if end is None or time.monotonic() + pause <= end:
                 return None
-            return TookTooLong("DX602", "The Dexraflow server did not say in time how the job stands", "", "The job goes on. Ask again later.", "took_too_long")
+            return TookTooLong("DX602", f"The Dexraflow server did not say in time how the job stands ({why})", "", "Waiting no longer does not end the job. Ask again later.", "took_too_long")
         for left in reversed(range(TRIES if again else 1)):
-            timeout = self._timeout if end is None else min(self._timeout, max(AT_LEAST, end - time.monotonic()))
+            timeout = self._timeout if end is None else shorter(self._timeout, max(AT_LEAST, end - time.monotonic()))
             pause = min(LONGEST, 0.5 * 2 ** (TRIES - left)) * (0.5 + random.random() / 2)
             try:
-                r = self._s.request(method, self.server + path, json=body, params=query or None, timeout=timeout, allow_redirects=False,
+                r = self._s.request(method, self.server + path, json=body, params=query or None, timeout=timeout, allow_redirects=False, auth=as_it_is,
                                     headers={"Authorization": f"Bearer {self._key}", "Accept": "application/json", **(headers or {})})
             except requests.RequestException as e:
-                if late := too_late(pause):
+                if late := too_late(pause, type(e).__name__):
                     raise late from e
                 if left:
                     self._sleep(pause)
@@ -385,12 +399,12 @@ class Dexraflow:
                 said = {}
             if 200 <= r.status_code < 300 and isinstance(said, dict) and said:
                 return said
-            if left and r.status_code in (429, 502, 503, 504):
+            if left and r.status_code in (408, 429, 502, 503, 504):
                 try:
                     pause = max(pause, min(LONGEST, float(r.headers.get("Retry-After", 0))))
                 except ValueError:
                     pass
-                if late := too_late(pause):
+                if late := too_late(pause, f"status {r.status_code}"):
                     raise late
                 self._sleep(pause)
                 continue

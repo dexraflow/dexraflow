@@ -26,7 +26,7 @@ class Wire:
     def __init__(self, world):
         self.w, self.lose, self.sent = world, 0, []
 
-    def request(self, method, url, json=None, params=None, headers=None, timeout=None, allow_redirects=None, data=None):
+    def request(self, method, url, json=None, params=None, headers=None, timeout=None, allow_redirects=None, data=None, auth=None):
         assert allow_redirects is False
         r = self.w.client.request(method, url.removeprefix(HERE), json=json, params=params, headers=headers)
         self.sent.append((method, url.removeprefix(HERE), headers.get("Idempotency-Key"), r.status_code))
@@ -265,6 +265,24 @@ def test_a_rejection_whose_answer_was_lost_is_no_conflict(w, c):
     assert e.value.reason == "closed"
 
 
+def test_a_request_that_did_not_arrive_is_sent_again_when_that_is_safe():
+    import json
+
+    import requests
+    keys = []
+
+    class Slow:
+        def request(self, method, url, headers=None, **kw):
+            keys.append((headers or {}).get("Idempotency-Key"))
+            r = requests.Response()
+            r.status_code, r._content = 408, json.dumps({"code": "DX602", "reason": "not_received", "status": 408, "title": "x", "detail": "x", "retryable": True}).encode()
+            return r
+    dx = Dexraflow("http://127.0.0.1:1", api_key="dxk_1_1_" + "a" * 43, session=Slow(), sleep=lambda s: None)
+    with pytest.raises(sdk.ApiError):
+        dx._start("/v1/recovery/batches/RB-1/reject", {})
+    assert len(keys) == sdk.TRIES and len(set(keys)) == 1 and keys[0]
+
+
 @pytest.fixture
 def silent():
     """A server on this computer that notes what it is sent. While `wait` is set, it does not answer."""
@@ -297,6 +315,9 @@ def test_the_key_that_is_given_is_what_is_sent(silent, tmp_path, monkeypatch):
     monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
     Dexraflow(here, api_key=key + "\n").me()                # as it is read from a file
     assert silent.seen == [f"Bearer {key}"]
+    import requests
+    Dexraflow(here, api_key=key, session=requests.Session()).me()          # also with a session of the program's own
+    assert silent.seen.pop() == f"Bearer {key}"
     for bad in (key[:20] + "\n" + key[20:], key + "\u20ac"):
         with pytest.raises(DexraflowError) as e:
             Dexraflow(here, api_key=bad).me()
@@ -306,10 +327,11 @@ def test_the_key_that_is_given_is_what_is_sent(silent, tmp_path, monkeypatch):
     assert silent.seen[1:] == [None]
 
 
-def test_waiting_ends_when_it_should_with_a_silent_server(silent, monkeypatch):
+@pytest.mark.parametrize("each", [1, None, (3.0, 30.0)])
+def test_waiting_ends_when_it_should_with_a_silent_server(silent, monkeypatch, each):
     import time
     monkeypatch.setattr(sdk, "AT_LEAST", 0.2, raising=False)
-    job = Dexraflow(f"http://127.0.0.1:{silent.server_port}", api_key="dxk_1_1_" + "a" * 43, timeout=1).jobs.get(1)
+    job = Dexraflow(f"http://127.0.0.1:{silent.server_port}", api_key="dxk_1_1_" + "a" * 43, timeout=each).jobs.get(1)
     silent.wait, begun = True, time.monotonic()
     with pytest.raises(sdk.TookTooLong):
         job.wait(timeout=1.5)

@@ -121,7 +121,7 @@ def test_the_database_alone_keeps_customers_apart(s, tmp_path):
     c.execute("rollback")
     nobody = psycopg2.connect(s.worker)
     with nobody, nobody.cursor() as q:                  # a statement that forgot to say for whom
-        q.execute(f"select count(*) from {s.schema}.recovery_events")
+        q.execute(f"set dexraflow.version to '{db.SCHEMA}'; select count(*) from {s.schema}.recovery_events")
         assert q.fetchone()[0] == 0
     nobody.close()
 

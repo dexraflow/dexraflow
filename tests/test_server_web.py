@@ -820,7 +820,8 @@ def test_who_sends_slowly_keeps_out_only_others_who_send(w, c, monkeypatch, know
     assert set(door._reads.values()) == {0}
     assert c.operator.call("GET", "/v1/me").status_code == 200
     monkeypatch.setattr(web, "ALL_READS" if known else "READS", 0)
-    ask = c.operator.call if known else lambda way, path, body=None: TestClient(api.create(w.settings)).request(way, path, json=body)
+    token = c.operator.token()                      # one: a token of the next second is another one, and the server does not know it yet
+    ask = (lambda *a: w.call(token, *a)) if known else lambda way, path, body=None: TestClient(api.create(w.settings)).request(way, path, json=body)
     assert ask("GET", "/v1/me").status_code == (200 if known else 401)              # it sends nothing, so nobody waits for it
     r = ask("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
     assert (r.status_code, r.json()["reason"], r.json()["retryable"]) == (429, "too_many_requests", True)

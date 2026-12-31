@@ -42,7 +42,7 @@ All notable changes to this project are recorded here. The format follows
 - The recovery ledger in PostgreSQL, for several customers and workers (in development, `pip install "dexraflow[server]"`). The command
   line does not use it. Tested on a real PostgreSQL with simulated services, and with 10 made-up leads on test accounts.
 - A server around the recovery engine (in development, [how to start one](docs/recovery/server.md)): an API, a worker, approvals that are signed on the approver's computer, encrypted keys, and a guarded
-  way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services, and with 10 made-up leads on test accounts. Not ready for real customers.
+  way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services. An earlier version ran with 10 made-up leads on test accounts, without the way out and without a real login service. Not ready for real customers.
 - The parts that server needs to run for others (in development, tested with simulated services only, never in a cloud):
   - a login in the browser at your own login service, projects of one's own with an invite, and API keys that people make and turn off themselves
   - a [console](docs/recovery/server.md#the-console) to connect tools, write policies and look at plans. Nobody can approve in it: an approver signs on their own computer, as before

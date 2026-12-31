@@ -1,7 +1,7 @@
 # A Dexraflow server (in development)
 
 > **Status: in development.** Batches of 10 made-up leads went through an earlier version of this server on one computer to test accounts of HubSpot, lemlist and Slack ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)).
-> **The login in the browser, HubSpot's login, projects of one's own, the console, the key service, the journal in S3, the daily work and the restore came after that, and were tested with simulated services only.** The same holds for several customers
+> **The way out, a real login service, the login in the browser, HubSpot's login, projects of one's own, the console, the key service, the journal in S3, the daily work and the restore came after that, and were tested with simulated services only.** The same holds for several customers
 > and workers. It never ran in a cloud, and nobody runs one for customers. The [fifteen security requirements](security.md) say what is tested and what is still to show. The command line does the same work today without a server.
 
 The server runs the same recovery engine as the command line, for several people. A program asks with an API key, a person in the browser. A person approves, by signing the plan on their own computer.
@@ -10,7 +10,7 @@ The server runs the same recovery engine as the command line, for several people
 |---|---|---|
 | API and console | `dexraflow-server api` | the half of the worker's key that locks, a login for the database that cannot begin a write |
 | Worker | `dexraflow-server worker` | the half that opens, its own list of approvers |
-| Way out | `dexraflow-server egress` | nothing. It lets the others reach public addresses over https only |
+| Way out | `dexraflow-server egress` | a login for the database that can only ask whether an n8n address belongs to any customer. It lets the others reach public addresses over https only |
 | Daily work | `dexraflow-server daily` | runs once a day and ends |
 
 - [Start one on your computer](#start-one-on-your-computer)
@@ -155,7 +155,7 @@ A stored policy is looked at every 15 minutes, and within about a minute after n
 | A customer | `dexraflow-server pause 1`. A batch ends after the lead it is at, and goes on after `resume` |
 | Writes to one account | `dexraflow-server forbid 1 hubspot 12345678`, or disconnect it. A batch ends after the lead it is at |
 | Approving what one asked for oneself | `dexraflow-server four-eyes 1 on` |
-| A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
+| A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. When it ends with an error, run it again until it ends without one. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
 What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.
 When an account has to go to another customer: `dexraflow-server release hubspot 12345678`. When two customers are one company and share an n8n: `dexraflow-server company 1 2`.
@@ -166,7 +166,7 @@ Run `dexraflow-server daily` once a day. It closes what was interrupted long ago
 What was done stays known, so that it is not done again. It needs the logins of the worker and of `dexraflow_audit` (`DEXRAFLOW_AUDIT_DSN`), and not that of the owner. `dexraflow-server audit-check` compares the audit log with its copy, and ends with 1 when a line was changed, taken out or put in between. It cannot see
 a line that the owner of the database adds at the end, after the last copy.
 
-**One contact**: `dexraflow-server forget 1 <number of the contact at HubSpot>` takes its values out everywhere. Remove it from HubSpot and n8n first, or the next look brings them back. It ends with 1 and names each job that still reads leads: run it again until it ends with 0.
+**One contact**: `dexraflow-server forget 1 <number of the contact at HubSpot>` takes its values out everywhere. Remove it from HubSpot and n8n first, or the next look brings them back. It ends with 1 and names each job that still reads leads, and each plan that a worker still has to close: run it again until it ends with 0. For a customer who is paused that waits until they are resumed.
 
 ## After the database was put back
 
@@ -180,7 +180,7 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 
 ## Run it for others
 
-`docker/server.Dockerfile` describes one image for all parts. The image runs as a user without rights and needs one folder it can write to, `/work`. **It has not run anywhere yet.**
+`docker/server.Dockerfile` describes one image for all parts. The image runs as a user without rights and needs one folder it can write to, `/work`. It is built and started for each pull request, without a network. **It has not run in a cloud yet.**
 
 | Setting | What it is |
 |---|---|
@@ -199,7 +199,8 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 - **In front of the API** only a load balancer may stand that passes on whole requests: the API does not limit connections that send nothing. It answers at `/healthz` only when it has read the whole journal, so give it more time at its start than that takes.
 - **`health` says that a part runs, not that all is well.** Set an alarm on lines with ` ERROR `, and on the absence of `the worker is at work`, which comes every 5 minutes.
 
-**Exchange the worker's key:** make a new pair in a new folder (`python -c "from pathlib import Path; from dexraflow.server.vault import make_key; make_key(Path('new'))"`), give the worker both files with the new one first, run `dexraflow-server upgrade --new-worker-key`,
+**Exchange the worker's key:** make a new pair in a new folder (`python -c "from pathlib import Path; from dexraflow.server.vault import make_key; make_key(Path('new'))"`), give the worker both files with the new one first, and run
+`DEXRAFLOW_WORKER_PUB=new/worker.pub dexraflow-server upgrade --new-worker-key`. It refuses a key that counts already. Then
 give the API the new `worker.pub`, run `dexraflow-server reseal 1` for each customer, and once more after 30 minutes. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
 A key at the key service cannot be exchanged for another one yet, and `upgrade` refuses it. That AWS renews it each year changes nothing. Do not delete the old one.
 
@@ -220,7 +221,7 @@ A key at the key service cannot be exchanged for another one yet, and `upgrade` 
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
 - The journal in S3 grows by at least one note an hour, and whatever starts reads all of it, with one request for each note. When that takes more than 10 seconds it says so. Let it go on.
-- The limits count for each process of the API. It works on 300 requests at once: 20 of one customer, and of people nobody knows yet 20 from one address and 100 in all. Each counts until its answer has left, and an answer that nobody takes is cut off after 20 seconds.
+- The limits count for each process of the API. It takes 300 requests at once. Of one customer 20 can be on their way, and 5 of them are worked on: a further one is refused with 429, and can be sent again. One customer can send 300 a minute. Of people nobody knows yet it takes 20 from one address and 100 in all. Each counts until its answer has left, and an answer that nobody takes is cut off after 20 seconds.
 - People nobody knows yet have 240 requests a minute from one address, and a refused login counts as 10. A whole office behind one address shares them. Somebody is known for a minute after each login that was checked, also when their key is turned off in that minute: it opens nothing any more, but still counts for its customer.
 - A login at HubSpot that nobody said yes to is not withdrawn there. At most two people can come back from HubSpot in the same moment. Another one is asked to load the page again.
 - An n8n server needs an https address with a name. The number of a computer in place of a name is refused.

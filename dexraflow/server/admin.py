@@ -19,7 +19,7 @@ import psycopg2
 
 from .. import approval
 from ..errors import DexraflowError, mask
-from . import db
+from . import db, health
 from .approvals import REMOVED, Journal
 from .auth import ADMIN, APPROVER, FOR_KEYS, OPERATOR, VIEWER, new_key
 from .vault import make_key
@@ -141,6 +141,17 @@ def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
             raise DexraflowError("DX502", f"{file.name} does not show the change", fix="Look at the file, and run this again.")
 
 
+def set_users(dsn: str, passwords: dict[str, str]) -> None:
+    """The server's four users in PostgreSQL: made, or given a new password. The database gets what it stores anyway, and not the password: its log could hold the statement."""
+    if short := [user for user, password in passwords.items() if len(password) < 16]:
+        raise DexraflowError("DX102", f"The password for {short[0]} has fewer than 16 characters")
+    with closing(db.open_to(dsn)) as c, c, c.cursor() as q:
+        for user, password in passwords.items():
+            q.execute("select 1 from pg_roles where rolname = %s", (user,))
+            how = "alter" if q.fetchone() else "create"
+            q.execute(f"{how} role {user} login password %s", (psycopg2.extensions.encrypt_password(password, user, c, "scram-sha-256"),))
+
+
 def _listed(file: Path) -> dict:
     try:
         found = json.loads(file.read_text(encoding="utf-8"))
@@ -154,6 +165,8 @@ def _listed(file: Path) -> dict:
 def _need(name: str) -> str:
     if not os.environ.get(name):
         raise DexraflowError("DX102", f"{name} is not set", fix="See docs/recovery/server.md.")
+    if name.endswith("_DSN") and (password := os.environ.get(f"{name[:-4]}_PASSWORD")):       # a cloud keeps the password apart, and the address can then be read by everybody who looks after it
+        return psycopg2.extensions.make_dsn(os.environ[name], password=password)
     return os.environ[name]
 
 
@@ -167,7 +180,8 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
             c.add_argument(n, type=int)
         return c
     c = command("init", "make the tables, the worker's key, an empty journal and an empty list of approvers")
-    c.add_argument("folder", type=Path)
+    c.add_argument("folder", type=Path, nargs="?", help="where the last three go. Without it only the tables are made: in a cloud the others are services")
+    command("users", "make the server's four users in PostgreSQL, or change their passwords to DEXRAFLOW_API_PASSWORD, _WORKER_, _EGRESS_ and _AUDIT_PASSWORD")
     command("upgrade", "bring the tables of an earlier version to this one")
     command("customer", "add a customer").add_argument("name")
     c = command("person", "add a person of a customer", "customer")
@@ -199,7 +213,10 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     c.add_argument("--port", type=int, default=8710)
     c.add_argument("--local", action="store_true", help="for one customer on this computer")
     command("worker", "run a worker").add_argument("--local", action="store_true")
-    command("egress", "run the worker's way out: only public addresses, only https").add_argument("--port", type=int, default=8711)
+    c = command("egress", "run the way out: only public addresses, only https")
+    c.add_argument("--port", type=int, default=8711, help="the worker's door: the services, and n8n servers that a customer connected")
+    c.add_argument("--api-port", type=int, help="the API's door: only the login service (DEXRAFLOW_LOGIN_HOSTS) and HubSpot. Without it there is none")
+    health.arguments(command("health", "does the API, the worker or the way out on this computer still work?"))
     a = p.parse_args(argv)
     try:
         return _run(a, out)
@@ -210,10 +227,12 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
 
 
 def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
+    if a.what == "health":
+        return health.run(a)
     if a.what in ("api", "worker", "egress"):
         from . import run
         if a.what == "egress":
-            return run.egress(a.port)
+            return run.egress(a.port, a.api_port)
         return run.api(a.port, a.local) if a.what == "api" else run.worker(a.local)
     schema = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public")
     if a.what == "approver":
@@ -226,11 +245,18 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
         from .worker import purge
         out(f"Removed the values of {purge(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, a.days)} records that ended more than {a.days} days ago.")
         return 0
+    if a.what == "users":
+        set_users(_need("DEXRAFLOW_OWNER_DSN"), {user: _need(f"{user.upper()}_PASSWORD") for user in db.USERS})
+        out("The four users have these passwords now. A program that runs keeps the old one until it is started again.")
+        return 0
     if a.what == "upgrade":
         out("The database is now at this version." if db.upgrade(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local") else "The database was at this version already.")
         return 0
     admin = Admin(_need("DEXRAFLOW_OWNER_DSN"), schema)
-    if a.what == "init":
+    if a.what == "init" and not a.folder:
+        db.install(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")
+        out("Made the tables.")
+    elif a.what == "init":
         a.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if a.folder.stat().st_mode & 0o077:
             raise DexraflowError("DX102", f"Others on this computer can open {a.folder}", "The worker's key and the list of approvers belong there.", f"Run: chmod 700 {a.folder}")

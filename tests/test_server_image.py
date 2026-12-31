@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -84,6 +85,62 @@ def test_the_whole_server_is_started_from_the_image_before_a_merge():
     assert not re.search(r"docker (push|login)|--privileged|--publish| -p \d", script)
     if os.name == "posix":
         assert "\r" not in script and subprocess.run(["bash", "-n", str(path)]).returncode == 0
+
+
+# In the place of Docker: it says yes to everything, answers as the server does, notes the settings that it was given, and has them in every log. What BROKEN names ends with 3.
+NO_DOCKER = """
+import hashlib, os, re, sys
+from pathlib import Path
+a, said, broken, notes = sys.argv[1:], " ".join(sys.argv[1:]), os.environ["BROKEN"], Path(os.environ["NOTES"])
+with notes.open("a") as f:
+    f.writelines(x + "\\n" for x in a if re.match("[A-Z_]+=", x))
+    f.writelines(["A_SECRET=dxk_1_" + "ab" * 16 + "\\n"] if " key 1 2 " in said else [])
+key = "dxk_1_" + "ab" * 16
+if a[0] == "network":
+    print("true" if "Internal" in said else "10.0.0.0/24")
+elif a[0] == "logs":
+    print(notes.read_text(), a[1].split("-")[-1], "says so")
+elif a[0] == "inspect":
+    print("false" if a[-1].endswith("-" + broken) else "true", "then 0")
+elif a[0] == "run" and f" dexraflow-server {broken} " in said + " " and "-d" not in a:
+    sys.exit(print("made-up reason of", broken, file=sys.stderr) or 3)
+elif " customer A made-up" in said:
+    print("Customer 1")
+elif " key 1 2 " in said:
+    print(key)
+elif "k.hex()" in said:
+    print("cd" * 32, "c2VjcmV0" * 5)
+elif "audit_log" in said:
+    print("staff Sam Sample | customer_new | 1\\na made-up program | job_inspect | job 7")
+elif "putrequest" in said:
+    host, path = a[a.index("api") + 5], a[a.index("api") + 3]
+    file = {"/console/": "server/console/index.html", "/console/app.js": "server/console/app.js", "/console/style.css": "server/console/style.css",
+            "/console/mark.svg": "assets/dexraflow-mark.svg", "/console/mark-reversed.svg": "assets/dexraflow-mark-reversed.svg"}.get(path)
+    kind = "text/html" if path == "/console/" else {"js": "text/javascript", "css": "text/css", "svg": "image/svg+xml"}.get(path.split(".")[-1], "application/json")
+    status, body = ((200, "") if file else (200, '{"ok":true}') if path == "/healthz" else (421, "other_host") if "evil" in host else (503, '"status":503') if path == "/auth/login" else
+                    (401, '"status":401') if "Authorization: Bearer " + key not in a else (403, "role_missing") if path == "/v1/audit" else (202, '{"id":7,"kind":"inspect"}') if path.endswith("/inspect") else
+                    (200, '{"id":7,"status":"failed","result":{"code":"DX501"}}') if "/jobs/" in path else (200, '"environment":"test"'))
+    print(status, kind, hashlib.sha256((Path(os.environ["PACKAGE"]) / file).read_bytes()).hexdigest() if file else "none")
+    print(body)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix" or not all(map(shutil.which, ("bash", "perl", "shasum"))), reason="needs bash, perl and shasum")
+@pytest.mark.parametrize("broken, code, at, why", [("worker", 1, "The three programs start", "NOT OK: worker ended by itself"), ("daily", 3, "A job goes through everything", "made-up reason of daily"),
+                                                   ("person", 3, "The staff's commands", "made-up reason of person")])
+def test_a_whole_server_that_does_not_work_says_why(tmp_path, broken, code, at, why):
+    """What GitHub shows is all there is. Each of these ends in the middle of a command whose own output goes into a file. And in the logs of the programs a key can stand: none may be shown."""
+    (tmp_path / "docker.py").write_text(NO_DOCKER)
+    (tmp_path / "docker").write_text(f"#!/bin/sh\nexec '{sys.executable}' -I '{tmp_path}/docker.py' \"$@\"\n")
+    (tmp_path / "docker").chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), "BROKEN": broken, "NOTES": str(tmp_path / "notes"), "PACKAGE": str(ROOT / "dexraflow")}
+    done = subprocess.run(["bash", str(ROOT / "docker" / "test-server.sh"), "dexraflow-server"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    said = done.stdout
+    assert done.returncode == code and why in said and f"FAILED at: {at}" in said, said
+    assert all(f"the log of: {name}\n" in said for name in ("staff", "database", "egress", "api", "worker")) and "worker says so" in said, said
+    secrets = set(re.findall(r"^(?:\w*_(?:PASSWORD|SECRET))=(.+)$", (tmp_path / "notes").read_text(), re.M))
+    assert len(secrets) == {"person": 6}.get(broken, 9) and not [x for x in secrets if x in said] and "DEXRAFLOW_API_PASSWORD=(a secret)" in said, said
+    assert not list(tmp_path.glob("dexraflow-test-*"))
 
 
 def test_its_folder_in_memory_belongs_to_the_one_who_writes_there():

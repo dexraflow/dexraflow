@@ -12,6 +12,7 @@
 # There is no login service, so nobody can log in. What an admin does in the console (a policy, two connections) is stored with the server's own code instead.
 # It works with bash 3.2 too, which is the one of macOS.
 set -euo pipefail
+exec 3>&1 4>&2           # what this script says, also when it ends in the middle of a command whose output goes into a file
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # The version that deploy uses, 17. Like the image's own base: a tag can be pointed at something else, this number cannot. 17.12-trixie of 22 December 2026, for amd64 and arm64
@@ -31,11 +32,13 @@ HERE="$(mktemp -d "${TMPDIR:-/tmp}/$RUN.XXXXXX")"         # answers and logs, an
 LIMIT=(perl -e 'alarm shift; exec @ARGV or die' 180)      # for a command that should end by itself: one that does not is ended, and is a failure. macOS has no `timeout`
 STEP="the start"
 PROGRAMS="egress api worker"
+SECRETS=                 # every one that is made below, with a space between. None has a space in it
 
 step() { STEP="$1"; echo; echo "== $1"; }
 good() { echo "   ok: $1"; }
 only_docker() { echo "   SKIPPED, needs Docker: $1"; }
-fail() { echo "   NOT OK: $1" >&2; exit 1; }
+shown() { SECRETS="$SECRETS" perl -pe 'BEGIN { @all = split " ", $ENV{SECRETS} } for my $one (@all) { s/\Q$one\E/(a secret)/g }'; }       # for what others said: these secrets are worth nothing, but nobody who reads a log knows that
+fail() { echo "   NOT OK: $1" | shown >&2; exit 1; }
 made_up() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 
 # ---------------------------------------------------------------- the end, in any case: the logs when it went wrong, and nothing stays
@@ -47,13 +50,17 @@ collect() {      # the log of each program, into a file
 }
 finish() {
   local code=$? name pid
+  exec >&3 2>&4                                           # a function can fail while its output goes into a file, and that file is deleted below
   trap - EXIT
   set +e
   if [ "$code" -ne 0 ]; then
     collect
     echo; echo "FAILED at: $STEP" >&2
+    for name in waited daily; do
+      if [ -s "$HERE/$name" ]; then echo "---------------- $name"; tail -n 200 "$HERE/$name" | shown; fi
+    done
     for name in staff database $PROGRAMS; do
-      echo "---------------- the log of: $name"; tail -n 200 "$HERE/$name.log" 2> /dev/null
+      echo "---------------- the log of: $name"; tail -n 200 "$HERE/$name.log" 2> /dev/null | shown
     done
     if [ -n "$DOCKER" ]; then
       echo "---------------- the containers"; docker ps -a --filter "name=$RUN" --format '{{.Names}}  {{.Status}}'
@@ -79,15 +86,17 @@ wait_for() {     # wait_for <seconds> <what> <command...>
   local end=$((SECONDS + $1)) what="$2"
   shift 2
   until "$@" > "$HERE/waited" 2>&1; do
-    if [ "$SECONDS" -ge "$end" ]; then cat "$HERE/waited" >&2; fail "$what: not in time"; fi
+    if [ "$SECONDS" -ge "$end" ]; then fail "$what: not in time"; fi
     sleep 0.5
   done
+  rm "$HERE/waited"        # it is over, and says nothing about what goes wrong later
   good "$what"
 }
 
 # ---------------------------------------------------------------- made-up secrets, and the settings of each program: only what it needs, as in the cloud
 SUPERUSER_PASSWORD="$(made_up)" OWNER_PASSWORD="$(made_up)" API_PASSWORD="$(made_up)" WORKER_PASSWORD="$(made_up)" EGRESS_PASSWORD="$(made_up)" AUDIT_PASSWORD="$(made_up)"
 CONSOLE_SECRET="$(made_up)" HUBSPOT_SECRET="$(made_up)" N8N_KEY="$(made_up)" HUBSPOT_KEY="$(made_up)"
+SECRETS="$SUPERUSER_PASSWORD $OWNER_PASSWORD $API_PASSWORD $WORKER_PASSWORD $EGRESS_PASSWORD $AUDIT_PASSWORD $CONSOLE_SECRET $HUBSPOT_SECRET $N8N_KEY $HUBSPOT_KEY"
 NAME=dexraflow.made-up.invalid
 N8N=n8n.made-up.invalid
 LOGIN=login.made-up.invalid
@@ -328,7 +337,7 @@ if [ -n "$DOCKER" ]; then
   stop_database() { docker stop -t 30 "$RUN-database" > /dev/null; }
   start_database() { docker start "$RUN-database" > /dev/null; }
   wait_for 90 "PostgreSQL runs" database_is_ready
-  docker exec -i "$RUN-database" psql -q -U postgres -v ON_ERROR_STOP=1 <<< "$OWNER"
+  docker exec -i "$RUN-database" psql -q -U postgres -v ON_ERROR_STOP=1 <<< "$OWNER" 2>&1 | shown        # an error of psql repeats the line, and that has a password in it
 else
   "$PYTHON" -c "$CERTIFICATE" "$AUTHORITY" "$DATABASE" "$DB_AT"
   "$PG/initdb" -D "$HERE/data" -U postgres -A scram-sha-256 --pwfile=<(echo "$SUPERUSER_PASSWORD") -E UTF8 --no-sync > /dev/null
@@ -340,7 +349,7 @@ else
   start_database
   wait_for 30 "PostgreSQL runs" database_is_ready
   as_superuser() { PGPASSWORD="$SUPERUSER_PASSWORD" "$PG/psql" -q -v ON_ERROR_STOP=1 "host=$DB_AT port=$DB_PORT user=postgres dbname=$1 sslmode=verify-full sslrootcert=$AUTHORITY/ca.pem"; }
-  as_superuser postgres <<< "$OWNER"
+  as_superuser postgres <<< "$OWNER" 2>&1 | shown
   as_superuser dexraflow <<< "alter schema public owner to dexraflow_owner; revoke create on schema public from public;"        # as it is from PostgreSQL 15 on. The server refuses the way of 14
 fi
 
@@ -359,8 +368,10 @@ staff person 1 "Sam Sample" --issuer "https://$LOGIN/" --subject 1234 --role vie
 staff approver 1 1 --signing-key "$SHARED/sam.pub"
 staff person 1 "Jo Placeholder" --issuer "https://$LOGIN/" --subject 5678 --role viewer --role operator --role admin
 KEY="$(staff key 1 2 "a made-up program" --role viewer --role operator)"
+SECRETS="$SECRETS $KEY"
 case "$KEY" in dxk_1_*) good "the key of the program has the form of one" ;; *) fail "that is no key" ;; esac
 WORKER_KEY="$(python_once staff -c 'import base64, sys; k = open(sys.argv[1], "rb").read(); print(k.hex(), base64.b64encode(k).decode())' "$PRIVATE/worker.key")"
+SECRETS="$SECRETS $WORKER_KEY"
 # What an admin does in the console: a policy and two connections. As the API's user of the database, with the API's own code, and with keys that only the worker can open
 python_once api -c '
 import os, sys
@@ -442,7 +453,7 @@ from dexraflow.server.db import Connection
 for row in Connection(_need("DEXRAFLOW_AUDIT_DSN"), 1).execute("select who, what, about from audit_log order by id").fetchall():
     print(*row, sep=" | ")'
 python_once staff -c "$AUDIT" > "$HERE/audit"
-for line in "staff Sam Sample | customer_new" "job_inspect | job $JOB"; do grep -qF "$line" "$HERE/audit" || { cat "$HERE/audit"; fail "\"$line\" is not in the audit log"; }; done
+for line in "staff Sam Sample | customer_new" "job_inspect | job $JOB"; do grep -qF "$line" "$HERE/audit" || { shown < "$HERE/audit"; fail "\"$line\" is not in the audit log"; }; done
 good "the audit log says who asked for it: $(grep -F "job_inspect | job $JOB" "$HERE/audit")"
 staff daily > "$HERE/daily"
 good "the daily work ends with 0"
@@ -506,7 +517,7 @@ collect
 for name in database $PROGRAMS; do [ -s "$HERE/$name.log" ] || fail "the log of $name is empty, so this would show nothing"; done
 grep -q "the worker is at work" "$HERE/worker.log" || fail "the line that an alarm waits for is not in the log of the worker"
 n=0
-for secret in "$SUPERUSER_PASSWORD" "$OWNER_PASSWORD" "$API_PASSWORD" "$WORKER_PASSWORD" "$EGRESS_PASSWORD" "$AUDIT_PASSWORD" "$CONSOLE_SECRET" "$HUBSPOT_SECRET" "$N8N_KEY" "$HUBSPOT_KEY" "$KEY" $WORKER_KEY; do
+for secret in $SECRETS; do
   n=$((n + 1))
   [ "${#secret}" -ge 32 ] || fail "secret $n is too short to look for"
   for name in database $PROGRAMS staff daily audit; do
@@ -514,6 +525,7 @@ for secret in "$SUPERUSER_PASSWORD" "$OWNER_PASSWORD" "$API_PASSWORD" "$WORKER_P
     if grep -qF -e "$secret" "$file"; then fail "secret $n is in the log of $name"; fi
   done
 done
+[ "$n" -eq 13 ] || fail "these are $n secrets and not 13, so one was not made"
 good "$n secrets, and none is in a log, in what the commands said, or in the audit log"
 if grep -h "Traceback" "$HERE"/*.log; then fail "a program broke off"; fi
 
@@ -522,8 +534,8 @@ refused() {      # refused <words> <settings> <arguments...> : it ends with 2 an
   local words="$1" code=0
   shift
   once "$@" > "$HERE/refused" 2>&1 || code=$?
-  if [ "$code" -ne 2 ] || ! grep -qF -e "$words" "$HERE/refused" || grep -q Traceback "$HERE/refused"; then cat "$HERE/refused"; fail "it ended with $code, and does not say: $words"; fi
-  good "2, and: $(head -n 1 "$HERE/refused")"
+  if [ "$code" -ne 2 ] || ! grep -qF -e "$words" "$HERE/refused" || grep -q Traceback "$HERE/refused"; then shown < "$HERE/refused"; fail "it ended with $code, and does not say: $words"; fi
+  good "2, and: $(head -n 1 "$HERE/refused" | shown)"
 }
 KEEP=("${API[@]}")
 API+=(DEXRAFLOW_LISTEN=0.0.0.0 DEXRAFLOW_PROXIES=); refused "DEXRAFLOW_PROXIES is not set" api api; API=("${KEEP[@]}")

@@ -166,10 +166,7 @@ class Desk:
         return RecoveryService(lambda use: self.engine)
 
     def job(self, kind: str, request: dict, key: str | None, after: float = 0) -> dict:
-        job, new = self.jobs.add(kind, request, self.caller.label, key, self.caller.person, self.caller.key, after)
-        if new:
-            self.store.note(self.caller.label, f"job_{kind}", f"job {job['id']}")
-        return job
+        return self.jobs.add(kind, request, self.caller.label, key, self.caller.person, self.caller.key, after, audit=True)[0]
 
 
 def too_often() -> DexraflowError:
@@ -443,6 +440,8 @@ def create(settings: Settings) -> FastAPI:
         if not waiting or target.startswith("RP-") and found["status"] == L.APPROVED:
             before = [p for p in ([found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]) if p["approval"]]
             if before and not any(p["status"] in (L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED) for p in before) and all((p["approval"].get("proof") or {}).get("statement") == what.statement for p in before):
+                if not desk.store.was_noted(who.label, "approved", target):
+                    desk.store.note(who.label, "approved", target)
                 return show(desk, target)
         out = desk.service.approve(target, who.label, said["code"], proof, until)
         desk.store.note(who.label, "approved", target)
@@ -471,11 +470,10 @@ def create(settings: Settings) -> FastAPI:
             if key is not None and desk.store.was_noted(who.label, "rejected_by_request", this):       # the answer to this very request was lost
                 return show(desk, target)
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
+        if key is None or not desk.store.was_noted(who.label, "rejected_by_request", this):        # before the plans are closed: the same request again finds nothing open, and would leave it out
+            desk.store.note(who.label, "rejected", target, *([("rejected_by_request", this)] if key is not None else []))
         for p in mine:
             end(desk, p, why, cancel=False)
-        desk.store.note(who.label, "rejected", target)
-        if key is not None:
-            desk.store.note(who.label, "rejected_by_request", this)
         job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
         confirmed(who, target, every)
         return Plain(job_view(desk, job), 202) if job else show(desk, target)
@@ -548,7 +546,9 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX602", "The look for failed executions belongs to its policy", fix="Switch the policy off to end it.", reason="belongs_to_policy")
         if found["status"] not in OVER:
             found = desk.jobs.stop(number, desk.caller.label)
-            desk.store.note(desk.caller.label, "job_cancelled", f"job {number}")
+        said = (desk.caller.label, "job_cancelled", f"job {number}")
+        if found["stop_asked"] == desk.caller.label and not desk.store.was_noted(*said):        # also when it is over by now: the line can have failed the first time
+            desk.store.note(*said)
         return job_view(desk, found)
 
     @app.post("/v1/executions/events", status_code=202, tags=["jobs"])
@@ -643,7 +643,6 @@ def create(settings: Settings) -> FastAPI:
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")
         desk.store.connect_service(what.service, address, account, settings.sealer.seal(desk.caller.tenant, what.service, address, secrets), desk.caller.label)
-        desk.store.note(desk.caller.label, "connected", what.service)
         return {"service": what.service, "address": address}
 
     @app.post("/v1/connections/{service}/check", status_code=202, tags=["setup"])

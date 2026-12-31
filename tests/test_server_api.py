@@ -351,3 +351,25 @@ def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):
     assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
     w.work()
     assert len(c.ledger().plans()) == 1 and looked(c)[1]["left"][0]["why"] == "decided"
+
+
+@pytest.mark.parametrize("act", ["ask for a job", "approve", "reject", "stop a job", "connect"])
+def test_the_same_request_again_has_its_line_in_the_audit_log(w, fails, act):
+    """The line failed after the rest was done. The next try found that done, and nobody ever wrote the line."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    target = c.planned()
+    code = c.operator.call("GET", f"/v1/recovery/plans/{target}").json()["code"]
+    job = c.operator.call("POST", "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"}).json()["id"]
+    who, path, body, what, about = {
+        "ask for a job": (c.operator, "/v1/recovery/plans", {"policy": c.policy, "execution": "7009"}, "job_plan", f"job {job + 1}"),
+        "approve": (c.approver, f"/v1/recovery/plans/{target}/approve", c.approver.signed(target, code), "approved", target),
+        "reject": (c.approver, f"/v1/recovery/plans/{target}/reject", {}, "rejected", target),
+        "stop a job": (c.operator, f"/v1/jobs/{job}/cancel", None, "job_cancelled", f"job {job}"),
+        "connect": (c.admin, "/v1/connections", {"service": "hubspot", "address": "4242001", "key": "made-up-hubspot-key-1"}, "connected", "hubspot")}[act]
+    before = lines(w, what).count(about)
+    left = fails("insert into audit_log")
+    assert who.call("POST", path, body, idempotency_key="the-same-one").status_code == 503 and not left
+    for _ in range(3):
+        assert who.call("POST", path, body, idempotency_key="the-same-one").status_code < 300
+    assert lines(w, what).count(about) == before + (3 if act == "connect" else 1)                    # each time it is connected anew

@@ -170,7 +170,7 @@ def test_a_person_logs_in_and_works_in_the_browser(w, c):
     assert {"HttpOnly", "Secure", "SameSite=strict", "Path=/", "Max-Age=43200"} <= {x.strip() for x in session.split(";")} and "domain" not in session.lower()
     assert b.http.cookies.get(BEGUN) is None
     said = b.call("GET", "/v1/session").json()
-    assert said == {"signed_in": True, "name": "Al Invented", "project": {"customer": c.tenant, "name": "Made-up customer"}, "roles": ["admin", "viewer"], "may_create": "off", "login": True}
+    assert said == {"signed_in": True, "name": "Al Invented", "project": {"customer": c.tenant, "name": "Made-up customer"}, "roles": ["admin", "viewer"], "may_create": "off", "login": True, "as": f"{c.tenant}.{c.admin.id}"}
     assert b.call("GET", "/v1/me").json()["person"] == f"p{c.admin.id}" and b.call("GET", "/v1/connections").status_code == 200
     assert b.call("POST", f"/v1/policies/{c.policy}/disable").json()["enabled"] is False
     assert b.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).status_code == 403      # no more than this person has

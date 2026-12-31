@@ -60,7 +60,7 @@ def add(p: Any) -> None:
         days: int = Field(90, ge=1, le=366)
 
     def person(request: Request) -> Login:      # before the body is looked at, like every other login
-        return auth.somebody(request)
+        return auth.same(request, auth.somebody(request))
 
     @app.post("/v1/projects", status_code=201, tags=["setup"])
     def project_new(who: Annotated[Login, Depends(person)], what: NewProject) -> dict:

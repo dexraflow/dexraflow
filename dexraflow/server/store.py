@@ -98,12 +98,29 @@ class Store:
     def usable_policy(self, name: str) -> policies.Policy:
         return policies.parse(self.policy_in_use(name)["body"], "")
 
-    def add_policy(self, body: str, by: str) -> dict:
+    def stored_already(self, name: str, body: str, by: str, instead_of: int | None, run: Callable[..., Any] | None = None) -> bool:
+        """Refuses what somebody began to write from another version than the newest one: it would undo what a colleague did since, also
+        switch a policy on that they switched off. True when it is the newest one: whoever stored it did not get the answer, and sends it again."""
+        if instead_of is None:
+            return False
+        r = (run or self._c.execute)("select id, enabled, body, by_whom from policy_versions where name=? order by id desc limit 1", (name,)).fetchone()
+        if (r[0] if r else 0) == instead_of:
+            return False
+        if not r:
+            raise DexraflowError("DX602", f"There is no policy {name} yet", fix="Store it as a new one.", reason="other_version")
+        if r[1] and (r[2], r[3]) == (body, by):
+            return True
+        raise DexraflowError("DX602", f"{r[3]} {'stored' if r[1] else 'switched off'} the policy {name}, as version {r[0]}" + (" after you began to write" if instead_of else ". So it is not a new one"),
+                             fix="Look at that version first. Then store your text in its place, or leave it." if instead_of else "Open that policy and change it there, or give yours another name.", reason="other_version")
+
+    def add_policy(self, body: str, by: str, instead_of: int | None = None) -> dict:
         """A new version, and with it the job that looks for failed executions. One is never there without the other: a policy that is
-        switched on while nobody looks would seem to say that all is well."""
+        switched on while nobody looks would seem to say that all is well. `instead_of`: the version that the text began from, 0 for a new policy."""
         p = policies.parse(body, "")
 
         def add(run: Callable[..., Any]) -> None:
+            if self.stored_already(p.name, body, by, instead_of, run):          # here, where nobody else can store one in between
+                return
             version = run("insert into policy_versions (name, digest, body, enabled, by_whom) values (?,?,?,true,?) returning id", (p.name, p.digest, body, by)).fetchone()[0]
             look = {"policy": p.name, "version": version}
             run("insert into jobs (kind, request, by_whom, idempotency_key, request_digest) values ('detect',?,'Dexraflow',?,?)", (json.dumps(look), look_key(version), digest(["detect", look])))

@@ -42,7 +42,7 @@ from .db import Connection
 from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .views import batch_view, ends_at, leads_view, plan_view
+from .views import batch_view, ends_at, leads_view, plan_view, settled
 from .web import FOR_PEOPLE, SENDER, SENDERS, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
@@ -137,6 +137,7 @@ class Close(Body):
 
 class NewPolicy(Body):
     text: str = Field(max_length=POLICY)
+    instead_of: int | None = Field(None, ge=0, lt=2**62)         # the version that the text began from, 0 for a new policy. When another one is the newest by now, nothing is stored
 
 
 class NewConnection(Body):
@@ -182,7 +183,7 @@ def not_there() -> DexraflowError:
 def status_of(e: Any) -> int:
     by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413, "not_received": 408,
                  "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "not_stopped": 409, "read_only": 409,
-                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "service_silent": 503, "login_over": 409, "other_account": 409}
+                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "service_silent": 503, "login_over": 409, "other_account": 409, "other_login": 409, "other_version": 409}
     if isinstance(e, NotSignedIn):
         return 401
     if isinstance(e, policies.PolicyError):
@@ -381,12 +382,13 @@ def create(settings: Settings) -> FastAPI:
     @app.get("/v1/recovery/plans", tags=["recovery"])
     def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200, alone: bool = False) -> dict:
         """The newest plans, or those with this status, such as `awaiting_approval`. `next` is the value of `before` for the page after this one.
-        With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same."""
+        With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same.
+        `settled`: all that this plan was for is done by now, by a later plan or by hand, as far as the last look at it knows. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
         rows = desk.engine.ledger.plans(status, before, limit + 1)
         more, rows = len(rows) > limit, rows[:limit]
-        in_batch = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}
+        in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.store._rows, rows)
         return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"]),
-                           "policy": p["body"]["policy"]["name"], **ends_at(desk.engine, p["status"], p["created_at"], p["approval"])} for p in rows if not (alone and p["id"] in in_batch)],
+                           "policy": p["body"]["policy"]["name"], "mode": p["body"]["policy"].get("mode"), "settled": p["id"] in done, **ends_at(desk.engine, p["status"], p["created_at"], p["approval"])} for p in rows if not (alone and p["id"] in in_batch)],
                 "next": rows[-1]["id"] if more else None}
 
     @app.get("/v1/recovery/plans/{target}", tags=["recovery"])
@@ -564,16 +566,19 @@ def create(settings: Settings) -> FastAPI:
 
     @app.post("/v1/policies", status_code=201, tags=["setup"])
     def policy_new(desk: Admin, what: NewPolicy) -> dict:
-        """A new version. It closes the open plans of the version before, and switches the look for failed executions on."""
+        """A new version. It closes the open plans of the version before, and switches the look for failed executions on. With `instead_of`, the version
+        that the text began from (0 for a new policy), it is refused when somebody stored another one or switched it off since."""
         if len(what.text.encode()) > POLICY:
             raise DexraflowError("DX602", f"A policy has at most {POLICY // 1024} KB", reason="too_large")
         if settings.too_many(desk.caller.tenant, len(what.text) / 1000):       # reading one holds up everybody on this server: about 30 ms for each KB
             raise DexraflowError("DX401", "Too many policies were sent to Dexraflow", fix="Wait a minute.", reason="too_many_requests")
         before = desk.store.policy(policies.parse(what.text, "").name)
-        found = desk.store.add_policy(what.text, desk.caller.label)
+        found = desk.store.add_policy(what.text, desk.caller.label, what.instead_of)
         if before and before["digest"] != found["digest"]:
             close_open(desk, found["name"], "its policy was changed")
-        desk.store.note(desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
+        noted = (desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
+        if not desk.store.was_noted(*noted):    # the same text sent again after a lost answer is no other version
+            desk.store.note(*noted)
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])

@@ -205,7 +205,7 @@ class Auth:
             header = request.headers.get("authorization")
             if header is not None:              # then the cookie is never looked at: what a program sends must not count for the person at the browser
                 return self.caller(header)
-            return self._member(self._session(request))
+            return self._member(self.same(request, self._session(request)))
         return self._checked(request, who)
 
     def somebody(self, request: Any) -> Login:
@@ -271,6 +271,19 @@ class Auth:
         if not rows:
             raise NotSignedIn()
         return Login(*rows[0], session)
+
+    @staticmethod
+    def shown(who: Login) -> tuple[str, str]:
+        """How a page of the console says whom it shows: by the person in a project, and before there is one by the login."""
+        login = f"0.{fingerprint(f'{who.issuer} {who.subject}')[:16]}"
+        return (f"{who.tenant}.{who.person}" if who.tenant and who.person else login), login
+
+    def same(self, request: Any, who: Login) -> Login:
+        """A browser has one session for all of its tabs. One that still shows another project must not do anything there in the name of whoever signed in since."""
+        said = request.headers.get("x-dexraflow-as")
+        if said and said not in self.shown(who):
+            raise DexraflowError("DX602", "This browser is signed in as somebody else by now, so nothing was done", fix="Load the page again.", reason="other_login")
+        return who
 
     def _ask(self, sql: str, args: tuple) -> list:
         """One question before the customer is known. `sql` names the schema as {}."""

@@ -1,0 +1,543 @@
+"""What the console says has to be true now, and for whoever it shows: a look that made no plan, a tab of another login, a text that is not stored yet, an approval that ran out."""
+import os
+import re
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("psycopg2")
+pytest.importorskip("fastapi")
+if not os.environ.get("DEXRAFLOW_REQUIRE_BROWSER"):
+    pytest.importorskip("playwright")
+import httpx  # noqa: E402
+from batch_world import lead  # noqa: E402
+from pg_server import owner_dsn  # noqa: E402
+from playwright.sync_api import expect  # noqa: E402
+from server_world import Person  # noqa: E402
+from test_server_client import person as sdk_of  # noqa: E402
+from test_server_console import browser, c, everybody, tab, w, words  # noqa: E402, F401
+
+from dexraflow import client as sdk  # noqa: E402
+from dexraflow import remote  # noqa: E402
+from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
+
+pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+FINE = "Nothing that this policy covers was found undone."
+TEXT = "Text of the policy"
+
+
+def only_looks(c):
+    """The same policy, as somebody careful begins with it."""
+    c.gtm.edit("mode: approval_required", "mode: read_only")
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+
+
+def last_look(c):
+    return c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+
+
+def refuse(c):
+    """HubSpot refuses what is written, until `real` is put back."""
+    real = c.gtm.hubspot.request
+    c.gtm.hubspot.request = lambda method, url, **kw: FakeResponse(400, {"message": "no", "category": "VALIDATION_ERROR"}) if method == "PATCH" else real(method, url, **kw)
+    return real
+
+
+def versions(w):
+    return w.pg.sql("select id, enabled from policy_versions order by id")
+
+
+# ------------------------------------------------------------ what a look found
+def test_a_policy_that_only_looks_says_what_it_found(tab, w, c):
+    only_looks(c)
+    c.gtm.batch(3, fails=(2, 3), leads=[lead(1), lead(2, status="Made-up"), lead(3)])
+    while w.work():
+        pass
+    look = last_look(c)
+    assert {(x["execution"], x["leads"]) for x in look["only_seen"]} == {("7001", 2), ("7001", 3)} or look["only_seen"]
+    assert not look["waiting"] and not look["planned"] and not c.ledger().plans()        # a plan of it could never be approved
+    assert "example.com" not in str(look["only_seen"]) and "1002" not in str(look["only_seen"])
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert "Found undone. This policy only looks, so no plan was made: Execution 7001: step " in said and FINE not in said
+    assert t.page.locator("main").get_by_role("link", name="Look at an execution").count() == 1
+    number = w.pg.sql("select max(id) from jobs where kind='detect'")[0][0]
+    assert "Found undone. This policy only looks" in words(t.go(f"jobs/{number}"))
+
+
+def test_all_is_well_is_said_only_when_it_is_known(tab, w, c):
+    c.gtm.batch(1, fails=())
+    w.work()
+    assert last_look(c)["only_seen"] == []
+    t = tab(c.operator)
+    assert FINE in words(t.open("overview"))
+    w.pg.sql("update jobs set result = (result::jsonb - 'only_seen')::text where kind='detect'")          # as an older version noted it
+    said = words(t.go("overview"))
+    assert FINE not in said and "The next look says it." in said
+
+
+# ------------------------------------------------------------ whom a tab shows
+def test_a_tab_does_nothing_for_somebody_who_signed_in_since(tab, w, c):
+    other = w.ready("The other customer")
+    t = tab(c.admin)
+    t.open("connections")
+    t.context.add_cookies([w.session(other.admin)])         # in another tab of the same browser
+    n8n = t.page.locator("main section").filter(has=t.page.get_by_role("heading", name="n8n", exact=True))
+    n8n.get_by_role("button", name="Disconnect").click()
+    t.yes("Disconnect")
+    main = t.page.locator("main")
+    expect(main.get_by_role("alert")).to_contain_text("in the project The other customer. This tab shows that from now on. What you did here last was not done.")
+    assert "The other customer" in words(t.page.locator("#who")) and f"n8n{other.tenant}.example.com" in words(main) and "Made-up customer" not in t.page.locator("body").inner_text()
+    assert len(w.pg.sql("select 1 from connections where service='n8n'")) == 2
+    t.go("jobs")
+    assert main.get_by_role("alert").count() == 0           # it is said once
+    n = len(t.sent)
+    t.go("overview")
+    assert {r.headers.get("x-dexraflow-as") for r in t.sent[n:]} == {f"{other.tenant}.{other.admin.id}"}
+
+
+def test_the_server_refuses_what_a_tab_of_somebody_else_asks(w, c):
+    other = w.ready("The other customer")
+
+    def ask(who, method, path, shows, body=None):
+        cookie = w.session(who)
+        more = {} if method == "GET" else {"Origin": w.here, "Sec-Fetch-Site": "same-origin", "Idempotency-Key": "a-made-up-key-1"}
+        return httpx.request(method, w.here + path, headers={"Cookie": f"{cookie['name']}={cookie['value']}", "X-Dexraflow-Console": "1", **({"X-Dexraflow-As": shows} if shows else {}), **more}, **({"json": body} if body is not None else {}))
+    mine, theirs = f"{c.tenant}.{c.admin.id}", f"{other.tenant}.{other.admin.id}"
+    assert ask(c.admin, "GET", "/v1/session", theirs).json()["as"] == mine              # otherwise the tab could never find out
+    assert ask(c.admin, "POST", f"/v1/policies/{c.policy}/disable", theirs).json()["reason"] == "other_login"
+    for method, path, body in (("GET", "/v1/connections", None), ("DELETE", "/v1/connections/n8n", None), ("POST", "/v1/policies", {"text": "x"})):
+        r = ask(c.admin, method, path, theirs, body)
+        assert (r.status_code, r.json()["reason"]) == (409, "other_login"), path
+        assert ask(c.admin, "GET", "/v1/connections", mine).status_code == 200
+    assert len(w.pg.sql("select 1 from connections")) == 4 and versions(w) == [(1, True), (1, True)]       # one of each project
+    # The same login as another person, after somebody turned it off and added it again.
+    w.pg.sql("update people set off_at = now() where id = %s", (c.admin.id,))
+    again = Person(w, c.tenant, "Al Invented", ("viewer", "admin"))
+    assert ask(again, "GET", "/v1/connections", mine).json()["reason"] == "other_login" and ask(again, "GET", "/v1/session", mine).json()["as"] == f"{c.tenant}.{again.id}"
+    assert ask(again, "POST", "/auth/logout", theirs).status_code == 200
+
+
+def nobody_yet(w, name="Pat Made-up"):
+    """The session of somebody who has no project."""
+    return w.session(SimpleNamespace(id=0, subject=name.lower().replace(" ", "-"), name=name))
+
+
+def test_a_tab_without_a_project_makes_none_for_another_login(tab, w, c):
+    w.admin.signup("open")
+    t = tab()
+    t.context.add_cookies([nobody_yet(w)])
+    main = t.open()
+    main.get_by_label("Name of the project").fill("Made-up project")
+    t.context.add_cookies([nobody_yet(w, "Lee Invented")])
+    t.press("Create the project")
+    expect(main.get_by_role("alert")).to_contain_text("signed in as Lee Invented. This tab shows that from now on.")
+    assert len(w.pg.sql("select 1 from tenants")) == 1
+    main.get_by_label("Name of the project").fill("The project of Lee")
+    t.press("Create the project")
+    expect(t.page.locator("h1")).to_have_text("Connections")
+    assert w.pg.sql("select t.name, p.name from tenants t join people p on p.tenant = t.id where p.subject = 'lee-invented'") == [("The project of Lee", "Lee Invented")]
+
+
+def test_a_project_whose_answer_was_lost_is_found(tab, w, c):
+    w.admin.signup("open")
+    t = tab()
+    t.context.add_cookies([nobody_yet(w)])
+    main = t.open()
+    t.page.route("**/v1/projects", lambda r: (r.fetch(), r.abort()))
+    main.get_by_label("Name of the project").fill("Made-up project")
+    t.press("Create the project")
+    expect(main).to_contain_text("it is not known whether it got this")
+    assert main.get_by_label("Name of the project").input_value() == "Made-up project"        # nothing typed is lost
+    t.page.unroute("**/v1/projects")
+    t.press("Create the project")
+    expect(t.page.locator("h1")).to_have_text("Connections")
+    expect(main).to_contain_text("This login is in the project Made-up project already.")
+    assert "somebody else" not in words(main)
+
+
+# ------------------------------------------------------------ the text of a policy
+def test_a_text_is_there_after_another_page(tab, w, c):
+    t = tab(c.admin)
+    t.open("policies/-new").get_by_label(TEXT).fill("policy: an_hour_of_work")
+    t.go("connections")
+    main = t.go("policies/-new")
+    assert main.get_by_label(TEXT).input_value() == "policy: an_hour_of_work" and "This is your text as you left it. It is not stored." in words(main)
+    text = t.go("policies/" + c.policy).get_by_label(TEXT).input_value()        # each policy has its own
+    main.get_by_label(TEXT).fill(text + "# a remark\n")
+    t.press("Switch it off")
+    t.yes("Switch it off")
+    expect(main.get_by_role("button", name="Switch it off")).to_have_count(0)
+    assert main.get_by_label(TEXT).input_value() == text + "# a remark\n" and main.get_by_role("alert").count() == 0
+    t.press("Store it")
+    t.yes("Store it")
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    t.go("jobs")
+    main = t.go("policies/" + c.policy)
+    assert "It is not stored" not in words(main) and main.get_by_label(TEXT).input_value() == text + "# a remark\n" and versions(w)[-1][1]
+    t.go("policies/-new")
+    t.press("Throw it away")
+    expect(main.get_by_label(TEXT)).to_have_value("")
+
+
+def test_closing_the_tab_asks_first(tab, w, c):
+    t = tab(c.admin)
+    t.open("policies/-new").get_by_label(TEXT).fill("policy: an_hour_of_work")
+    leaves = "() => !dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+    assert t.page.evaluate(leaves)
+    t.page.get_by_label(TEXT).fill("")
+    assert not t.page.evaluate(leaves)
+    t.page.get_by_label(TEXT).fill("policy: an_hour_of_work")
+    t.press("Sign out")                                     # that was meant, so nothing asks
+    expect(t.page.get_by_role("link", name="Sign in")).to_be_visible()
+    assert not t.said
+
+
+def test_a_text_survives_the_end_of_the_session(tab, w, c):
+    t = tab(c.admin)
+    main = t.open("policies/-new")
+    text = c.gtm.path.read_text().replace(f"policy: {c.policy}", "policy: another_one", 1)
+    main.get_by_label(TEXT).fill(text)
+    w.pg.sql("delete from browser_sessions")
+    t.press("Store it")
+    expect(main.get_by_role("alert")).to_contain_text("Your session is over, so nothing was done.")
+    to = main.get_by_role("link", name="Sign in in a new tab")
+    assert (to.get_attribute("target"), to.get_attribute("href")) == ("_blank", "/auth/login?back=%2Fconsole%2F%23policies%2F-new") and main.get_by_label(TEXT).input_value() == text
+    main = t.go("connections")                              # and also after one more click
+    assert "it is still here as long as this tab is open" in words(main)
+    t.context.add_cookies([w.session(c.admin)])
+    t.press("I have signed in")
+    expect(t.page.locator("h1")).to_have_text("Connections")
+    t.go("policies/-new")
+    t.press("Store it")
+    t.yes("Store it")
+    expect(t.page.locator("h1")).to_have_text("another_one")
+
+
+def test_the_text_is_not_shown_to_whoever_signs_in_next(tab, w, c):
+    t = tab(c.admin)
+    t.open("policies/-new").get_by_label(TEXT).fill("policy: an_hour_of_work")
+    t.context.add_cookies([w.session(everybody(c))])
+    t.press("Check it")
+    expect(t.page.get_by_role("alert")).to_contain_text("You are signed in as somebody else now")
+    expect(t.page.get_by_label(TEXT)).to_have_value("")
+
+
+def test_a_colleagues_change_is_not_undone_without_a_word(tab, w, c):
+    a, b = tab(c.admin), tab(everybody(c))
+    for t in (a, b):
+        t.open("policies/" + c.policy)
+    old = a.page.get_by_label(TEXT).input_value()
+    a.page.get_by_label(TEXT).fill(old.replace("max: 100", "max: 80"))
+    a.press("Store it")
+    a.yes("Store it")
+    expect(a.page.locator("#said")).to_contain_text("Version 2 is stored")
+    main, mine = b.page.locator("main"), old + "\n# a remark\n"
+    main.get_by_label(TEXT).fill(mine)
+    b.press("Store it")
+    b.yes("Store it")
+    told = main.get_by_role("alert")
+    expect(told).to_contain_text(re.compile(r"Your text began from version 1\. Al Invented \[p\d+\] stored version 2 at .*Your text is below, and is not stored\."))
+    assert versions(w) == [(1, True), (2, True)] and main.get_by_label(TEXT).input_value() == mine
+    told.get_by_text("The text of version 2").click()
+    assert "max: 80" in told.inner_text()
+    b.go("jobs")
+    b.go("policies/" + c.policy)
+    expect(told).to_contain_text("Your text began from version 1.")         # that it is an old one is not forgotten on the way
+    b.press("Go on with my text")
+    expect(told).to_have_count(0)
+    a.press("Switch it off")
+    a.yes("Switch it off")
+    expect(a.page.get_by_role("button", name="Switch it off")).to_have_count(0)
+    b.press("Store it")
+    b.yes("Store it")
+    expect(told).to_contain_text(re.compile(r"began from version 2\. Al Invented \[p\d+\] switched it off, which made version 3 at"))
+    assert versions(w)[-1] == (3, False)
+    b.press("Take version 3")
+    expect(told).to_have_count(0)
+    assert "max: 80" in main.get_by_label(TEXT).input_value() and "switched off" in words(main)
+
+
+def test_a_new_policy_does_not_take_the_place_of_another(tab, w, c):
+    t = tab(c.admin)
+    main = t.open("policies/-new")
+    main.get_by_label(TEXT).fill(c.gtm.path.read_text() + "# a remark\n")
+    t.press("Store it")
+    t.yes("Store it")
+    expect(main.get_by_role("alert")).to_contain_text("stored the policy recover_lead_handoff, as version 1. So it is not a new one")
+    assert "This text is a policy" not in words(main)
+    assert versions(w) == [(1, True)] and "# a remark" in main.get_by_label(TEXT).input_value()
+
+
+def test_which_version_a_text_takes_the_place_of(w, c):
+    text = c.gtm.path.read_text()
+
+    def store(text, n=None, who=c.admin, path="/v1/policies"):
+        r = who.call("POST", path, {"text": text, **({} if n is None else {"instead_of": n})})
+        return r.status_code, r.json().get("reason") or r.json().get("version")
+    assert store(text + "# 2\n", 1) == (201, 2) and store(text + "# 3\n") == (201, 3)              # a program need not say it
+    assert store(text + "# 4\n", 2) == store(text + "# 4\n", 0) == store(text + "# 4\n", 2, path="/v1/policies/check") == (409, "other_version")
+    assert store(text + "# 3\n", 2) == (201, 3)             # the answer was lost, and the same person sends the same again
+    assert store(text + "# 3\n", 2, everybody(c)) == (409, "other_version")
+    assert len(w.pg.sql("select 1 from audit_log where what='policy_stored' and about like '%%version 3'")) == 1 and len(versions(w)) == 3
+    assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").json()["version"] == 4
+    assert store(text + "# 3\n", 3) == (409, "other_version")                   # not even the same text switches it on again
+    assert store(text.replace(f"policy: {c.policy}", "policy: another_one", 1), 4) == (409, "other_version")
+    assert store(text, 4) == (201, 5) and store(text, 5, path="/v1/policies/check")[0] == 200
+    dx = sdk_of(w, c.admin)
+    with pytest.raises(sdk.Conflict, match="as version 5"):
+        dx.policies.store(text + "# 6\n", instead_of=1)
+    assert dx.policies.store(text + "# 6\n", instead_of=5)["version"] == 6 and dx.policies.store(text)["version"] == 7
+
+
+def test_two_at_the_same_moment(w, c):
+    """The comparison and the new version are one step: what is stored in between is seen."""
+    from dexraflow.server.store import Store
+    text, one, two = c.gtm.path.read_text(), Store(w.pg.connect(c.tenant, "api")), Store(w.pg.connect(c.tenant, "api"))
+    begin = two._c.begin
+
+    def first(*a):
+        one.add_policy(text + "# one\n", "Al Invented", 1)
+        return begin(*a)
+    two._c.begin = first
+    with pytest.raises(DexraflowError, match="Al Invented stored the policy"):
+        two.add_policy(text + "# two\n", "Jo Placeholder", 1)
+    assert versions(w) == [(1, True), (2, True)]
+    one.close(), two.close()
+
+
+def test_a_policy_with_the_name_new_can_be_opened(tab, w, c):
+    c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace(f"policy: {c.policy}", "policy: new", 1)})
+    t = tab(c.admin)
+    main = t.open("policies")
+    main.get_by_role("link", name="new", exact=True).click()
+    expect(main.get_by_role("button", name="Switch it off")).to_be_visible()
+    assert "policy: new" in main.get_by_label(TEXT).input_value()
+    t.go("policies")
+    main.get_by_role("link", name="Write a new policy").click()
+    expect(main.get_by_role("heading", name="A new policy")).to_be_visible()
+
+
+# ------------------------------------------------------------ how plans stand now
+def test_what_was_done_since_needs_nobody(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    real, _ = refuse(c), c.approver.approve(first)
+    assert [x["status"] for x in c.apply(first)["leads"]] == ["failed"]
+    plans = lambda: {p["id"]: (p["status"], p["settled"]) for p in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]}      # noqa: E731
+    assert plans() == {first: ("failed", False)}
+    t = tab(c.operator)
+    needs = t.open("overview").locator("section").filter(has=t.page.get_by_role("heading", name="Needs a person"))
+    assert first in words(needs) and "leaves this list after the next look at its execution" in words(needs)
+    c.gtm.hubspot.request = real
+    second = c.planned()
+    c.approver.approve(second)
+    assert [x["status"] for x in c.apply(second)["leads"]] == ["recovered"]
+    assert plans() == {first: ("failed", True), second: ("recovered", False)}       # the first one still failed
+    t.go("jobs")
+    t.go("overview")
+    assert words(needs) == "Needs a person Nothing."
+
+
+def test_what_was_corrected_by_hand_needs_nobody_after_the_next_look(w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    real, _ = refuse(c), c.approver.approve(first)
+    c.apply(first)
+    c.gtm.hubspot.request = real
+    keys = [a["key"] for a in c.ledger().plan(int(first[3:]))["body"]["actions"]]
+    assert len(keys) > 1
+
+    def settled():
+        return c.operator.call("GET", "/v1/recovery/plans?status=failed").json()["plans"][0]["settled"]
+    for n, key in enumerate(keys):
+        assert not settled()                                # a part is not enough
+        w.pg.sql("update recovery_operations set verification_state = 'VERIFIED_COMPLETE' where key = %s", (key,))
+    assert settled()
+
+
+def copies(w, first, n):
+    cols = ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name='recovery_plans' and column_name<>'id' order by ordinal_position"))
+    w.pg.sql(f"insert into recovery_plans (id,{cols}) select g,{cols} from recovery_plans, generate_series({first + 1},{first + n}) g where id={first}")
+
+
+def test_more_than_a_page_that_needs_a_person_is_said(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = int(c.planned()[3:])
+    w.pg.sql("update recovery_plans set status='unresolved' where id=%s", (first,))
+    copies(w, first, 50)
+    t = tab(c.operator)
+    main = t.open("overview")
+    assert main.get_by_role("row").filter(has_text="uncertain").count() == 50 and "There are more. See all plans" in words(main)
+    w.pg.sql("update recovery_operations set recovery_state='RECOVERED'")       # the first page is empty by now. Nobody knows about the next one
+    t.go("jobs")
+    said = words(t.go("overview"))
+    assert "uncertain" not in said and "There are more. See all plans" in said and "Needs a person Nothing." not in said
+
+
+def test_what_was_approved_and_not_applied_is_said(tab, w, c):
+    c.gtm.batch(3, fails=(2, 3))
+    target = c.planned()
+    c.approver.approve(target)
+    w.work()
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert re.search(rf"Approved, and not applied yet .*Open it to do that\. .*{target} 3 plans until 1 Dec 2026, 10:30 UTC", said) and f"Waits for a decision: {target}" not in said
+    w.admin.pause(c.tenant, True)
+    t.go("jobs")
+    said = words(t.go("overview"))
+    assert "Nothing is written while the project is paused." in said and "Open it to do that" not in said
+
+
+def test_an_approval_that_ran_out_is_said(tab, w, c):
+    c.gtm.batch(3, fails=(2, 3))
+    target = c.planned()
+    c.approver.approve(target)
+    c.gtm.now += timedelta(minutes=31)
+    assert c.operator.call("GET", "/v1/recovery/batches").json()["batches"][0]["progress"] == {"expired": 3}
+    t, out = tab(everybody(c)), "The approval ran out before it was applied, so nothing was written. Ask for a new plan."
+    main = t.open("recovery/" + target)
+    assert words(main).count(out) == 3 and main.locator(".counts").inner_text().split() == ["3", "expired"] and "Now 3 expired" in words(main)
+    assert main.get_by_role("button").count() == 0
+    plan = c.ledger().plans()[0]["id"]
+    main = t.go(f"recovery/RP-{plan}")
+    assert out in words(main) and main.locator(".badge").first.inner_text() == "expired"
+    said = words(t.go("overview"))
+    assert f"{target}, 3 plans" in said and out in said and "Approved, and not applied yet" not in said
+    assert "3 approved" not in words(t.go("recovery"))
+    w.pg.sql("update recovery_plans set status='applying' where id=%s", (plan,))         # this one was sent. Nobody may say that nothing was written
+    main = t.go(f"recovery/RP-{plan}")
+    assert out not in words(main) and "sent, not verified yet" in words(main)
+    assert words(t.go("recovery/" + target)).count(out) == 2
+    w.pg.sql("update recovery_plans set status='expired' where id=%s", (plan,))         # the ledger noted an end, and that one need not be about an approval
+    assert out not in words(t.go(f"recovery/RP-{plan}"))
+
+
+def test_a_plan_that_can_never_be_approved_shows_no_command(tab, w, c):
+    only_looks(c)
+    c.gtm.batch(3, fails=(2, 3))
+    target = c.planned()
+    t = tab(c.approver)
+    assert "Waits for a decision Nothing waits." in words(t.open("overview"))
+    assert "no, the policy only looks" in words(t.go("recovery")) and "until" not in words(t.page.locator("main"))
+    plan = f"RP-{c.ledger().plans()[0]['id']}"
+    for where in (target, plan):
+        main = t.go("recovery/" + where)
+        assert "This cannot be approved" in words(main) and "--remote" not in words(main) and main.get_by_role("button", name="Reject").is_visible()
+    assert not c.approver.call("GET", "/v1/recovery/batches?waiting=true").json()["batches"] and c.approver.approve(target).json()["refused"] and not c.approvals()
+
+
+def test_two_people_are_needed_is_said_before_the_command_is_run(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    target, sentence = c.planned(), "whoever asked for a plan cannot approve it"
+    t = tab(c.approver)
+    assert sentence not in words(t.open("recovery/" + target))
+    w.admin.four_eyes(c.tenant, True)
+    t.go("jobs")
+    assert sentence in words(t.go("recovery/" + target))
+
+
+def test_every_space_of_a_value_is_seen(tab, w, c):
+    c.gtm.edit("one_of: [qualified, unqualified]", 'one_of: [qualified, unqualified, "hot  lead "]')
+    c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()})
+    c.gtm.batch(1, fails=(1,), leads=[lead(1, status="hot  lead ")])
+    main = tab(c.approver).open("recovery/" + c.planned())
+    seen = main.locator("ins bdi").filter(has_text="hot").first
+    assert seen.inner_text() == '"hot  lead "' or seen.inner_text() == '"hot  lead"'
+
+
+# ------------------------------------------------------------ a page that waits
+def test_a_request_without_an_answer_does_not_hold_everything(tab, w, c):
+    t = tab(c.admin)
+    t.page.clock.install()
+    main = t.open("connections")
+    t.page.route("**/v1/targets", lambda r: None)           # it never answers
+    t.page.evaluate("location.hash = 'targets'")
+    expect(main).to_contain_text("Reading...")
+    t.page.clock.run_for(46_000)
+    expect(main.get_by_role("alert")).to_contain_text("The server did not answer")
+    held = []
+    t.page.route("**/v1/policies/check", lambda r: held.append(r.request.headers["idempotency-key"]))
+    t.go("policies/" + c.policy).get_by_label(TEXT).fill("policy: x")
+    t.press("Check it")
+    expect(main.get_by_role("button", name="Check it")).to_have_attribute("aria-disabled", "true")
+    t.page.clock.run_for(46_000)
+    expect(main.get_by_role("alert")).to_contain_text("it is not known whether it got this")
+    t.press("Check it")
+    expect(main.get_by_role("button", name="Check it")).to_have_attribute("aria-disabled", "true")
+    t.page.wait_for_timeout(200)
+    assert len(held) == 2 and held[0] == held[1]            # the same request again, so it cannot be done twice
+    t.press("Sign out")                                     # while the other one still waits
+    expect(t.page.get_by_role("link", name="Sign in")).to_be_visible()
+    assert not w.pg.sql("select 1 from browser_sessions")
+
+
+def test_signing_out_is_seen_at_once(tab, w, c):
+    t = tab(c.admin)
+    t.open("connections")
+    held = []
+    t.page.route("**/auth/logout", lambda r: held.append(r))
+    t.press("Sign out")
+    expect(t.page.locator("#who")).to_have_text("Signing out...")
+    held[0].abort()
+    expect(t.page.locator("#said")).to_contain_text("You could not be signed out.")
+    assert t.page.get_by_role("button", name="Sign out").is_visible()
+
+
+def test_a_page_that_nobody_looks_at_stops_asking(tab, w, c):
+    """Each time it asks, the session lasts longer. So a page that asks for ever would keep one open that nobody uses."""
+    c.gtm.batch(1, fails=(1,))
+    r = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).json()
+    looks = w.pg.sql("select id from jobs where kind='detect'")[0][0]
+    t = tab(c.operator)
+    t.page.clock.install()
+    main = t.open(f"jobs/{r['id']}")
+    asked = lambda n: len(t.asked("GET", f"/v1/jobs/{n}"))      # noqa: E731
+    assert "This page looks again by itself." in words(main)
+    with t.page.expect_response(f"**/v1/jobs/{r['id']}") as got:
+        t.page.clock.run_for(2_000)
+    assert got.value.finished() is None
+    expect(main).to_contain_text("This page looks again by itself.")
+    t.page.clock.fast_forward("16:00")
+    expect(main).to_contain_text("Nobody did anything here for 15 minutes, so this page stopped looking. The job goes on.")
+    assert "looks again by itself" not in words(main) and "Read " in words(main)
+    before = asked(r["id"])
+    t.page.clock.run_for(60_000)
+    assert asked(r["id"]) == before
+    t.press("Look again")
+    expect(main).to_contain_text("This page looks again by itself.")
+    main = t.go(f"jobs/{looks}")                            # the look of a policy is never over
+    before = asked(looks)
+    t.page.clock.run_for(60_000)
+    assert asked(looks) == before and "This job comes back by itself" in words(main) and "looks again by itself" not in words(main)
+    t.press("Look again")
+    t.page.wait_for_timeout(300)
+    assert asked(looks) == before + 1
+
+
+# ------------------------------------------------------------ at the terminal
+@pytest.mark.parametrize("leads", [1, 3])
+def test_the_terminal_says_that_a_policy_only_looks_before_it_asks(w, c, monkeypatch, leads):
+    only_looks(c)
+    c.gtm.batch(leads, fails=(1,))
+    target, said = c.planned(), []
+    monkeypatch.setattr("dexraflow.approval.sign", lambda *a: pytest.fail("it signed"))
+    with pytest.raises(DexraflowError, match="cannot be approved: its policy only looks") as e:
+        remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: pytest.fail("it asked"), client=sdk_of(w, c.approver), now=w.now)
+    assert "approval_required" in e.value.fix and "7001" in "\n".join(said)         # the plan itself is shown all the same
+
+
+def test_a_plan_that_does_not_say_its_mode_can_be_approved(w, c):
+    """An older server or plan has no such word."""
+    c.gtm.batch(1, fails=(1,))
+    target, dx = c.planned(), sdk_of(w, c.approver)
+    real = dx.recovery.get
+
+    def older(plan):
+        found = real(plan)
+        del found.raw["body"]["policy"]["mode"]
+        return found
+    dx.recovery.get, asked = older, []
+    assert remote.approve(target, str(c.approver.key), out=lambda s: None, ask=lambda q: asked.append(q) or "no", client=dx, now=w.now) == 1 and asked

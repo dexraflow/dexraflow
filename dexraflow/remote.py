@@ -236,6 +236,8 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         out(f"  at the {text(where[1])} server {text(where[0])}")
     if not waiting:
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
+    if any(p["body"]["policy"].get("mode", "approval_required") != "approval_required" for p in waiting):       # an older plan does not say it
+        raise DexraflowError("DX303", f"{target} cannot be approved: its policy only looks (read_only)", "Nothing was signed.", fix="Have an admin set `mode: approval_required` in the policy. Then ask for a new plan.", reason="policy_read_only")
     minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))
     out("")
     if ask(f"Approve exactly this, as {called}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:

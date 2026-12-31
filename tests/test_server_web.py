@@ -495,12 +495,12 @@ def test_healthz_says_only_that_it_runs(w, c, monkeypatch):
 
 
 def test_healthz_answers_when_every_thread_is_taken(w, c, shared):
-    mine = {"Authorization": f"Bearer {c.operator.token()}"}
-    assert shared.get("/v1/me", headers=mine).status_code == 200
+    mine = [{"Authorization": f"Bearer {x.operator.token()}"} for x in (c, w.ready("Another"), w.ready("A third"))]        # one alone may not have so many here
+    assert [shared.get("/v1/me", headers=x).status_code for x in mine] == [200] * 3
     hangs, inside = threading.Event(), threading.Semaphore(0)
     w.settings.ready = lambda: (inside.release(), hangs.wait(20))[2:]
     with concurrent.futures.ThreadPoolExecutor(46) as pool:
-        others = [pool.submit(shared.get, "/v1/login", headers=mine) for _ in range(45)]
+        others = [pool.submit(shared.get, "/v1/login", headers=mine[i % 3]) for i in range(45)]
         try:
             assert all(inside.acquire(timeout=10) for _ in range(40))          # as many threads as there are
             assert pool.submit(shared.get, "/healthz").result(5).status_code == 200
@@ -629,12 +629,16 @@ def test_a_customer_is_served_while_strangers_flood(w, c, connections, shared):
         one = flood(w, invented, lambda i: "192.0.2.1", 300)
         # new here, and while only one address floods, a stranger from elsewhere gets in too
         new = shared.get("/v1/me", headers={"Authorization": f"Bearer {other.operator.token()}", "made-up-sender": "198.51.100.8"}).status_code
+        began = time.monotonic()
         many = flood(w, invented, lambda i: f"10.0.{i // 250}.{i % 250}", 900)
+        seconds = time.monotonic() - began
     finally:
         end.set()
         t.join()
     assert set(codes) == {200} and len(codes) > 5 and max(took) < 3, (codes, max(took))
-    assert one.count(429) > 200 and new == 200 and many.count(429) > 200, (one.count(401), many.count(401))
+    # Each login that is refused counts as WRONG requests, and with each second there is room for a few more: on a busy computer this takes longer
+    assert one.count(429) > 200 and new == 200 and many.count(401) <= web.SENDERS / web.WRONG * (1 + (seconds + 1) / 60) + web.AT_ONCE, (one.count(401), many.count(401), seconds)
+    assert many.count(429) + many.count(401) == 900
     assert connections[0] <= web.AT_ONCE + 1            # those of strangers, and the one of the customer
 
 
@@ -784,28 +788,40 @@ def test_how_many_requests_of_strangers_are_here_at_once():
     come("one")
 
 
-def test_how_many_requests_of_one_customer_arrive_at_once(w, c, monkeypatch):
-    door, held = web.Door(), []
-
-    def come(tenant):
-        held.append(door.reading(tenant))
-        held[-1].__enter__()
-    for i in range(web.ALL_READS):
-        come(i // web.READS)
-        if i + 1 == web.READS:
-            with pytest.raises(DexraflowError, match="at the same time"):
-                come(0)
-            held.pop()
-    with pytest.raises(DexraflowError, match="at the same time"):
-        come(-1)
-    held.pop()
+def test_how_many_requests_of_one_customer_are_here_at_once(w, c, monkeypatch):
+    door = web.Door()
+    held = [door.customer(1) for _ in range(web.HERE)] + [door.customer(2)]
+    for x in held:
+        x.__enter__()
+    with pytest.raises(DexraflowError, match="at the same time"), door.customer(1):
+        pass
     for x in held:
         x.__exit__(None, None, None)
-    assert not door._reads
+    assert not door._customers
     assert c.operator.call("GET", "/v1/me").status_code == 200
-    monkeypatch.setattr(web, "READS", 0)
-    assert c.operator.call("GET", "/v1/me").status_code == 200           # it sends nothing, so nobody waits for it
-    r = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    monkeypatch.setattr(web, "HERE", 0)
+    r = c.operator.call("GET", "/v1/me")
+    assert (r.status_code, r.json()["reason"], r.json()["retryable"]) == (429, "too_many_requests", True)
+
+
+@pytest.mark.parametrize("known, most", [(True, web.ALL_READS), (False, web.READS)])
+def test_who_sends_slowly_keeps_out_only_others_who_send(w, c, monkeypatch, known, most):
+    door = web.Door()
+    held = [door.reading(known) for _ in range(most)] + [door.reading(not known)]
+    for x in held:
+        x.__enter__()
+    with pytest.raises(DexraflowError, match="Too many"), door.reading(known):
+        pass
+    with door.guest("somebody whose request is whole"), door.customer(1):
+        pass
+    for x in held:
+        x.__exit__(None, None, None)
+    assert set(door._reads.values()) == {0}
+    assert c.operator.call("GET", "/v1/me").status_code == 200
+    monkeypatch.setattr(web, "ALL_READS" if known else "READS", 0)
+    ask = c.operator.call if known else lambda way, path, body=None: TestClient(api.create(w.settings)).request(way, path, json=body)
+    assert ask("GET", "/v1/me").status_code == (200 if known else 401)              # it sends nothing, so nobody waits for it
+    r = ask("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
     assert (r.status_code, r.json()["reason"], r.json()["retryable"]) == (429, "too_many_requests", True)
 
 

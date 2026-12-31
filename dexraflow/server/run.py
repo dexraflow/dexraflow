@@ -5,6 +5,7 @@ API wants to know under which name people reach it and who stands in front of it
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import os
@@ -13,6 +14,7 @@ import signal
 import threading
 import time
 from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,7 @@ from .vault import Opener, Sealer
 MOST_REQUESTS, MOST_RESTING = 300, 300
 # uvicorn's own limit, over every connection. Above it /healthz is refused too, and a load balancer would have the API replaced in the middle of a flood. So requests alone never reach it
 MOST_CONNECTIONS = 900
+SENDING = 20                             # seconds that somebody may take to read an answer
 HUBSPOT_WAIT = 3                         # seconds until HubSpot is asked again, at most, while somebody waits at their browser
 # Seconds. A load balancer keeps a connection that rests for 60: were it closed here first, a request that comes in that moment would get a 502
 KEEP_ALIVE, KEEP_ALIVE_HERE = 75, 5
@@ -156,16 +159,19 @@ class Named:
     an address that is made from the Host header would lead to them. A load balancer asks for /healthz by number.
 
     And nobody can fill the connections, which all customers share. Above MOST_REQUESTS a request is refused, except /healthz. An answer closes its
-    connection when the request did not arrive whole, because nobody would end that one, and when MOST_RESTING others wait for their next request."""
+    connection when the request did not arrive whole, because nobody would end that one, and when MOST_RESTING others wait for their next request.
+    And whoever does not read an answer within SENDING is cut off. Until it is out, the request counts for its sender (`web.UNTIL_SENT`)."""
 
     def __init__(self, app: Any, hosts: frozenset[str] | None):
-        self.app, self.hosts = app, hosts
+        from .web import UNTIL_SENT
+        self.app, self.hosts, self.until_sent = app, hosts, UNTIL_SENT
         self._here = 0
         self._resting: OrderedDict[Any, float] = OrderedDict()       # the other end of a connection -> when it was answered. One that was closed there counts until its time is over
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        send = _in_time(send)
         if scope["path"] != "/healthz":
             said = [v.decode("latin-1").lower() for k, v in scope["headers"] if k == b"host"]
             if self.hosts is not None and (len(said) != 1 or said[0] not in self.hosts):
@@ -193,7 +199,8 @@ class Named:
             await send(message)
         self._here += 1
         try:
-            await self.app(scope, read, answer)
+            with ExitStack() as here:
+                await self.app({**scope, self.until_sent: here}, read, answer)
         finally:
             self._here -= 1
 
@@ -202,6 +209,24 @@ class Named:
         again = [(b"retry-after", b"2")] if status == 503 else []
         await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/problem+json"), (b"cache-control", b"no-store"), (b"content-length", str(len(body)).encode()), (b"connection", b"close"), *again]})
         await send({"type": "http.response.body", "body": body})
+
+
+def _in_time(send: Any) -> Any:
+    """The whole answer has SENDING seconds. After that the connection is cut: to close it would wait for whoever does not read."""
+    end, gone = 0.0, False
+
+    async def one(message: Any) -> None:
+        nonlocal end, gone
+        if gone:
+            return
+        end = end or time.monotonic() + SENDING
+        try:
+            await asyncio.wait_for(send(message), max(0.0, end - time.monotonic()) or 0.001)
+        except asyncio.TimeoutError:
+            gone = True
+            if cut := getattr(getattr(getattr(send, "__self__", None), "transport", None), "abort", None):      # uvicorn has no other way to say this. Without it the answer ends here, and uvicorn closes
+                cut()
+    return one
 
 
 def _way_out(where: str) -> None:

@@ -314,6 +314,38 @@ def test_in_a_flood_the_health_check_still_gets_its_answer(monkeypatch, tmp_path
         live.close()
 
 
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+@pytest.mark.parametrize("known", [True, False])
+def test_who_does_not_read_an_answer_is_cut_off(monkeypatch, tmp_path, many_files, known):
+    """Whole requests, sent in one go on each connection, and nobody reads what comes back. They count for their sender until the answer is out."""
+    from dexraflow.server import web
+    monkeypatch.setattr(run, "SENDING", 2)
+    pg = Server()
+    try:
+        a = admin.Admin(pg.owner, pg.schema)
+        keys = [a.add_key(t, a.add_person(t, ISSUER, f"al-{t}", "Al Invented", ["viewer"]), "a program", ["viewer"]) for t in (pg.tenant(), pg.tenant("Another customer"))]
+        began = settings_of_the_api(monkeypatch, tmp_path, pg.api, pg.schema)
+        given(monkeypatch, public_url=PUBLIC, proxies="127.0.0.1/32")
+        assert run.api(8710, False) == 0
+        front, live = began[0][0], Live(*began[0])
+        try:
+            assert [live.ask("/v1/me", k) for k in keys] == ["200", "200"]
+            for _ in range(web.HERE // 2):
+                c = socket.socket()
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+                c.connect(("127.0.0.1", live.port))
+                live.held.append(c)
+                one = "GET /v1/openapi.json HTTP/1.1\r\nHost: dexraflow.example.com\r\nX-Forwarded-For: 198.51.100.7\r\n" + (f"Authorization: Bearer {keys[0]}\r\n" if known else "")
+                c.sendall(f"{one}\r\n".encode() * 20)
+            assert until(lambda: front._here >= web.HERE // 2)
+            assert live.open() >= web.HERE // 2 and [live.ask("/v1/me", keys[1]), live.ask("/healthz")] == ["200", "200"]
+            assert until(lambda: front._here == 0 and live.open() == 0, 15), (front._here, live.open())      # nobody closed them on the other side
+        finally:
+            live.close()
+    finally:
+        pg.drop()
+
+
 def test_the_limits_fit_into_each_other():
     from dexraflow.server import web
     assert web.ALL_HERE + web.ALL_READS < run.MOST_REQUESTS and run.MOST_REQUESTS + run.MOST_RESTING < run.MOST_CONNECTIONS

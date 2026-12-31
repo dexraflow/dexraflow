@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterator, Literal
@@ -43,7 +43,7 @@ from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
 from .views import batch_view, ends_at, leads_view, plan_view, settled
-from .web import FOR_PEOPLE, SENDER, SENDERS, WRONG, Door, origin_of, page, sender
+from .web import FOR_PEOPLE, SENDER, SENDERS, UNTIL_SENT, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
 BODY, POLICY = 256 * 1024, 64 * 1024     # bytes
@@ -263,6 +263,8 @@ def create(settings: Settings) -> FastAPI:
     async def around(request: Request, call: Any) -> Any:
         request.state.id, request.state.refused, request.state.counted, who = f"req_{uuid.uuid4().hex[:16]}", False, False, sender(request, settings.proxies)
         request.state.sender = who
+        sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
+        here = request.scope.get(UNTIL_SENT) or ExitStack()          # left when the answer is out, which `run.Named` sees. The answer of `call` only begins then
         try:
             if request.url.path == "/healthz":              # it only says that the program runs, so it neither waits nor reads what was sent
                 request._body = b""
@@ -271,11 +273,11 @@ def create(settings: Settings) -> FastAPI:
                 if settings.too_many(tenant):
                     raise too_often()
                 request.state.counted = True
-                sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
-                answer = await ready(request, call, reading=door.reading(tenant) if sends else None)
+                here.enter_context(door.customer(tenant))
+                answer = await ready(request, call, reading=door.reading(True) if sends else None)
             else:
-                with door.guest(who):
-                    answer = await ready(request, call, door)
+                here.enter_context(door.guest(who))
+                answer = await ready(request, call, door, door.reading(False) if sends else None)
             if request.state.refused:                       # a login that was not one had the database asked for nothing
                 door.charge(who, WRONG - 1)
         except DexraflowError as e:
@@ -286,6 +288,8 @@ def create(settings: Settings) -> FastAPI:
             at = traceback.extract_tb(e.__traceback__)[-1]
             log.error("%s: %s at %s:%s", request.state.id, type(e).__name__, at.filename.rsplit("/", 1)[-1], at.lineno)
             answer = problem(DexraflowError("DX901", "Dexraflow hit a problem of its own", fix="Try again. If it stays, write to Dexraflow with the request_id."), request)
+        if UNTIL_SENT not in request.scope:
+            here.close()
         answer.headers["X-Request-Id"] = request.state.id
         answer.headers["Cache-Control"] = "no-store"
         return answer

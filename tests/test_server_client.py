@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import requests  # noqa: E402
+from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import ISSUER, ServerWorld  # noqa: E402
 
@@ -225,3 +226,107 @@ def test_the_sdk_knows_every_address_of_the_api(w):
     source = inspect.getsource(sdk) + inspect.getsource(remote)
     missing = [p for p in w.client.app.openapi()["paths"] if p != "/v1/executions/events" and p.replace("/v1/recovery/plans/{target}", "").replace("/v1/recovery/batches/{target}", "").split("{")[0].rstrip("/") not in source]
     assert not missing, missing
+
+
+# ------------------------------------------------------------ what a program can rely on
+def test_a_cancelled_look_does_not_seem_to_have_found_nothing(w, c):
+    c.gtm.batch(3, fails=(2, 3))
+    dx = program(w, c)
+    for start in (dx.recovery.plan, dx.recovery.inspect):
+        job = start(policy=c.policy, execution="7001")
+        dx.jobs.get(job.id).cancel()                        # by somebody else
+        with pytest.raises(sdk.Cancelled, match="cancelled it") as e:
+            job.wait(timeout=5)
+        assert e.value.reason == "cancelled" and job.status == "cancelled"
+    job = dx.recovery.plan(policy=c.policy, execution="7001")
+    w.admin.turn_off(c.tenant, c.operator.id)               # and nobody cancelled this one
+    w.work()
+    with pytest.raises(sdk.Cancelled, match="was turned off"):
+        person(w, c.approver).jobs.get(job.id).wait(timeout=5)
+
+
+def test_a_cancelled_apply_still_says_how_each_lead_stands(w, c):
+    c.gtm.batch(2, fails=(2,))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200
+    job = program(w, c).recovery.apply(target).cancel()
+    done = job.wait(timeout=5)
+    assert job.status == "cancelled" and not done.all_good and {x.status for x in done.leads} <= {"approved", "complete"} and not c.gtm.hubspot.writes
+
+
+def test_a_rejection_whose_answer_was_lost_is_no_conflict(w, c):
+    c.gtm.batch(2, fails=(2,))
+    target, wire = c.planned(), Wire(w)
+    dx, wire.lose = Dexraflow(HERE, token=c.approver.token(), session=wire, sleep=lambda s: None), 1
+    assert {p["status"] for p in dx.recovery.reject(target, "no")["plans"]} == {"rejected"}
+    assert [s[3] for s in wire.sent] == [200, 200] and len({s[2] for s in wire.sent}) == 1
+    with pytest.raises(sdk.Conflict) as e:                  # a new request is another matter: nothing was left to reject
+        dx.recovery.reject(target, "no")
+    assert e.value.reason == "closed"
+
+
+@pytest.fixture
+def silent():
+    """A server on this computer that notes what it is sent. While `wait` is set, it does not answer."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            server.seen.append(self.headers.get("Authorization"))
+            server.wait and server.end.wait(20)
+            said = b'{"id": 1, "kind": "plan", "status": "running", "result": null}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(said)))
+            self.end_headers()
+            self.wfile.write(said)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads, server.seen, server.wait, server.end = True, [], False, threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.end.set()
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_key_that_is_given_is_what_is_sent(silent, tmp_path, monkeypatch):
+    key, here = "dxk_1_1_" + "a" * 43, f"http://127.0.0.1:{silent.server_port}"
+    (tmp_path / "netrc").write_text("default login someone password made-up\n")
+    monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
+    Dexraflow(here, api_key=key + "\n").me()                # as it is read from a file
+    assert silent.seen == [f"Bearer {key}"]
+    for bad in (key[:20] + "\n" + key[20:], key + "\u20ac"):
+        with pytest.raises(DexraflowError) as e:
+            Dexraflow(here, api_key=bad).me()
+        assert key[:20] not in str(e.value) and len(silent.seen) == 1
+    with pytest.raises(DexraflowError):                     # this server is no login service. It was asked without the password
+        remote.login(here, out=lambda s: None)
+    assert silent.seen[1:] == [None]
+
+
+def test_waiting_ends_when_it_should_with_a_silent_server(silent, monkeypatch):
+    import time
+    monkeypatch.setattr(sdk, "AT_LEAST", 0.2, raising=False)
+    job = Dexraflow(f"http://127.0.0.1:{silent.server_port}", api_key="dxk_1_1_" + "a" * 43, timeout=1).jobs.get(1)
+    silent.wait, begun = True, time.monotonic()
+    with pytest.raises(sdk.TookTooLong):
+        job.wait(timeout=1.5)
+    assert time.monotonic() - begun < 4
+
+
+def test_a_large_batch_does_not_hide_that_another_one_waits(w):
+    c = w.ready(size=300)
+    c.gtm.batch(2, fails=(2,))
+    first = c.planned()
+    c.gtm.batch(eid="7002", leads=[lead(i) for i in range(11, 221)], fails=tuple(range(1, 211)), wrote=[])       # more than one page of plans
+    second = c.planned("7002")
+    assert program(w, c).recovery.waiting() == [second, first]
+
+
+def test_what_the_tests_of_the_server_import_is_installed_with_them():
+    """`fastapi` does not bring what its test client needs, and says so only when a test runs."""
+    from pathlib import Path
+    dev = next(x for x in (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8").splitlines() if x.startswith("dev = "))
+    assert '"httpx' in dev

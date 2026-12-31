@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import requests
 
 from . import approval, ui
-from .client import Dexraflow
+from .client import Dexraflow, own_session
 from .errors import DexraflowError, hide
 from .recovery import ledger as L
 from .recovery.cli import STANDS_AT, batch_proposal, proposal
@@ -63,7 +63,7 @@ def _secure(url: str) -> str:
 
 def login(server: str, out: Out = print, session: Any = None, sleep: Callable[[float], None] = time.sleep) -> int:
     """The login service shows a page in the browser, there the person confirms a short code (RFC 8628). Dexraflow never sees a password."""
-    s = session or requests.Session()
+    s = session or own_session()
     server = _secure(server.rstrip("/"))
 
     def ask(method: str, url: str, **kw: Any) -> dict:

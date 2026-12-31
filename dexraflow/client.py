@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from .errors import DexraflowError, hide
 GOOD = ("recovered", "not_needed", "complete")
 OVER = ("finished", "failed", "cancelled")
 TRIES, LONGEST = 5, 30.0
+AT_LEAST = 5.0                           # seconds for one answer, however little time is left: a short wait is still one whole look
 T = TypeVar("T")
 
 
@@ -72,6 +74,10 @@ class Unavailable(ApiError):
 
 
 KINDS: dict[int, type[ApiError]] = {400: NotReadable, 401: NotSignedIn, 403: NotAllowed, 404: NotFound, 409: Conflict, 413: NotReadable, 422: Invalid, 429: TooMany}
+
+
+class Cancelled(ApiError):
+    """Somebody cancelled the job, or whoever started it was turned off, before it was done. So nobody knows what it would have found."""
 
 
 class TookTooLong(DexraflowError):
@@ -171,7 +177,10 @@ class Job(Generic[T]):
         return str(self.raw["status"])
 
     def refresh(self) -> "Job[T]":
-        self.raw = self._client._get(f"/v1/jobs/{self.id}")
+        return self._look(None)
+
+    def _look(self, end: float | None) -> "Job[T]":
+        self.raw = self._client._send("GET", f"/v1/jobs/{self.id}", again=True, end=end)
         return self
 
     def cancel(self) -> "Job[T]":
@@ -180,10 +189,10 @@ class Job(Generic[T]):
         return self
 
     def wait(self, timeout: float = 600, tell: Callable[[dict], None] = lambda job: None) -> T:
-        """What it became. A failed job is an error. For `apply`, each lead has its own `status`."""
+        """What it became. A failed job is an error, and so is a look or a plan that was cancelled. For `apply`, each lead has its own `status`."""
         end, pause = time.monotonic() + timeout, 0.5
         while True:
-            self.refresh()
+            self._look(end)
             tell(self.raw)
             if self.status in OVER:
                 break
@@ -194,6 +203,9 @@ class Job(Generic[T]):
         if self.status == "failed":
             r = self.raw["result"] or {}
             raise ApiError({"code": r.get("code"), "detail": r.get("why"), "reason": r.get("reason"), "fix": r.get("fix")}, 200)
+        if self.status == "cancelled" and self.raw.get("kind") in ("inspect", "plan"):        # empty would mean: looked, and nothing is to be done
+            why = (self.raw["result"] or {}).get("why") or f"{self.raw.get('stop_asked_by') or 'somebody'} cancelled it"
+            raise Cancelled({"code": "DX602", "detail": f"Job {self.id} ended before it was done: {why}", "reason": "cancelled", "fix": "Ask again."}, 200)
         return self._read(self.raw)
 
 
@@ -236,7 +248,13 @@ class Recovery:
 
     def waiting(self) -> list[str]:
         """What a person can approve now: batches once, and single plans. Also what was found without anybody asking."""
-        return [*dict.fromkeys(p["batch"] or p["id"] for p in self.list("awaiting_approval"))]
+        found, before = dict[str, None](), None
+        while True:                             # page after page: one batch can have more plans than a page
+            page = self._c._get("/v1/recovery/plans", status="awaiting_approval", **({"before": before} if before else {}))
+            found.update(dict.fromkeys(p["batch"] or p["id"] for p in page["plans"]))
+            before = page["next"]
+            if not before:
+                return list(found)
 
     def approve(self, target: str, statement: str, signature: str) -> dict[str, Any]:
         """Only with the login of a person, and what they signed on their own computer: `dexraflow recovery approve RB-7 --remote`."""
@@ -304,6 +322,13 @@ class Connections:
         return self._c._send("DELETE", f"/v1/connections/{quote(service, safe='')}")
 
 
+def own_session() -> requests.Session:
+    """Without this, a password in ~/.netrc would be sent in place of the key. A proxy and certificates from the environment still count."""
+    s = requests.Session()
+    s.auth = lambda request: request
+    return s
+
+
 class Dexraflow:
     """`api_key` is a program's key, `token` the login of a person. Without either, DEXRAFLOW_API_KEY."""
 
@@ -312,10 +337,12 @@ class Dexraflow:
         parts = urlsplit(self.server)
         if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")) or not parts.hostname or "@" in parts.netloc or parts.query:
             raise DexraflowError("DX102", "The server's address must start with https://", fix="Give it as the first value, or set DEXRAFLOW_SERVER.")
-        key = token or api_key or os.environ.get("DEXRAFLOW_API_KEY", "")
+        key = (token or api_key or os.environ.get("DEXRAFLOW_API_KEY", "")).strip()          # one that was read from a file has a line break
         if not key:
             raise DexraflowError("DX102", "No API key", fix="Give `api_key`, or set DEXRAFLOW_API_KEY.")
-        self._key, self._s, self._timeout, self._sleep = hide(key), session or requests.Session(), timeout, sleep
+        if not re.fullmatch(r"[!-~]+", key):      # `requests` would show all of it in its own error
+            raise DexraflowError("DX102", "The API key has characters that do not belong in a key", fix="Copy it again.")
+        self._key, self._s, self._timeout, self._sleep = hide(key), session or own_session(), timeout, sleep
         self.recovery, self.jobs, self.policies, self.connections = Recovery(self), Jobs(self), Policies(self), Connections(self)
 
     def me(self) -> dict[str, Any]:
@@ -334,13 +361,20 @@ class Dexraflow:
         """With a key of its own, which stays the same when an answer is lost: so it is one job, however often it is sent."""
         return self._send("POST", path, body, again=True, headers={"Idempotency-Key": uuid.uuid4().hex})
 
-    def _send(self, method: str, path: str, body: Any = None, query: dict | None = None, again: bool = False, headers: dict | None = None) -> dict:
+    def _send(self, method: str, path: str, body: Any = None, query: dict | None = None, again: bool = False, headers: dict | None = None, end: float | None = None) -> dict:
+        def too_late(pause: float) -> TookTooLong | None:
+            if end is None or time.monotonic() + pause <= end:
+                return None
+            return TookTooLong("DX602", "The Dexraflow server did not say in time how the job stands", "", "The job goes on. Ask again later.", "took_too_long")
         for left in reversed(range(TRIES if again else 1)):
+            timeout = self._timeout if end is None else min(self._timeout, max(AT_LEAST, end - time.monotonic()))
             pause = min(LONGEST, 0.5 * 2 ** (TRIES - left)) * (0.5 + random.random() / 2)
             try:
-                r = self._s.request(method, self.server + path, json=body, params=query or None, timeout=self._timeout, allow_redirects=False,
+                r = self._s.request(method, self.server + path, json=body, params=query or None, timeout=timeout, allow_redirects=False,
                                     headers={"Authorization": f"Bearer {self._key}", "Accept": "application/json", **(headers or {})})
             except requests.RequestException as e:
+                if late := too_late(pause):
+                    raise late from e
                 if left:
                     self._sleep(pause)
                     continue
@@ -356,6 +390,8 @@ class Dexraflow:
                     pause = max(pause, min(LONGEST, float(r.headers.get("Retry-After", 0))))
                 except ValueError:
                     pass
+                if late := too_late(pause):
+                    raise late
                 self._sleep(pause)
                 continue
             raise KINDS.get(r.status_code, Unavailable if r.status_code >= 500 else ApiError)(said if isinstance(said, dict) else {}, r.status_code)

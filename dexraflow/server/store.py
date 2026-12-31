@@ -67,13 +67,17 @@ class Store:
         rows = self._rows("select id, name, digest, enabled, body from policy_versions where name=? order by id desc limit 1", (name,))
         return dict(zip(("version", "name", "digest", "enabled", "body"), rows[0])) if rows else None
 
-    def usable_policy(self, name: str) -> policies.Policy:
+    def policy_in_use(self, name: str) -> dict:
+        """As it is stored. To read it takes longer, and is the worker's work."""
         found = self.policy(name)
         if not found:
             raise DexraflowError("DX602", f"There is no policy {name}", reason="not_found")
         if not found["enabled"]:
             raise DexraflowError("DX602", f"The policy {name} is switched off", fix="Send it again to switch it on.", reason="policy_off")
-        return policies.parse(found["body"], "")
+        return found
+
+    def usable_policy(self, name: str) -> policies.Policy:
+        return policies.parse(self.policy_in_use(name)["body"], "")
 
     def add_policy(self, body: str, by: str) -> dict:
         """A new version, and with it the job that looks for failed executions. One is never there without the other: a policy that is
@@ -121,10 +125,11 @@ class Store:
                 run("insert into connections (service, address, account, sealed, by_whom) values (?,?,?,?,?)", (service, address, account, sealed, by))
         self._together(put)
 
-    def confirm(self, service: str, at: Any) -> None:
-        """For the worker: the key opened the account. From now on it is this customer's."""
+    def confirm(self, service: str, at: Any) -> bool:
+        """For the worker: the key opened the account. From now on it is this customer's. False when that connection is not there any more:
+        it was exchanged or removed in the meantime, so nobody knows whose the account is."""
         try:
-            self._write("update connections set confirmed_at=clock_timestamp() where service=? and created_at=?", (service, at))
+            return bool(self._write("update connections set confirmed_at=clock_timestamp() where service=? and created_at=?", (service, at)))
         except psycopg2.errors.UniqueViolation as e:
             raise DexraflowError("DX602", f"This {service} account cannot be used here", "An account belongs to one customer of this server.", "Write to Dexraflow if it is yours.",
                                  reason="account_taken") from e

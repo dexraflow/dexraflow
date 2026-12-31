@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterator
 import psycopg2
 
 from ..errors import DexraflowError
+from ..recovery import ledger as L
 from ..recovery.ledger import Ledger
 from ..util import utcnow
 from .db import Connection
@@ -79,6 +80,14 @@ class PostgresLedger(Ledger):
         row = self._read("select detail from recovery_events where plan_id=? and event='plan_created' and job is not null order by id limit 1", (plan_id,)).fetchone()
         asked = json.loads(row[0]).get("by") if row else None
         return {**{k: v for k, v in super().people(plan_id).items() if k != "planned"}, **({"planned": asked} if asked else {})}
+
+    def in_a_row(self) -> int:
+        """Of the leads that this job began last: how many, one after the other, did not end well in the run that began them. They failed, or were interrupted, or
+        their end could not be noted. From the history, because a run that loses the database, or dies, can note nothing about itself. What a later run only read is no end."""
+        well = ("apply_stopped", f"plan_{L.DONE}", f"plan_{L.NOT_NEEDED}")
+        rows = self._read("select exists (select 1 from recovery_events e where e.plan_id=b.plan_id and e.job=b.job and e.lease_no=b.lease_no and e.id > b.id and e.event in (?,?,?)) "
+                          "from recovery_events b where b.event=? and b.job=? order by b.id desc", (*well, f"plan_{L.APPLYING}", self.lease[0] if self.lease else None)).fetchall()
+        return next((n for n, (ended,) in enumerate(rows) if ended), len(rows))
 
     def _may_send(self) -> bool:
         """A request can arrive late when its worker is frozen in this moment. So nothing is sent long after the last sign of life."""

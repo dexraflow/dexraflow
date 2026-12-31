@@ -121,3 +121,96 @@ def test_an_event_does_not_read_every_policy_anew(w, monkeypatch):
     for _ in range(3):
         assert w.call(key, "POST", "/v1/executions/events", {"execution": "1", "workflow": P.parse(text, "").workflow_id}).status_code == 202
     assert len(read) <= 1
+
+
+@pytest.mark.parametrize("text", ["? " + "x." * 4000 + ".\n: {" + ",".join(map(str, range(200))) + "}", "? " + "x" * 30000 + "\U0001F600\n: {" + ",".join(f"a{i}" for i in range(5200)) + "}",
+                                  "{" + ",".join(f"a{i}" for i in range(9500)) + "}"])
+def test_a_policy_with_long_or_very_many_names_is_refused_quickly(text):
+    began = time.monotonic()
+    with pytest.raises(P.PolicyError) as e:
+        P.parse(text, "")
+    assert time.monotonic() - began < 3 and len(e.value.problems) <= P.MOST_PROBLEMS
+
+
+def test_an_event_reads_a_policy_once_also_when_other_texts_took_its_place(w, monkeypatch):
+    c, read = w.ready(), []
+    key = w.admin.add_key(c.tenant, c.operator.id, "n8n", ["events"])
+    real = P._read
+    monkeypatch.setattr(P, "_read", lambda *a: (read.append(1), real(*a))[1])
+    for _ in range(3):
+        P.parse.cache_clear()
+        assert w.call(key, "POST", "/v1/executions/events", {"execution": "1", "workflow": "another"}).status_code == 404
+    assert len(read) == 1
+
+
+@pytest.mark.parametrize("how", ["exchanged", "removed"])
+def test_a_connection_that_changes_while_its_key_is_checked_is_not_used(w, how):
+    a, b = w.ready("A"), w.ready("B")
+    for c in (a, b):
+        c.gtm.batch(2, fails=(1,))
+        c.planned()
+    plan = f"RP-{b.ledger().plans()[0]['id']}"
+    assert b.approver.approve(plan).status_code == 200
+    theirs, mine = (f"https://n8n{c.tenant}.example.com/api/v1" for c in (a, b))
+    assert b.admin.call("POST", "/v1/connections", {"service": "n8n", "address": theirs, "key": "another-made-up-key"}).status_code == 201
+    real, once, used = w.services, [1], []
+
+    def change():
+        if once and once.pop():
+            if how == "removed":
+                assert b.admin.call("DELETE", "/v1/connections/n8n").status_code == 200
+            else:
+                assert b.admin.call("POST", "/v1/connections", {"service": "n8n", "address": mine, "key": "made-up-key-again"}).status_code == 201
+
+    def services(tenant, keys, writes, store):
+        if "n8n" not in keys:
+            raise DexraflowError("DX102", "n8n is not connected", reason="not_connected")
+        out = real(tenant, keys, writes, store)
+        used.append((keys["n8n"]["address"], len(b.gtm.hubspot.writes)))
+        out["source"].check = change
+        return out
+    w.setup.services, before = services, len(b.gtm.hubspot.writes)
+    b.apply(plan)
+    assert used[0] == (theirs, before)
+    if how == "removed":
+        assert len(used) == 1 and len(b.gtm.hubspot.writes) == before
+    else:
+        assert used[1] == (mine, before) and len(b.gtm.hubspot.writes) > before
+
+
+def test_many_problems_under_long_names_take_no_long_time():
+    text = "".join("  " * i + "? " + "x." * 149 + "y\n" + "  " * i + ":\n" for i in range(10)) + "".join("  " * 10 + f"? {i}\n" + "  " * 10 + ": 1\n" for i in range(1500))
+    began = time.monotonic()
+    with pytest.raises(P.PolicyError):
+        P.parse(text, "")
+    assert time.monotonic() - began < 3
+
+
+def test_whoever_asks_for_a_look_does_not_have_the_policy_read(w, monkeypatch):
+    c = w.ready()
+    P.parse.cache_clear()
+    monkeypatch.setattr(P, "_read", lambda *a: pytest.fail("the interface read it"))
+    for part in ("inspect", "plans"):
+        assert c.operator.call("POST", f"/v1/recovery/{part}", {"policy": c.policy, "execution": "7001"}).status_code == 202
+        assert c.operator.call("POST", f"/v1/recovery/{part}", {"policy": "another", "execution": "7001"}).status_code == 404
+
+
+def test_without_a_list_of_approvers_nobody_seems_to_be_removed(tmp_path):
+    with pytest.raises(DexraflowError, match="no list of approvers"):
+        A.set_approver(tmp_path / "wrong.json", 1, 1, None)
+
+
+def test_whoever_hangs_up_while_sending_leaves_no_error_in_the_log(w, caplog):
+    import asyncio
+    w.ready()
+    said, sent = [{"type": "http.request", "body": b"{", "more_body": True}, {"type": "http.disconnect"}], []
+
+    async def receive():
+        return said.pop(0)
+
+    async def send(message):
+        sent.append(message)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "path": "/v1/policies", "raw_path": b"/v1/policies", "root_path": "", "scheme": "http",
+             "query_string": b"", "headers": [(b"content-length", b"100")], "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+    asyncio.run(create(w.settings)(scope, receive, send))
+    assert sent[0]["status"] == 408 and not [r for r in caplog.records if r.levelname == "ERROR"]

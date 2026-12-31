@@ -50,7 +50,7 @@ LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE)         # the job is given back, 
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
-MOST_CUT = 3                             # leads in a row whose end the database did not take. Then no further one is begun, and these are only looked at
+MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
 
@@ -154,7 +154,10 @@ class Run:
             if service in new:                  # before anything else is done with it
                 part, check = OPENS[service]
                 getattr(found[part], check)()
-                self.store.confirm(service, new[service])
+                if not self.store.confirm(service, new[service]):
+                    raise Interrupted(CHANGED)
+        if use == WRITE and self.reach != self.store.reach():       # a single plan is not asked again before its first change
+            raise Interrupted(CHANGED)
         return RecoveryEngine(found["source"], found["destination"], self.ledger, channel=found.get("channel"), outreach=found.get("outreach"), **common)
 
     def stop(self) -> str:
@@ -326,29 +329,31 @@ class Run:
     def apply(self, target: str, by: str) -> tuple[str, dict, float | None]:
         rb, looks = batch_id(target), int((self.job["result"] or {}).get("looks", 0))
         ids = self.ledger.batch(rb)["plans"] if rb is not None else [plan_id(target)]
-        stopped, problems, silent, cut = self.stop(), [], False, int((self.job["result"] or {}).get("cut", 0))
+        stopped, problems, silent = self.stop(), [], False
         if self.lease.lost:
             raise LeaseLost()
         if stopped in LATER:
             return self.later(stopped, self.job["result"] or {"target": target})
-        if stopped or looks:                    # only what was interrupted, and that only reads
+        enough = rb is not None and self.ledger.in_a_row() >= MOST_BAD
+        if stopped or looks or enough:           # only what was interrupted, and that only reads
             for n in ids:
                 if self.ledger.plan(n)["status"] == L.APPLYING:
                     problems += self._one(n, by)
             stopped = stopped or (self.job["result"] or {}).get("stopped", "")
+            if enough and not stopped and any(self.ledger.plan(n)["status"] == L.APPROVED for n in ids):
+                stopped = f"{MOST_BAD} leads in a row failed or were interrupted, or their end could not be noted, so no further one was begun"
         elif rb is not None:
             out = self.service.apply_batch(rb, by=by, stop=self.stop, tell=self.told)
             stopped, problems = out["stopped"], [{"plan": f"RP-{x['plan']}", "why": x["why"], "reason": x["reason"]} for x in out["rows"] if x.get("reason")]
             silent = any(x.get("code") == "DX502" for x in out["rows"])
-            cut = (0 if self.progress else cut) + any(x.get("code") == "DX502" and x["status"] == L.APPLYING for x in out["rows"])
         else:
             problems = self._one(ids[0], by)
             silent = any(x["code"] == "DX502" for x in problems)
             stopped = problems[0]["why"] if silent else ""
         if self.lease.lost:
             raise LeaseLost()
-        if stopped in LATER or stopped and silent and cut < MOST_CUT:       # another worker, or this one later, goes on with the leads that are left
-            return self.later(stopped, {"target": target, **({"cut": cut} if cut else {})})
+        if stopped in LATER or stopped and silent:       # another worker, or this one later, goes on with the leads that are left
+            return self.later(stopped, {"target": target})
         result = {"target": target, "stopped": mask(stopped, emails=True)[:300], "problems": problems, "looks": looks + 1}
         plans = [self.ledger.plan(n) for n in ids]
         if any(p["status"] == L.APPLYING for p in plans) and looks < MOST_LOOKS:
@@ -366,7 +371,7 @@ class Run:
             self.service.apply(n, by)
             return []
         except Exception as e:                  # noqa: BLE001  one lead must not end the others
-            if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, psycopg2.Error):
+            if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, (psycopg2.Error, Interrupted)):
                 raise
             said = _said(e)
             return [{"plan": f"RP-{n}", "why": said["why"], "reason": said["reason"], "code": said["code"]}]

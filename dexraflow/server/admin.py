@@ -112,6 +112,8 @@ def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
     """In the worker's own list: this person's key, or nobody. The file is replaced in one step, so a worker never reads half of it,
     and one change waits for the other, so none is lost. Who may read the file stays as it was."""
     now = [approval.usable_key(key)] if key else None
+    if now is None and not file.exists():
+        raise DexraflowError("DX102", f"There is no list of approvers at {file}", "Nobody was removed.", "Check DEXRAFLOW_APPROVERS.")
     with open(os.open(file.with_name(f".{file.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600), "w") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)
         everyone = _listed(file) if file.exists() else {}
@@ -119,7 +121,7 @@ def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
         if now:
             mine[f"p{person}"] = now
         elif not mine.pop(f"p{person}", None):
-            raise DexraflowError("DX602", f"p{person} of customer {tenant} is not on the worker's list", fix="Check both numbers. The list was not changed.", reason="not_found")
+            raise DexraflowError("DX602", f"p{person} of customer {tenant} is not on the worker's list", fix="Nothing was removed. That is right for somebody who never was an approver. Otherwise check both numbers and DEXRAFLOW_APPROVERS.", reason="not_found")
         fd, new = tempfile.mkstemp(dir=file.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:

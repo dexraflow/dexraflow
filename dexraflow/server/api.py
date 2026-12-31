@@ -24,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 from typing_extensions import Annotated
 
 from .. import approval
@@ -181,7 +182,7 @@ def problem(e: Any, request: Request) -> JSONResponse:
     from ..errors import CATALOG
     status = status_of(e)
     out: dict[str, Any] = {"type": ABOUT + e.code, "title": CATALOG[e.code][1] if e.code in CATALOG else "Error", "status": status, "code": e.code, "reason": getattr(e, "reason", ""), "detail": mask(e)[:600],
-                           "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (429, 503), "request_id": request.state.id}
+                           "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (408, 429, 503), "request_id": request.state.id}
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
     return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
@@ -207,6 +208,7 @@ def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
                   default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
     auth = Auth(settings.dsn, settings.schema, settings.logins)
+    flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
 
     @app.middleware("http")
     async def around(request: Request, call: Any) -> Any:
@@ -216,6 +218,8 @@ def create(settings: Settings) -> FastAPI:
                 body = await asyncio.wait_for(whole(request), settings.slowest)        # nobody is known yet, so no other limit counts
             except asyncio.TimeoutError:
                 raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
+            except ClientDisconnect:            # nobody is there to read an answer, and anybody can do it: no line in the log
+                raise DexraflowError("DX602", "The request ended before it was whole", reason="not_received") from None
             request._body = body
             answer = await call(request)
         except DexraflowError as e:
@@ -308,13 +312,13 @@ def create(settings: Settings) -> FastAPI:
     @app.post("/v1/recovery/inspect", status_code=202, tags=["recovery"])
     def inspect(desk: Operator, what: Look, key: Key = None) -> dict:
         """Look at one execution. Proposes nothing."""
-        desk.store.usable_policy(what.policy)
+        desk.store.policy_in_use(what.policy)
         return job_view(desk, desk.job(INSPECT, what.model_dump(), needed(key)))
 
     @app.post("/v1/recovery/plans", status_code=202, tags=["recovery"])
     def plan(desk: Operator, what: Look, key: Key = None) -> dict:
         """Look, and store a plan for each lead that can be recovered."""
-        desk.store.usable_policy(what.policy)
+        desk.store.policy_in_use(what.policy)
         return job_view(desk, desk.job(PLAN, what.model_dump(), needed(key)))
 
     @app.get("/v1/recovery/plans", tags=["recovery"])
@@ -480,7 +484,13 @@ def create(settings: Settings) -> FastAPI:
     def event(desk: Events, what: Event) -> dict:
         """An execution ended. It is a hint, never evidence, and it decides nothing: the next look at this workflow comes earlier.
         All that arrive within a minute lead to one look."""
-        ours = [p for p in desk.store.policies() if p["enabled"] and policies.parse((desk.store.policy(p["name"]) or {})["body"], "").workflow_id == what.workflow]
+        def flow(p: dict) -> str:
+            if p["digest"] not in flows:
+                now = desk.store.policy(p["name"]) or p             # can be a newer one by now, so its own digest counts
+                flows[now["digest"]] = policies.parse(now["body"], "").workflow_id
+                return flows[now["digest"]]
+            return flows[p["digest"]]
+        ours = [p for p in desk.store.policies() if p["enabled"] and flow(p) == what.workflow]
         if not ours:
             raise not_there()
         now = time.time()

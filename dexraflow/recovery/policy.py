@@ -35,6 +35,8 @@ NOT_VARIABLES = {"email", "campaign", "campaignid", "contactid", "contactowner",
                  "ispaused", "state", "status", "dexraflowrecovery"}
 MAX_WORDS, MAX_LINES = 200, 10
 MOST_NESTED = 12                              # lists and settings inside of each other. A policy needs 5, and reading takes ever longer with each
+LONGEST_NAME = 300                           # characters of the name of one setting. Each name holds those around it, so long ones take all the memory
+MOST_PROBLEMS = 100                          # that are told about one text
 MAX_BATCH = 1000                              # leads in one execution
 # Never set by a recovery: identity, system fields, the owner (it has its own action), and the
 # lifecycle stage, which HubSpot only lets an integration move forward.
@@ -155,10 +157,18 @@ def _mapping(loader: _Loader, node: yaml.MappingNode, deep: bool = False) -> dic
 _Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
+class _Enough(Exception):
+    """So many problems were found that no more are looked for."""
+
+
 def _lines(node: Any, prefix: str = "") -> dict[str, int]:
     out: dict[str, int] = {}
     if isinstance(node, yaml.MappingNode):
         for key, value in node.value:
+            if not isinstance(key.value, str):
+                raise TypeError("a list cannot be a name")
+            if len(key.value) > LONGEST_NAME:
+                raise yaml.constructor.ConstructorError(None, None, f"a name has more than {LONGEST_NAME} characters", key.start_mark)
             name = f"{prefix}{key.value}"
             out[name] = key.start_mark.line + 1
             out.update(_lines(value, name + "."))
@@ -235,6 +245,14 @@ def _read(text: str, path: str = "") -> tuple[Policy | None, list[Problem]]:
 
 
 def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
+    out: list[Problem] = []
+    try:
+        return _checked(text, path, out)
+    except _Enough:
+        return None, sorted(out, key=lambda p: (p.line or 0, p.field))
+
+
+def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, list[Problem]]:
     try:
         nested = 0
         for event in yaml.parse(text, Loader=yaml.SafeLoader):
@@ -243,21 +261,22 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
                 return None, [Problem(event.start_mark.line + 1, "", "the file cannot be read (nested too deeply)")]
             if isinstance(event, yaml.AliasEvent):         # a few lines of these can grow without end
                 return None, [Problem(event.start_mark.line + 1, "", "references (* and &) are not supported. Write the value out")]
-        data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
         lines = _lines(yaml.compose(text, Loader=yaml.SafeLoader))
+        data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
     except (yaml.YAMLError, TypeError, ValueError) as e:
         mark = getattr(e, "problem_mark", None)
         return None, [Problem(mark.line + 1 if mark else None, "", f"the file cannot be read ({getattr(e, 'problem', None) or 'not valid YAML'})")]
     if not isinstance(data, dict):
         return None, [Problem(1, "", "the file must be a list of `name: value` settings")]
-    out: list[Problem] = []
 
     def bad(name: str, message: str) -> None:
-        at, parts = None, name.split(".")
-        while parts and at is None:
-            at = lines.get(".".join(parts))
-            parts.pop()
+        at, part = None, name
+        while part and at is None:                  # its own line, or that of what it belongs to
+            at = lines.get(part)
+            part = part.rpartition(".")[0]
         out.append(Problem(at, name, message))
+        if len(out) >= MOST_PROBLEMS:
+            raise _Enough
 
     def keys(d: Any, prefix: str = "") -> None:
         for k, v in d.items() if isinstance(d, dict) else ():

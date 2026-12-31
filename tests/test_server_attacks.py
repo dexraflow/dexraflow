@@ -1753,3 +1753,114 @@ def test_a_ledger_that_never_notes_an_end_does_not_begin_lead_after_lead(w, monk
     for _ in range(3):
         job = state()
     assert len(sent) == begun and "applying" not in {x["status"] for x in job["leads"]} and [x["status"] for x in job["leads"]].count("approved") == 3
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+@pytest.mark.parametrize("back", ["before the job is given back", "after its lease"])
+def test_a_database_that_stays_away_after_each_write_does_not_cost_lead_after_lead(w, monkeypatch, back, arrived):
+    """The run that was cut off can note nothing about itself, so the count comes from the history. An end that was only read later does not begin it anew."""
+    from dexraflow.server import db
+    from dexraflow.server.jobs import Jobs
+    c, target = batch(w, 8)
+    c.approver.approve(target)
+    down, on = [], [1]
+    ask, run, finish = c.gtm.hubspot.request, db.Connection._run, Jobs.finish
+
+    def request(method, url, **kw):
+        if on and (method in ("PATCH", "PUT") or method == "POST" and not url.endswith(("/search", "/read"))):
+            down.append(1)                      # neither HubSpot's answer nor the database's arrives
+            if arrived:
+                ask(method, url, **kw)
+            raise requests.ReadTimeout("no answer")
+        return ask(method, url, **kw)
+
+    def _run(self, sql, args=()):
+        if down and sql != "rollback":
+            raise psycopg2.OperationalError("the database does not answer")
+        return run(self, sql, args)
+
+    def over(self, *a, **k):
+        if back != "after its lease":
+            down.clear()
+        try:
+            return finish(self, *a, **k)
+        finally:
+            down.clear()
+    c.gtm.hubspot.request = request
+    monkeypatch.setattr(db.Connection, "_run", _run)
+    monkeypatch.setattr(Jobs, "finish", over)
+    number = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply").json()["id"]
+
+    def go(times):
+        for _ in range(times):
+            w.work()
+            c.gtm.now += timedelta(seconds=90)
+            w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting' and kind='apply'")
+            w.pg.sql("update jobs set lease_until=clock_timestamp()-interval '1 second' where status='running' and kind='apply'")
+        return c.operator.call("GET", f"/v1/jobs/{number}").json()
+    job = go(10)
+    states = [x["status"] for x in job["leads"]]
+    assert job["status"] == "finished" and states.count("approved") == 5 and "applying" not in states and "3 leads in a row" in job["result"]["stopped"]
+    on.clear()                                  # a person looked, and asks again: that is a new job, and it goes on
+    number = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply").json()["id"]
+    states = [x["status"] for x in go(1)["leads"]]
+    assert states.count("recovered") == 5 and "approved" not in states
+
+
+def test_leads_that_ended_well_begin_the_count_anew_whatever_the_run_could_note(w, monkeypatch):
+    """Two cut off, two that ended well, a read that fails between two leads, and one more cut off: that is one in a row, not three."""
+    from dexraflow.server.ledger import PostgresLedger
+    c, target = batch(w, 7)
+    c.approver.approve(target)
+    first, now, quiet = min(p["id"] for p in c.ledger().plans()), [0], [1]
+    start, end, read = PostgresLedger.start_attempt, PostgresLedger.finish_attempt, PostgresLedger.plan
+
+    def gone():
+        return DexraflowError("DX502", "The server's ledger is not available (OperationalError)")
+
+    def starts(self, key, plan, *a):
+        now[0] = plan
+        return start(self, key, plan, *a)
+
+    def ends(self, *a, **k):
+        if now[0] in (first, first + 1, first + 4):
+            raise gone()
+        return end(self, *a, **k)
+
+    def reads(self, n):
+        if self.lease and quiet and n == first + 4 and read(self, first + 3)["status"] == "recovered":
+            quiet.pop()
+            raise gone()
+        return read(self, n)
+    for name, instead in (("start_attempt", starts), ("finish_attempt", ends), ("plan", reads)):
+        monkeypatch.setattr(PostgresLedger, name, instead)
+    c.operator.call("POST", f"/v1/recovery/batches/{target}/apply")
+    for _ in range(4):
+        w.work()
+        w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting' and kind='apply'")
+    states = [p["status"] for p in sorted(c.ledger().plans(), key=lambda p: p["id"])]
+    assert not quiet and states[2:4] + states[5:] == ["recovered"] * 4
+
+
+def test_three_failed_leads_stop_a_batch_also_when_the_end_of_the_run_cannot_be_noted(w, monkeypatch):
+    from dexraflow.server.ledger import PostgresLedger
+    from dexraflow.testing.fake_http import FakeResponse
+    c, target = batch(w, 8)
+    c.approver.approve(target)
+    ask, note = c.gtm.hubspot.request, PostgresLedger.event
+
+    def request(method, url, **kw):
+        return FakeResponse(400, {"message": "no", "category": "VALIDATION_ERROR"}) if method == "PATCH" else ask(method, url, **kw)
+
+    def event(self, name, *a, **k):
+        if self.lease and name == "batch_stopped":
+            raise DexraflowError("DX502", "The server's ledger is not available (OperationalError)")
+        return note(self, name, *a, **k)
+    c.gtm.hubspot.request = request
+    monkeypatch.setattr(PostgresLedger, "event", event)
+    number = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply").json()["id"]
+    for _ in range(4):
+        w.work()
+        w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting' and kind='apply'")
+    job = c.operator.call("GET", f"/v1/jobs/{number}").json()
+    assert job["status"] == "finished" and sorted(x["status"] for x in job["leads"]) == ["approved"] * 5 + ["failed"] * 3 and job["result"]["stopped"]

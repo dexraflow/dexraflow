@@ -39,7 +39,7 @@ class Journal:
     def __init__(self, path: Path | str, clock: Callable[[], datetime] = utcnow):
         self._path, self._clock, self._lock, self._at = Path(path), clock, threading.Lock(), 0
         self._file, self._end = None, b""       # type: ignore[var-annotated]      # which file was read, and the last of what was read of it
-        self._known: list[dict] = []
+        self._known: dict[int, list[dict]] = {}       # by customer, so that the notes of one do not slow down the others
 
     @contextmanager
     def _open(self, how: int) -> Iterator[int]:
@@ -112,12 +112,14 @@ class Journal:
             new += part
         new = new[:new.rfind(b"\n") + 1]        # what has no end yet was cut off, and is read once a line follows it
         try:
-            self._known += [e for line in new.split(b"\n") if (e := self._entry(line))]
+            read = [e for line in new.split(b"\n") if (e := self._entry(line))]
         except ValueError as e:
             raise _unusable(f"The journal of approvals cannot be read ({type(e).__name__})") from e
+        for e in read:
+            self._known.setdefault(e["tenant"], []).append(e)
         self._at += len(new)
         self._end = (self._end + new)[-300:]
-        return [e for e in self._known if e["tenant"] == tenant]
+        return list(self._known.get(tenant, ()))
 
     @staticmethod
     def _entry(line: bytes) -> dict | None:

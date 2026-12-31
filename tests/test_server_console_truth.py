@@ -207,6 +207,22 @@ def test_a_project_whose_answer_was_lost_is_found(tab, w, c):
     assert "somebody else" not in words(main)
 
 
+def test_a_project_is_there_although_the_question_after_it_failed(tab, w, c):
+    w.admin.signup("open")
+    t = tab()
+    t.context.add_cookies([nobody_yet(w)])
+    main = t.open()
+    t.page.route("**/v1/session", lambda r: r.abort())
+    main.get_by_label("Name of the project").fill("Made-up project")
+    t.press("Create the project")
+    expect(main.get_by_role("alert")).to_be_visible()
+    t.page.unroute("**/v1/session")
+    t.press("Create the project")
+    expect(t.page.locator("h1")).to_have_text("Connections")
+    expect(main).to_contain_text("This login is in the project Made-up project already.")
+    assert len(w.pg.sql("select 1 from tenants where name = 'Made-up project'")) == 1
+
+
 # ------------------------------------------------------------ the text of a policy
 def test_a_text_is_there_after_another_page(tab, w, c):
     t = tab(c.admin)

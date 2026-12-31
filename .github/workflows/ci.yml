@@ -127,7 +127,16 @@ jobs:
       - name: Run the server's tests on PostgreSQL 17
         env:
           DEXRAFLOW_REQUIRE_BROWSER: "1"
+          DEXRAFLOW_TEST_EVIDENCE: ${{ runner.temp }}/evidence      # what the browser and the server showed when a test of the console failed
         run: PATH="/usr/lib/postgresql/17/bin:$PATH" python -m pytest -q tests/test_server_*.py
+      - name: Keep what the browser showed, when a test of the console failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Run the recovery tests on PostgreSQL, in four parts at the same time
         env:
           DEXRAFLOW_TEST_LEDGER: postgres

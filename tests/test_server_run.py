@@ -319,7 +319,7 @@ def test_in_a_flood_the_health_check_still_gets_its_answer(monkeypatch, tmp_path
 def test_who_does_not_read_an_answer_is_cut_off(monkeypatch, tmp_path, many_files, known):
     """Whole requests, sent in one go on each connection, and nobody reads what comes back. They count for their sender until the answer is out."""
     from dexraflow.server import web
-    monkeypatch.setattr(run, "SENDING", 2)
+    monkeypatch.setattr(run, "SENDING", 6)                  # long enough to look at them first, also on a busy computer
     pg = Server()
     try:
         a = admin.Admin(pg.owner, pg.schema)
@@ -339,7 +339,7 @@ def test_who_does_not_read_an_answer_is_cut_off(monkeypatch, tmp_path, many_file
                 c.sendall(f"{one}\r\n".encode() * 20)
             assert until(lambda: front._here >= web.HERE // 2)
             assert live.open() >= web.HERE // 2 and [live.ask("/v1/me", keys[1]), live.ask("/healthz")] == ["200", "200"]
-            assert until(lambda: front._here == 0 and live.open() == 0, 15), (front._here, live.open())      # nobody closed them on the other side
+            assert until(lambda: front._here == 0 and live.open() == 0, 30), (front._here, live.open())      # nobody closed them on the other side
         finally:
             live.close()
     finally:

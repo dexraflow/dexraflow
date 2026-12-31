@@ -373,3 +373,27 @@ def test_the_same_request_again_has_its_line_in_the_audit_log(w, fails, act):
     for _ in range(3):
         assert who.call("POST", path, body, idempotency_key="the-same-one").status_code < 300
     assert lines(w, what).count(about) == before + (3 if act == "connect" else 1)                    # each time it is connected anew
+
+
+@pytest.mark.parametrize("leads", [1, 2])
+def test_an_approval_that_was_taken_back_has_its_line_also_when_the_worker_closed_the_plan(w, fails, leads):
+    """The journal had it and the line failed. Then the worker closed the plan because of the journal, and the next try found it over: nobody wrote the line."""
+    c = w.ready()
+    c.gtm.batch(leads, fails=range(1, leads + 1))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200
+    path = f"/v1/recovery/{'plans' if leads == 1 else 'batches'}/{target}/reject"
+    left = fails("insert into audit_log")
+    assert c.approver.call("POST", path, {}).status_code == 503 and not left and lines(w, "rejected") == []
+    c.apply(target)
+    assert {p["status"] for p in c.ledger().plans()} == {"invalidated"} and not c.gtm.hubspot.writes
+    for _ in range(2):
+        assert c.approver.call("POST", path, {}).json()["reason"] == "closed" and lines(w, "rejected") == [target]
+
+
+def test_a_plan_that_is_over_is_not_noted_as_rejected(w):
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200 and c.apply(target)["leads"][0]["status"] == "recovered"
+    assert c.approver.call("POST", f"/v1/recovery/plans/{target}/reject", {}).json()["reason"] == "closed" and lines(w, "rejected") == []

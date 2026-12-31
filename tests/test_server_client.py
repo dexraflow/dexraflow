@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-pytest.importorskip("psycopg2")
+psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
@@ -15,6 +15,7 @@ from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
 from dexraflow.client import Dexraflow  # noqa: E402
 from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.server import db  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 HERE = "https://dexraflow.test"
@@ -115,6 +116,31 @@ def test_the_command_says_which_key_it_signs_with(w, monkeypatch, tmp_path):
         if key:
             assert approve(key) == 0
         assert next(i for i, x in enumerate(said) if str(file) in x) < next(i for i, x in enumerate(said) if x.startswith("Approve exactly this"))
+
+
+@pytest.mark.parametrize("leads", [1, 2])
+def test_approving_again_after_the_audit_log_failed_leaves_its_line(w, c, monkeypatch, leads):
+    """The approval was stored without it. The command then found nothing that waits, and sent nothing: no line, for good."""
+    c.gtm.batch(leads, fails=range(1, leads + 1))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    run, left = db.Connection._run, [1]
+
+    def broken(self, sql, args=()):
+        if left and "insert into audit_log" in sql:
+            left.pop()
+            raise psycopg2.OperationalError("made up")
+        return run(self, sql, args)
+    monkeypatch.setattr(db.Connection, "_run", broken)
+
+    def approve():
+        return remote.approve(target, str(c.approver.key), out=lambda s: None, ask=lambda q: target, client=person(w, c.approver), now=w.now)
+
+    def noted():
+        return w.pg.sql("select who, about from audit_log where what = 'approved'")
+    with pytest.raises(sdk.Unavailable):
+        approve()
+    assert not left and noted() == [] and {p["status"] for p in c.ledger().plans()} == {"awaiting_approval"}
+    assert approve() == 0 and noted() == [(f"{c.approver.name} [p{c.approver.id}]", target)] and {p["status"] for p in c.ledger().plans()} == {"approved"}
 
 
 def test_the_example_of_the_proposal(w, c, capsys):

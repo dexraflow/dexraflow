@@ -34,6 +34,7 @@ VARIABLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
 NOT_VARIABLES = {"email", "campaign", "campaignid", "contactid", "contactowner", "crmid", "linkedinurl", "salesnavurl", "linkedinurlsalesnav", "picture",
                  "ispaused", "state", "status", "dexraflowrecovery"}
 MAX_WORDS, MAX_LINES = 200, 10
+MOST_NESTED = 12                              # lists and settings inside of each other. A policy needs 5, and reading takes ever longer with each
 MAX_BATCH = 1000                              # leads in one execution
 # Never set by a recovery: identity, system fields, the owner (it has its own action), and the
 # lifecycle stage, which HubSpot only lets an integration move forward.
@@ -168,7 +169,7 @@ def problems(text: str) -> list[Problem]:
     return _read(text)[1]
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=256)         # over all customers of a server. An event asks for every policy of its customer
 def parse(text: str, path: str = "policy.yaml") -> Policy:
     """The policy in this text. The same text is read once: a batch asks for it again for each lead."""
     policy, found = _read(text, path)
@@ -235,7 +236,11 @@ def _read(text: str, path: str = "") -> tuple[Policy | None, list[Problem]]:
 
 def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     try:
+        nested = 0
         for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            nested += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
+            if nested > MOST_NESTED:                       # thousands of open brackets would take minutes
+                return None, [Problem(event.start_mark.line + 1, "", "the file cannot be read (nested too deeply)")]
             if isinstance(event, yaml.AliasEvent):         # a few lines of these can grow without end
                 return None, [Problem(event.start_mark.line + 1, "", "references (* and &) are not supported. Write the value out")]
         data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys

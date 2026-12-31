@@ -11,7 +11,8 @@ The server runs the same recovery engine as the command line, for several people
 | Worker | `dexraflow-server worker` | the secret half, its own list of approvers |
 | Way out | `dexraflow-server egress` | nothing. It lets the worker reach public addresses over https only |
 
-All three listen on this computer only. What ends TLS stands in front of the API.
+All three listen on this computer only. What ends TLS stands in front of the API. It also has to take in a whole request before it passes it on, end one that does not arrive within seconds, and
+limit the connections of each address: the API does not limit those of somebody without a login.
 
 ## Start one on your computer
 
@@ -71,7 +72,7 @@ Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that eve
 
 ## Failures are found without anybody asking
 
-A stored policy is looked at every few minutes, and at once when n8n sends an event to `/v1/executions/events`. What can be corrected becomes a plan that waits for an approver. Nothing is
+A stored policy is looked at every 15 minutes, and within about a minute after n8n sends an event to `/v1/executions/events`. After a look that took too long the next one comes an hour later. What can be corrected becomes a plan that waits for an approver. Nothing is
 approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
 [`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
@@ -97,6 +98,7 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 
 - It does not promise "exactly once", and has no undo. [The limits of the engine](README.md) hold here too.
 - The journal here is a file. On a server for others it has to be a store in which nothing can be changed or deleted. When the file was put back or replaced, every part of the server that had read it refuses until it is started again. A part that starts afterwards cannot know.
+- The journal only grows. Each cancellation is noted, also one that comes twice, so an approver can make it long on purpose. A part of the server that starts reads all of it first, and the others wait for that: about 5 seconds for 300 MB.
 - HubSpot is connected with the token of a private app. A login with HubSpot is missing.
 - A cancellation that arrives after the last look into the journal, while the request leaves, comes too late for that one change. These are milliseconds, or up to 15 seconds when a new connection to the service has to be made and the network is slow. The next change is not sent. Without the way out (`--local`, and Dexraflow on the command line) it can be longer: the time to look up the service's name comes on top and has no limit of Dexraflow's, and each further address of the service can add 5 seconds.
 - `batch_not_confirmed` when a batch is approved: the worker has not noted it in the journal yet, for example because it was ended in that moment. The next look notes it, or ask for a plan of the execution again.
@@ -104,7 +106,7 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 - Whoever loses the role of an approver and gets it back can approve again two minutes later.
 - The address of the database names one host. Several are refused.
 - That whoever asked for a plan cannot approve it is checked by the API alone, and no command switches it on yet. Whoever holds the API, or its login to the database, can get around it. The signature of an approver is needed all the same.
-- When the database does not answer a worker again and again, a job is tried once a minute and says so under `problem`. After about half an hour it ends as failed, and can be asked for again. The look for failures goes on. Set an alarm on the worker's log.
+- When the database does not answer a worker again and again, a job is tried once a minute and says so under `problem`. After about half an hour without any lead done it ends as failed, and can be asked for again. When the end of three leads in a row could not be noted, no further one is begun, and these three are only looked at. The look for failures goes on. Set an alarm on the worker's log.
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
 - There are no backups, no copy of the audit log and no alarms: they belong to the place where it runs.

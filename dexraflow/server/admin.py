@@ -95,7 +95,7 @@ class Admin:
         self._do("insert into allowed_targets (tenant, service, target) values (%s,%s,%s) on conflict do nothing", (tenant, service, target))
 
     def forbid(self, tenant: int, service: str, target: str) -> None:
-        self._do("delete from allowed_targets where tenant=%s and service=%s and target=%s", (tenant, service, target))
+        self._one("delete from allowed_targets where tenant=%s and service=%s and target=%s returning tenant", (tenant, service, target), "permission")
 
     def release(self, service: str, account: str) -> int:
         """Take an account from the customer who has it, for one who can prove that it is theirs. The number of that customer."""
@@ -118,8 +118,8 @@ def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
         mine = everyone.setdefault(str(tenant), {})
         if now:
             mine[f"p{person}"] = now
-        else:
-            mine.pop(f"p{person}", None)
+        elif not mine.pop(f"p{person}", None):
+            raise DexraflowError("DX602", f"p{person} of customer {tenant} is not on the worker's list", fix="Check both numbers. The list was not changed.", reason="not_found")
         fd, new = tempfile.mkstemp(dir=file.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:

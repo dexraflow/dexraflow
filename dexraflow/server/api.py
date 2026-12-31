@@ -4,6 +4,7 @@ The customer always comes from the login or key. Every answer is about one custo
 "not there". Errors have the standard form of RFC 9457 with Dexraflow's codes.
 """
 # Without postponed annotations: FastAPI has to read those that name something inside of `create`.
+import asyncio
 import json
 import logging
 import re
@@ -45,6 +46,7 @@ from .views import batch_view, leads_view, plan_view
 
 log = logging.getLogger("dexraflow.server")
 BODY, POLICY = 256 * 1024, 64 * 1024     # bytes
+SLOWEST = 20.0                           # seconds until the whole request has to be here
 A_MINUTE, AT_ONCE = 300, 5               # requests of one customer
 OPEN = (L.WAITING, L.APPROVED, L.APPLYING)
 ABOUT = "https://dexraflow.example/errors/"
@@ -63,19 +65,20 @@ class Settings:
     a_minute: int = A_MINUTE
     clock: Callable[[], datetime] = utcnow
     at_once: int = AT_ONCE
+    slowest: float = SLOWEST
     _busy: dict[int, int] = field(default_factory=dict)
     _seen: dict[int, list[float]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def too_many(self, tenant: int) -> float:
-        """Seconds to wait, or 0. Each customer has a limit of their own, so one cannot take the turn of another."""
+    def too_many(self, tenant: int, cost: float = 1) -> float:
+        """Seconds to wait, or 0. Each customer has a limit of their own, so one cannot take the turn of another. What takes long to work out costs more."""
         now = time.monotonic()
         with self._lock:
             level, at = self._seen.get(tenant, [0.0, now])
             level = max(0.0, level - (now - at) * self.a_minute / 60)
             if level >= self.a_minute:
                 return 60 / self.a_minute
-            self._seen[tenant] = [level + 1, now]
+            self._seen[tenant] = [level + cost, now]
         return 0
 
 
@@ -165,7 +168,7 @@ def not_there() -> DexraflowError:
 
 
 def status_of(e: Any) -> int:
-    by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413,
+    by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413, "not_received": 408,
                  "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "read_only": 409}
     if isinstance(e, NotSignedIn):
         return 401
@@ -190,6 +193,16 @@ def target_of(word: str) -> str:
     return word
 
 
+async def whole(request: Request) -> bytes:
+    size, parts = 0, []
+    async for part in request.stream():
+        size += len(part)
+        if size > BODY:
+            raise DexraflowError("DX602", f"The request is larger than {BODY // 1024} KB", reason="too_large")
+        parts.append(part)
+    return b"".join(parts)
+
+
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
                   default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
@@ -199,13 +212,11 @@ def create(settings: Settings) -> FastAPI:
     async def around(request: Request, call: Any) -> Any:
         request.state.id = f"req_{uuid.uuid4().hex[:16]}"
         try:                                    # counted while it is read: the length that is announced can be a lie
-            size, parts = 0, []
-            async for part in request.stream():
-                size += len(part)
-                if size > BODY:
-                    return problem(DexraflowError("DX602", f"The request is larger than {BODY // 1024} KB", reason="too_large"), request)
-                parts.append(part)
-            request._body = b"".join(parts)
+            try:
+                body = await asyncio.wait_for(whole(request), settings.slowest)        # nobody is known yet, so no other limit counts
+            except asyncio.TimeoutError:
+                raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
+            request._body = body
             answer = await call(request)
         except DexraflowError as e:
             answer = problem(e, request)
@@ -377,12 +388,17 @@ def create(settings: Settings) -> FastAPI:
             needed(key)
         cancelled(who, every, target)           # whatever the database says about them
         mine = [p for p in every if p["status"] in OPEN]
+        this = f"{target} {digest([key])}"
         if not mine:
             confirmed(who, target, every)
+            if key is not None and desk.store.was_noted(who.label, "rejected_by_request", this):       # the answer to this very request was lost
+                return show(desk, target)
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
         for p in mine:
             end(desk, p, why, cancel=False)
         desk.store.note(who.label, "rejected", target)
+        if key is not None:
+            desk.store.note(who.label, "rejected_by_request", this)
         job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
         confirmed(who, target, every)
         return Plain(job_view(desk, job), 202) if job else show(desk, target)
@@ -482,6 +498,8 @@ def create(settings: Settings) -> FastAPI:
         """A new version. It closes the open plans of the version before, and switches the look for failed executions on."""
         if len(what.text.encode()) > POLICY:
             raise DexraflowError("DX602", f"A policy has at most {POLICY // 1024} KB", reason="too_large")
+        if settings.too_many(desk.caller.tenant, len(what.text) / 1000):       # reading one holds up everybody on this server: about 30 ms for each KB
+            raise DexraflowError("DX401", "Too many policies were sent to Dexraflow", fix="Wait a minute.", reason="too_many_requests")
         before = desk.store.policy(policies.parse(what.text, "").name)
         found = desk.store.add_policy(what.text, desk.caller.label)
         if before and before["digest"] != found["digest"]:

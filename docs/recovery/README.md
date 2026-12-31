@@ -364,7 +364,7 @@ dexraflow recovery apply RB-1                                       # go on with
   corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
   such as a second message, or a contact that was deleted before the next `apply` could look at it again.
 - **It can go faster, as an experiment.** `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time. It
-  was only tried in the simulation so far. See [the design](design.md#reading-together).
+  was tried with made-up leads on test accounts only ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)). See [the design](design.md#reading-together).
 - **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
   HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and
@@ -484,6 +484,9 @@ Making it as well would give the lead two.
     So such a line can also stand there for a step that always runs
   - a Code node on another way: what it does cannot be read
   - the workflow's own error workflow, when n8n started it. Dexraflow does not read what it did.
+- **A plan without "please check" does not prove that nothing else made it.** Nothing is said of a step that every lead comes to after the failed one, such as a Code node or a sub-workflow right
+  behind a step that continues on error. Nor of a Code node, or a request to another service, behind a Code node that lets only failed leads through. A POST request counts as one that hands on every
+  lead, also when it only looks something up. If your workflow repairs failures in such a step, look in HubSpot, Slack or lemlist before you approve.
 
 ## Let Dexraflow find and plan by itself
 

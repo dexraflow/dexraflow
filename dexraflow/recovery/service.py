@@ -302,7 +302,7 @@ def from_env(use: str) -> RecoveryEngine:
     if use == STORED:
         return RecoveryEngine(nothing, nothing, L.Ledger(db_path()))
     writes = use == APPLY
-    together = at_once if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else None        # until it was tried on real accounts
+    together = at_once if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else None        # off, because it was tried with made-up leads on test accounts only
     # The settings first: without them no database is made.
     return RecoveryEngine(N8nEvidence.from_env(), HubSpotDestination.from_env(for_apply=writes), L.Ledger(db_path()),
                           channel=SlackChannels.from_env(for_apply=writes), outreach=LemlistCampaigns.from_env(for_apply=writes), together=together)

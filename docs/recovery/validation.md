@@ -265,7 +265,7 @@ Pull requests are squashed, so most tested commits are not in the history of `ma
 | 7, the lab with 5 leads | `78ed9a75315e11c5521656ceed68fc4ffd48a7f0` | [108](https://github.com/dexraflow/dexraflow/pull/108) | with pull request 108 | no: later reviews corrected it |
 | 8, first series | `566be698b3e82c576b960acb7d6241c91795015e` | 108 | with pull request 108 | no: see record 8 |
 | 8, last series, and 9 | `c891bc5b076cc732e7696eb34ea79177a19e6a2c` | 108 | with pull request 108 | no: corrected after the reviews before the merge, with simulated tests only |
-| 10, a and b | `cb516f4125d510276541b3fdf0c3d32a8d421e31` | [111](https://github.com/dexraflow/dexraflow/pull/111) | not merged | |
+| 10, a and b | `cb516f4125d510276541b3fdf0c3d32a8d421e31` | [111](https://github.com/dexraflow/dexraflow/pull/111) | `9402f5e` | yes |
 | 10, c, d, e | `f8d4036587969179b17670e88df5de7df07f69c1`, `f5726fcfeff5c8216054d856706d5fbecc98fd9c`, `0ac1ef0fd1045d345526221be819901a52ffb040` | not published yet | | corrected afterwards, see record 10 |
 | 10, f and g | `a850ccdfaeb9b8c7cd31aee78c7e07dcd07318fa`, `a886adbce39b8944b5d33e615697ea5ff5503a7b` | not published yet | | |
 

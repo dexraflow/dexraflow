@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
-from batch_world import lead  # noqa: E402
+from batch_world import T0, lead  # noqa: E402
 from made_up_s3 import MadeUpS3, NoAnswer, S3Error  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import ServerWorld  # noqa: E402
@@ -187,6 +187,35 @@ def test_a_line_that_was_added_later_is_noticed(w, store):
     assert checked(w, store, a) == (2, [f"Line {between} of the audit log was added later"])
 
 
+def test_nothing_can_be_put_between_two_files_or_before_the_first(w, store):
+    """Where an act was rolled back a number is free. Its date can be any."""
+    a = w.pg.tenant("A")
+    w.pg.sql("select nextval(pg_get_serial_sequence('audit_log', 'id'))")
+    lines(w, a, 2)
+    copied(w, store, a)
+    w.pg.sql("select nextval(pg_get_serial_sequence('audit_log', 'id'))")
+    lines(w, a, 1)
+    copied(w, store, a)
+    first, *_, last = [x for x, in w.pg.sql("select id from audit_log order by id")]
+    assert checked(w, store, a) == (3, []) and len(names(w, store, a)) == 2
+    for free in (first - 1, last - 1):
+        w.pg.sql("insert into audit_log (id, tenant, who, what, at) overriding system value values (%s, %s, 'staff Kim Keeper', 'approver_listed', now() - interval '1 day')", (free, a))
+    assert copied(w, store, a) == 0 and checked(w, store, a) == (3, [f"Line {n} of the audit log was added later" for n in (first - 1, last - 1)])
+
+
+def test_a_customer_who_vanished_from_the_database_is_noticed(w, store):
+    mine = [w.pg.tenant(x) for x in "ABCDE"]
+    for t in mine:
+        lines(w, t, 1)
+        copied(w, store, t)
+    a, b, c, d, e = mine
+    j = Journal(w.journal)
+    assert store.folders() == [f"{t:020d}" for t in mine] and C.vanished(store, mine, j) == []
+    j.add("customer_removed", b)
+    j.add("restored", 0, kept={str(a): 1, str(e): 1}, next=1000, next_customer=d)       # c came after the backup, and d after the restore
+    assert C.vanished(store, [a], j) == [d, e]
+
+
 def test_lines_that_a_restore_lost_are_no_forgery(w, store):
     a = w.pg.tenant("A")
     lines(w, a, 4)
@@ -290,6 +319,35 @@ def test_a_forgotten_contact_leaves_no_value_and_is_still_not_done_twice(w, monk
     j = a.job(a.operator, "/v1/recovery/plans", {"policy": a.policy, "execution": "7001"})
     assert not j["result"]["approve_with"] and len(a.gtm.hubspot.writes) == writes, json.dumps(j)
     assert A.main(["forget", str(a.tenant), "1002"], said.append) == 0                               # again
+
+
+def test_a_lead_that_was_right_and_whose_execution_was_retried_is_forgotten_too(w, monkeypatch):
+    """No plan names the first execution, and the ledger only knows the last one that was looked at. The answer of the job still shows the value."""
+    w.environment(monkeypatch)
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    for c in (a, b):
+        leads = [lead(1), lead(2, qualification_score=61.0625), lead(3)]
+        c.gtm.batch(3, fails=(3,), at="Create follow-up task", leads=leads)
+        c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+        c.gtm.batch(3, "7002", fails=(3,), at="Create follow-up task", leads=leads, started=T0 + timedelta(minutes=5), mode="retry", retryOf="7001")
+        c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7002"})
+        c.gtm.batch(1, "7003", leads=[lead(4)], started=T0 + timedelta(minutes=6))
+        c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7003"})
+    results = lambda t: {json.loads(r)["execution"]: x is not None for r, x in w.pg.sql("select request, result from jobs where kind='inspect' and tenant=%s", (t,))}      # noqa: E731
+    assert everything(w, a.tenant).count(VALUE) >= 2
+    assert A.main(["forget", str(a.tenant), "1002"], print) == 0
+    assert VALUE not in everything(w, a.tenant) and VALUE in everything(w, b.tenant)
+    assert results(a.tenant) == {"7001": False, "7002": False, "7003": True} and all(results(b.tenant).values())      # and nobody else's
+
+
+@pytest.mark.parametrize("kind, status, named", [("inspect", "queued", True), ("inspect", "running", True), ("plan", "running", True), ("detect", "running", True), ("detect", "waiting", False), ("inspect", "finished", False)])
+def test_a_job_that_still_reads_the_contact_is_named(w, monkeypatch, kind, status, named):
+    """It stores what it read when it ends, and that can be after this."""
+    w.environment(monkeypatch)
+    c, said = w.ready(), []
+    w.pg.sql("delete from jobs")                           # the look that belongs to the policy: there is one for each customer
+    n, = w.pg.sql("insert into jobs (tenant, kind, status, request, by_whom) values (%s, %s, %s, '{}', 'x') returning id", (c.tenant, kind, status))[0]
+    assert A.main(["forget", str(c.tenant), "1002"], said.append) == int(named) and (f"Not from job {n}: " in said[-1]) == named, said
 
 
 def test_an_open_plan_of_a_forgotten_contact_is_over(w, monkeypatch):

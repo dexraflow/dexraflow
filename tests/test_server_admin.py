@@ -282,6 +282,81 @@ def test_a_server_whose_journal_and_list_are_in_s3(w, monkeypatch, tmp_path):
     assert str(n) in json.loads(S.open_file("s3://made-up-bucket/approvers.json").read_text())
 
 
+def test_init_in_a_cloud_can_be_run_again(w, monkeypatch):
+    s3 = MadeUpS3()
+    monkeypatch.setattr(S, "client", lambda: s3)
+    for name, value in {"JOURNAL": "s3://made-up-bucket/journal", "APPROVERS": "s3://made-up-bucket/approvers.json", "KMS_KEY": "alias/made-up"}.items():
+        monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
+    s3.trouble["put"] = [None, "lost after"]               # the answer to the list of approvers
+    assert "was there already" not in staff("init")
+    S.open_file("s3://made-up-bucket/approvers.json").replace('{"1": {}}', MadeUpS3.etag(b"{}"))
+    assert "s3://made-up-bucket/approvers.json was there already" in staff("init")
+    assert S.open_file("s3://made-up-bucket/approvers.json").read_text() == '{"1": {}}'
+    s3.put_object(Bucket="made-up-bucket", Key="approvers.json", Body=b"[]", ChecksumAlgorithm="SHA256")
+    staff("init", code=2)                                   # something is there, and it is no list
+
+
+def in_s3(w, monkeypatch, **notes):
+    """The journal of this server is in S3, and so long that no look at it ends in time: `notes` more of the server, and of the customer."""
+    s3, was = MadeUpS3(), Journal(w.journal)
+    j = S.S3Journal(s3, "made-up-bucket", "journal")
+    monkeypatch.setattr(S, "client", lambda: s3)
+    monkeypatch.setenv("DEXRAFLOW_JOURNAL", "s3://made-up-bucket/journal")
+    for t in (0, *was.tenants()):
+        for e in was.entries(t):
+            j.add(**{k: v for k, v in e.items() if k != "at"})
+    for t, n in notes.items():
+        for i in range(n):
+            j.add("made up", int(t[1:]), n=i)
+    monkeypatch.setattr(S, "PORTION", 4)
+    monkeypatch.setattr(S, "WAIT", 0.0)
+    return s3
+
+
+@pytest.mark.parametrize("whose", ["t0", "t1"])
+def test_every_command_works_with_a_journal_of_years(w, monkeypatch, whose, capsys):
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    assert (a.tenant, b.tenant) == (1, 2)
+    in_s3(w, monkeypatch, **{whose: 30})
+    with pytest.raises(DexraflowError, match="still being read"):
+        S.open_journal("s3://made-up-bucket/journal").entries(int(whose[1:]))
+    key = w.pg.sql("insert into api_keys (tenant, person, name, hash, roles, expires_at) values (%s, %s, 'x', 'x', '{viewer}', now()) returning id", (a.tenant, a.operator.id))[0][0]
+    account = w.pg.sql("update connections set confirmed_at=now() where tenant=%s and service='hubspot' returning account", (a.tenant,))[0][0]
+    for command in (("pause", 1), ("resume", 1), ("four-eyes", 1, "on"), ("key-off", 1, key), ("roles", 1, a.admin.id, "--role", "viewer"), ("forbid", 1, "hubspot", "4242"), ("release", "hubspot", account),
+                    ("approver", 1, a.approver.id, "--remove"), ("person-off", 1, a.operator.id), ("forget", 1, 1002), ("purge", 1), ("signup", "off"), ("daily",), ("upgrade",), ("restored",), ("checked",),
+                    ("remove-customer", 1, "--yes-delete", "Customer A")):
+        staff(*command)
+    assert capsys.readouterr().err == "" and w.pg.sql("select id from tenants") == [(b.tenant,)]
+    monkeypatch.setattr(S, "SAY_EVERY", 0.0)
+    staff("restored")
+    assert "The journal of approvals is still being read: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [("approver", "1", "{sam}", "--remove"), ("remove-customer", "1", "--yes-delete", "Customer A")])
+def test_a_long_journal_is_read_before_the_customer_is_locked(w, monkeypatch, command):
+    """That takes minutes, in which nobody else could do anything for this customer."""
+    a, tried = w.ready("Customer A"), []
+    s3 = in_s3(w, monkeypatch, t1=30)
+
+    def free(what, kw):
+        if what == "get" and f"{1:020d}" in kw["Key"]:
+            tried.append(w.pg.sql("select id from tenants for update nowait"))
+    s3.before = free
+    monkeypatch.setattr(S, "TOGETHER", 1)
+    staff(*(x.format(sam=a.approver.id) for x in command))
+    assert len(tried) >= 30
+
+
+def test_somebody_is_taken_off_the_list_although_the_answer_got_lost(w, monkeypatch):
+    c, s3 = w.ready(), MadeUpS3()
+    monkeypatch.setattr(S, "client", lambda: s3)
+    monkeypatch.setenv("DEXRAFLOW_APPROVERS", "s3://made-up-bucket/approvers.json")
+    S.open_file("s3://made-up-bucket/approvers.json").replace(w.approvers.read_text(), None)
+    s3.trouble["put"] = ["lost after"]
+    staff("approver", c.tenant, c.approver.id, "--remove")
+    assert log(w, c.tenant) == [(WHO, "approver_unlisted", f"p{c.approver.id}")]
+
+
 def test_init_makes_a_server_that_can_start_and_never_a_second_one_over_it(w, monkeypatch, tmp_path):
     w.pg.sql(f"drop schema {w.pg.schema} cascade")
     w.pg.sql(f"create schema {w.pg.schema}")
@@ -348,3 +423,19 @@ def test_a_customer_is_removed_whole_and_nobody_else(w):
     assert not any(count(a.tenant).values()) and count(b.tenant) == theirs, count(a.tenant)
     assert w.pg.sql("select hash from browser_sessions") == [(str(b.tenant),)] and noted(w, a.tenant) == [{"what": "customer_removed"}]
     assert a.admin.call("GET", "/v1/me").status_code in (401, 403) and b.admin.call("GET", "/v1/me").status_code == 200
+
+
+def test_a_removal_that_failed_is_not_repeated_after_a_restore(w, monkeypatch):
+    """The customer goes on working, and nobody can take a note back."""
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    monkeypatch.setattr(A, "remove", lambda *x: (_ for _ in ()).throw(psycopg2.OperationalError("made up")))
+    staff("remove-customer", a.tenant, "--yes-delete", "Customer A", code=2)
+    monkeypatch.undo()
+    w.environment(monkeypatch)
+    assert not noted(w, a.tenant) and a.admin.call("GET", "/v1/me").status_code == 200
+    real = Journal._add
+    monkeypatch.setattr(Journal, "_add", lambda self, tenant, note, unless: real(self, tenant, note, unless) if tenant == 0 else (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+    staff("remove-customer", a.tenant, "--yes-delete", "Customer A", code=2)            # without the note nothing is deleted
+    monkeypatch.setattr(Journal, "_add", real)
+    staff("restored")
+    assert w.pg.sql("select id from tenants order by id") == [(a.tenant,), (b.tenant,)]

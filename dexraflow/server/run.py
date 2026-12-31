@@ -291,6 +291,7 @@ def worker(local: bool) -> int:
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGINT, end)
     setup.guard = _guard(setup.dsn, journal)
+    setup.guard.beat = setup.beat               # a long journal takes minutes, and a worker without a sign would be ended
     setup.server = setup.guard.start()
     serve(setup)
     return 0

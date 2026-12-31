@@ -234,7 +234,8 @@ async def whole(request: Request) -> bytes:
 
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
-                  default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
+                  default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json",
+                  redirect_slashes=False)       # it would send a client to http://, together with the key in its request: this program does not see that TLS ended in front of it
     auth, door = Auth(settings.dsn, settings.schema, settings.logins, origin_of(settings.public_url, settings.local) if settings.console else ""), Door(settings.sender_a_minute, settings.senders_a_minute)
     flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
 

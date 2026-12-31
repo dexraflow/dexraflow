@@ -809,6 +809,20 @@ def test_how_many_requests_of_one_customer_arrive_at_once(w, c, monkeypatch):
     assert (r.status_code, r.json()["reason"], r.json()["retryable"]) == (429, "too_many_requests", True)
 
 
+def test_no_answer_sends_a_client_to_http(w, c):
+    """This program sees plain http, because TLS ends in front of it. A client that follows a redirect sends its request again, with the key in it."""
+    said = {"service": "hubspot", "address": str(4242000 + c.tenant), "key": "made-up-hubspot-key-2"}
+    assert w.client.post("/v1/connections/", json=said, headers={"Authorization": f"Bearer {c.admin.token()}"}, follow_redirects=False).status_code == 404
+    paths = {r.path for r in w.app.app.routes if "{" not in r.path}
+    assert len(paths) > 20
+    w.settings.senders_a_minute = 10**6
+    client = TestClient(api.create(w.settings), follow_redirects=False)
+    for i, path in enumerate(sorted(paths)):
+        for there in (path + "/", path.rstrip("/")):
+            r = client.get(there or "/", headers={"Authorization": f"Bearer {c.admin.token()}"})
+            assert "location" not in r.headers or r.headers["location"] == "/console/" or r.headers["location"].startswith("https://"), there
+
+
 def test_a_login_that_is_begun_counts_for_more(w):
     """Each one is a row in the database, and anybody can begin one."""
     client = TestClient(w.app, base_url=HERE, follow_redirects=False)

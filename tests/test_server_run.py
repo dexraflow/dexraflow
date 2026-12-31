@@ -331,6 +331,13 @@ def test_the_owner_of_the_tables_needs_no_superuser(monkeypatch):
         sql(owner_dsn(), f"drop database if exists {name} with (force)", "drop role if exists dexraflow_made_up_2", f"drop role if exists {name}")
 
 
+def test_a_public_key_can_be_given_as_text(tmp_path):
+    line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA made-up"
+    (tmp_path / "k.pub").write_text("in the file")
+    assert admin._key(line).read_text(encoding="utf-8") == line and admin._key(str(tmp_path / "k.pub")).read_text(encoding="utf-8") == "in the file"
+    assert admin._key("ssh-ed25519.pub") == Path("ssh-ed25519.pub") and admin._key("my key.pub") == Path("my key.pub")        # names of files
+
+
 # ---------------------------------------------------------------- the real programs
 def free():
     with socket.create_server(("127.0.0.1", 0)) as s:

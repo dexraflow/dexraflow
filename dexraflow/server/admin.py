@@ -162,6 +162,17 @@ def _listed(file: Path) -> dict:
     return found
 
 
+class _Line(str):
+    """A public key given as it is. A command that runs in a cloud cannot see the files of whoever gave it."""
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        return str(self)
+
+
+def _key(said: str) -> Path | _Line:
+    return _Line(said) if " " in said.strip() and said.startswith(("ssh-", "ecdsa-", "sk-")) else Path(said)
+
+
 def _need(name: str) -> str:
     if not os.environ.get(name):
         raise DexraflowError("DX102", f"{name} is not set", fix="See docs/recovery/server.md.")
@@ -189,10 +200,10 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     c.add_argument("--issuer", required=True)
     c.add_argument("--subject", required=True)
     c.add_argument("--role", action="append", default=[], choices=ROLES)
-    c.add_argument("--signing-key", type=Path, help="the .pub file of an approver")
+    c.add_argument("--signing-key", type=_key, help="the .pub file of an approver, or the line that is in it")
     command("person-off", "turn a person off: their login, keys, jobs and approvals", "customer", "person")
     c = command("approver", "the worker's own list: whose signature counts", "customer", "person")
-    c.add_argument("--signing-key", type=Path)
+    c.add_argument("--signing-key", type=_key)
     c.add_argument("--remove", action="store_true")
     c = command("key", "make an API key for a program", "customer", "person")
     c.add_argument("name")

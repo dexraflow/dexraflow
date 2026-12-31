@@ -70,6 +70,29 @@ def test_github_builds_it_and_pushes_nothing():
     assert not re.search(r"docker (push|login)|secrets\.", str(mine))
 
 
+def test_the_whole_server_is_started_from_the_image_before_a_merge():
+    """docker/test-server.sh cannot run here. That GitHub runs it after the build, as a cloud would, and in a network without a way out, can be seen."""
+    path = ROOT / "docker" / "test-server.sh"
+    script = path.read_bytes().decode("utf-8")
+    steps = [s.get("run", "") for s in yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]["server-image"]["steps"]]
+    built, = [n for n, run in enumerate(steps) if "docker build" in run]
+    started, = [n for n, run in enumerate(steps) if run.strip() == "bash docker/test-server.sh dexraflow-server"]
+    assert built < started and "set -euo pipefail" in script
+    assert re.findall(r"^DATABASE_IMAGE=(\S+)$", script, re.M) and all(re.fullmatch(r"postgres:17\.\d+-\w+@sha256:[0-9a-f]{64}", x) for x in re.findall(r"^DATABASE_IMAGE=(\S+)$", script, re.M))
+    for word in ("network create --internal", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 10001:10001", "--memory 512m"):
+        assert word in script, word
+    assert not re.search(r"docker (push|login)|--privileged|--publish| -p \d", script)
+    if os.name == "posix":
+        assert "\r" not in script and subprocess.run(["bash", "-n", str(path)]).returncode == 0
+
+
+def test_its_folder_in_memory_belongs_to_the_one_who_writes_there():
+    """Docker gives a tmpfs the mode of the folder under it, 700, but not its owner: without uid= only root could write to /work."""
+    for file in ("docker/server.Dockerfile", "docker/test-server.sh", ".github/workflows/ci.yml"):
+        given = re.findall(r"--tmpfs (/work\S*)", (ROOT / file).read_text(encoding="utf-8"))
+        assert given and all({"uid=10001", "gid=10001", "mode=700"} <= set(x.split(":", 1)[-1].split(",")) for x in given), file
+
+
 def test_without_settings_the_api_says_what_is_missing(tmp_path):
     """What the job looks for in the words of the program, without Docker: the same command, in an environment that holds only what the image and the job set."""
     for name in ("fastapi", "psycopg2", "uvicorn"):

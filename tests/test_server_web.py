@@ -494,6 +494,21 @@ def test_healthz_says_only_that_it_runs(w, c, monkeypatch):
     assert client.get("/v1/login").status_code == 503 and client.get("/v1/login").status_code == 429
 
 
+def test_healthz_answers_when_every_thread_is_taken(w, c, shared):
+    mine = {"Authorization": f"Bearer {c.operator.token()}"}
+    assert shared.get("/v1/me", headers=mine).status_code == 200
+    hangs, inside = threading.Event(), threading.Semaphore(0)
+    w.settings.ready = lambda: (inside.release(), hangs.wait(20))[2:]
+    with concurrent.futures.ThreadPoolExecutor(46) as pool:
+        others = [pool.submit(shared.get, "/v1/login", headers=mine) for _ in range(45)]
+        try:
+            assert all(inside.acquire(timeout=10) for _ in range(40))          # as many threads as there are
+            assert pool.submit(shared.get, "/healthz").result(5).status_code == 200
+        finally:
+            hangs.set()
+        assert {f.result().status_code for f in others} == {200}
+
+
 @pytest.fixture
 def connections(monkeypatch):
     """How many connections the login check had open at the same time."""
@@ -744,6 +759,31 @@ def test_how_many_requests_of_strangers_are_here_at_once():
         g.__exit__(None, None, None)
     held.clear()
     come("one")
+
+
+def test_how_many_requests_of_one_customer_arrive_at_once(w, c, monkeypatch):
+    door, held = web.Door(), []
+
+    def come(tenant):
+        held.append(door.reading(tenant))
+        held[-1].__enter__()
+    for i in range(web.ALL_READS):
+        come(i // web.READS)
+        if i + 1 == web.READS:
+            with pytest.raises(DexraflowError, match="at the same time"):
+                come(0)
+            held.pop()
+    with pytest.raises(DexraflowError, match="at the same time"):
+        come(-1)
+    held.pop()
+    for x in held:
+        x.__exit__(None, None, None)
+    assert not door._reads
+    assert c.operator.call("GET", "/v1/me").status_code == 200
+    monkeypatch.setattr(web, "READS", 0)
+    assert c.operator.call("GET", "/v1/me").status_code == 200           # it sends nothing, so nobody waits for it
+    r = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    assert (r.status_code, r.json()["reason"], r.json()["retryable"]) == (429, "too_many_requests", True)
 
 
 def test_a_login_that_is_begun_counts_for_more(w):

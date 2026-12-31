@@ -11,6 +11,8 @@ import os
 import re
 import signal
 import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,8 +26,10 @@ from .journal_s3 import open_file, open_journal
 from .restore import Guard
 from .vault import Opener, Sealer
 
-# Requests that the API works on or waits for, over all customers. Each can hold 256 KB, and every connection counts, also one that rests
-MOST_CONNECTIONS = 300
+# Requests that the API works on or waits for, over all customers: each can hold 256 KB. And connections that rest between two requests. `Named` counts both
+MOST_REQUESTS, MOST_RESTING = 300, 300
+# uvicorn's own limit, over every connection. Above it /healthz is refused too, and a load balancer would have the API replaced in the middle of a flood. So requests alone never reach it
+MOST_CONNECTIONS = 900
 # Seconds. A load balancer keeps a connection that rests for 60: were it closed here first, a request that comes in that moment would get a 502
 KEEP_ALIVE, KEEP_ALIVE_HERE = 75, 5
 LAST_REQUESTS, LAST_ANSWERS = 25, 100    # and until what is on its way is over, when the program is told to end
@@ -147,19 +151,56 @@ def front(local: bool, port: int) -> Front:
 
 
 class Named:
-    """Answers only to its own name. Otherwise a page of somebody else, whose name leads to this address, could talk to the API as if it were its own, and
-    an address that is made from the Host header would lead to them. A load balancer asks for /healthz by number."""
+    """What stands in front of the whole API. It answers only to its own name. Otherwise a page of somebody else, whose name leads to this address, could talk to the API as if it were its own, and
+    an address that is made from the Host header would lead to them. A load balancer asks for /healthz by number.
+
+    And nobody can fill the connections, which all customers share. Above MOST_REQUESTS a request is refused, except /healthz. An answer closes its
+    connection when the request did not arrive whole, because nobody would end that one, and when MOST_RESTING others wait for their next request."""
 
     def __init__(self, app: Any, hosts: frozenset[str] | None):
         self.app, self.hosts = app, hosts
+        self._here = 0
+        self._resting: OrderedDict[Any, float] = OrderedDict()       # the other end of a connection -> when it was answered. One that was closed there counts until its time is over
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self.hosts is not None and scope["path"] != "/healthz":
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        if scope["path"] != "/healthz":
             said = [v.decode("latin-1").lower() for k, v in scope["headers"] if k == b"host"]
-            if len(said) != 1 or said[0] not in self.hosts:
-                await send({"type": "http.response.start", "status": 421, "headers": [(b"content-type", b"application/problem+json"), (b"cache-control", b"no-store"), (b"connection", b"close")]})
-                return await send({"type": "http.response.body", "body": b'{"title":"Not found","status":421,"code":"DX602","reason":"other_host","detail":"This server has another name","fix":"Use the address that you were given.","retryable":false}'})
-        await self.app(scope, receive, send)
+            if self.hosts is not None and (len(said) != 1 or said[0] not in self.hosts):
+                return await self._refuse(send, 421, b'{"title":"Not found","status":421,"code":"DX602","reason":"other_host","detail":"This server has another name","fix":"Use the address that you were given.","retryable":false}')
+            if self._here >= MOST_REQUESTS:
+                return await self._refuse(send, 503, b'{"title":"Service unavailable","status":503,"code":"DX401","reason":"too_many_requests","detail":"Too many requests to Dexraflow at the moment","fix":"Wait a moment.","retryable":true}')
+        whole, sender = not any(k == b"transfer-encoding" or k == b"content-length" and v != b"0" for k, v in scope["headers"]), tuple(scope.get("client") or ())
+        self._resting.pop(sender, None)
+
+        async def read() -> Any:
+            nonlocal whole
+            part = await receive()
+            whole = whole or part["type"] == "http.request" and not part.get("more_body")
+            return part
+
+        async def answer(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                now = time.monotonic()
+                while self._resting and next(iter(self._resting.values())) < now - KEEP_ALIVE:
+                    self._resting.popitem(last=False)
+                if whole and len(self._resting) < MOST_RESTING:
+                    self._resting[sender] = now
+                else:
+                    message = {**message, "headers": [*message.get("headers", ()), (b"connection", b"close")]}
+            await send(message)
+        self._here += 1
+        try:
+            await self.app(scope, read, answer)
+        finally:
+            self._here -= 1
+
+    @staticmethod
+    async def _refuse(send: Any, status: int, body: bytes) -> None:
+        again = [(b"retry-after", b"2")] if status == 503 else []
+        await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/problem+json"), (b"cache-control", b"no-store"), (b"content-length", str(len(body)).encode()), (b"connection", b"close"), *again]})
+        await send({"type": "http.response.body", "body": body})
 
 
 def _way_out(where: str) -> None:

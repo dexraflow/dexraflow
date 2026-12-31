@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterator, Literal
@@ -238,10 +238,11 @@ def create(settings: Settings) -> FastAPI:
     auth, door = Auth(settings.dsn, settings.schema, settings.logins, origin_of(settings.public_url, settings.local) if settings.console else ""), Door(settings.sender_a_minute, settings.senders_a_minute)
     flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
 
-    async def ready(request: Request, call: Any, wait: Door | None = None) -> Any:
+    async def ready(request: Request, call: Any, wait: Door | None = None, reading: Any = None) -> Any:
         """Read the request, and answer it. A stranger waits for a turn in between, when nothing has to be read any more."""
         try:                                    # counted while it is read: the length that is announced can be a lie
-            request._body = await asyncio.wait_for(whole(request), settings.slowest)
+            with reading or nullcontext():
+                request._body = await asyncio.wait_for(whole(request), settings.slowest)
         except asyncio.TimeoutError:
             raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
         except ClientDisconnect:                # nobody is there to read an answer, and anybody can do it: no line in the log
@@ -268,7 +269,8 @@ def create(settings: Settings) -> FastAPI:
                 if settings.too_many(tenant):
                     raise too_often()
                 request.state.counted = True
-                answer = await ready(request, call)
+                sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
+                answer = await ready(request, call, reading=door.reading(tenant) if sends else None)
             else:
                 with door.guest(who):
                     answer = await ready(request, call, door)

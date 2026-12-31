@@ -27,7 +27,7 @@ import psycopg2
 from .. import approval
 from ..errors import DexraflowError, mask
 from . import audit_copy, db, health
-from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, STAFF
+from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, SERVER, STAFF
 from .approvals import ROLES as TAKEN
 from .auth import ADMIN, APPROVER, FOR_KEYS, OPERATOR, VIEWER, new_key
 from .journal_s3 import S3File, open_file, open_journal
@@ -165,6 +165,13 @@ class Admin:
     def has_login(self, service: str, account: str) -> bool:
         """Was this account connected with a login there, and not with a key? For `release`, which cannot withdraw it: only the worker can open it."""
         return bool(self._do("select 1 from connections where service=%s and account=%s and confirmed_at is not null and kind='oauth'", (service, account)))
+
+    def other_kms_key(self, key: str) -> None:
+        """Before the journal notes another key: what the key service locked opens only with the key that did it, and the worker knows only one of those."""
+        was = next((e["key"] for e in reversed(self._journal.entries(0)) if e["what"] == SERVER), key)
+        if was != key and self._do("select 1 from connections where starts_with(sealed, 'k:') union all select 1 from pending_connections where starts_with(sealed, 'k:') and ends_at > clock_timestamp()", ()):
+            raise DexraflowError("DX102", "A key of the key service cannot be exchanged for another key yet: customers' keys are locked with it, and no other opens them", "Nothing was noted, so the old one still counts.",
+                                 "Set DEXRAFLOW_KMS_KEY to what it was, letter by letter: another name of the same key counts as another key too. And do not delete the old key at AWS.")
 
     def pause(self, tenant: int, paused: bool) -> None:
         self._there("select id from tenants where id=%s", (tenant,), "customer")
@@ -503,6 +510,8 @@ def _alone(a: argparse.Namespace, out: Callable[[str], None], owner: str, schema
         if not key:
             raise DexraflowError("DX102", "The worker's key is not known", "The journal notes which one it is.", "Set DEXRAFLOW_WORKER_PUB, or DEXRAFLOW_KMS_KEY.")
         new = db.upgrade(owner, schema, environment)
+        if a.new_worker_key:
+            admin.other_kms_key(key)
         introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key)
         out("The database is now at this version." if new else "The database was at this version already.")
     elif a.what == "restored":
@@ -535,10 +544,13 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
     elif a.what == "reseal":                    # as the worker too: nobody else can open them
         from .run import opener
         from .tokens import reseal
-        n = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, opener())
+        n, left = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, opener())
         with Upkeep(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, journal, admin.who) as one:
-            one.store.note(admin.who, "resealed", f"{n} connections")
+            one.store.note(admin.who, "resealed", f"{n} connections" + (f", not {', '.join(left)}" if left else ""))
         out(f"Locked {n} connections with the key that counts now.")
+        if left:
+            out("Not these, so keep the old key:" + "".join(f"\n  {service}: {why}." for service, why in left.items()))
+            return 1
     elif a.what in ("purge", "forget"):          # as the worker, so that the database keeps the customers apart here too
         with Upkeep(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, journal, admin.who) as one:
             if a.what == "purge":

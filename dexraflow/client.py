@@ -30,6 +30,7 @@ GOOD = ("recovered", "not_needed", "complete")
 OVER = ("finished", "failed", "cancelled")
 TRIES, LONGEST = 5, 30.0
 AT_LEAST = 5.0                           # seconds for one answer, however little time is left: a short wait is still one whole look
+OF_ONE = re.compile(r"/v1/(jobs|keys|connections|policies(?!/check$)|recovery/(plans|batches|operations))/.")      # addresses with a number or a name of the customer's in them
 T = TypeVar("T")
 
 
@@ -473,5 +474,7 @@ class Dexraflow:
                     raise late
                 self._sleep(pause)
                 continue
+            if r.status_code == 404 and not OF_ONE.match(path):         # an older server gives the same answer as for a wrong number
+                said = {**(said if isinstance(said, dict) else {}), "detail": f"This server does not know {method} {path}", "fix": "It is older than this version of Dexraflow. Ask whoever runs it for a newer version."}
             raise KINDS.get(r.status_code, Unavailable if r.status_code >= 500 else ApiError)(said if isinstance(said, dict) else {}, r.status_code)
         raise AssertionError("not reached")

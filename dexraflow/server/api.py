@@ -82,6 +82,10 @@ class Settings:
     _seen: dict[int, list[float]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def in_a_browser(self) -> dict | None:
+        """For the API's description of itself, which names the address for programs: what only a browser can use is at the other one."""
+        return {"servers": [{"url": self.public_url}]} if self.api_url else None
+
     def writes(self) -> bool:
         """For people: so that nobody signs or starts something for nothing. What counts is what the worker reads by itself."""
         return not qualification.look(self.record, self.server, self.clock).why

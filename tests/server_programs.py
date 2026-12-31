@@ -23,7 +23,8 @@ def leads_to(host):
 
 if __name__ == "__main__":
     socket.getaddrinfo = look
-    from dexraflow.server import admin, egress
+    from dexraflow.server import admin, egress, run
     egress.resolve = leads_to
     egress.connect = lambda address, seconds: socket.create_connection(("127.0.0.1", int(os.environ["MADE_UP_PORT"])), timeout=seconds)
+    run.LAST_REQUESTS = int(os.environ.get("MADE_UP_LAST_REQUESTS", run.LAST_REQUESTS))
     raise SystemExit(admin.main(sys.argv[1:]))

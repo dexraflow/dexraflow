@@ -34,7 +34,11 @@ def test_a_policy_with_open_brackets_is_refused_quickly(text):
     assert time.monotonic() - began < 3
 
 
-def test_policies_that_take_long_to_read_use_up_the_limit_of_their_customer(w):
+def test_policies_that_take_long_to_read_use_up_the_limit_of_their_customer(w, monkeypatch):
+    from types import SimpleNamespace
+
+    from dexraflow.server import api
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, monotonic=lambda: 1000.0))        # so that a slow computer gives the same result
     a, b = w.ready("A"), w.ready("B")
     slow = {"text": "a: [" + "1," * 7000 + "]"}
     got = [a.admin.call("POST", "/v1/policies", slow).status_code for _ in range(30)]

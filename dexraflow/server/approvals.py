@@ -30,6 +30,7 @@ SERVER, MARKER, RESTORED = "server", "marker", "restored"      # for customer 0:
 # What takes something away is noted before it is done. The database can be put back to a moment before it, this cannot.
 KEY_OFF, PERSON_OFF, ROLES, FORBIDDEN, RELEASED, DISCONNECTED = "key_off", "person_off", "roles", "forbidden", "released", "disconnected"
 POLICY_OFF, PAUSED, FOUR_EYES, FORGOTTEN, CUSTOMER_REMOVED, LISTED = "policy_off", "paused", "four_eyes", "forgotten", "customer_removed", "approver_listed"
+STAFF = "staff"                          # for customer 0: what the operator did to the whole server, for which there is no audit log
 AHEAD = timedelta(minutes=2)             # the clock of the approver's computer may be ahead by this
 LOCK_WAIT = 5.0                          # seconds. One process that hangs with the journal in its hands must not hold up all customers
 
@@ -78,12 +79,17 @@ class Journal:
 
     def add(self, what: str, tenant: int, unless: Callable[[list[dict]], str] | None = None, **more: Any) -> str:
         """`unless` gets what the journal holds in the very moment of the note, and can say why there must be none. That is the answer."""
+        if any(isinstance(v, (dict, list)) and "{" in json.dumps(v) for v in more.values()):      # with a "}" inside, a line that was cut off could end like a whole one
+            return self._several(tenant, [{"what": what, **more}], unless)
         return self._add(tenant, {"what": what, "tenant": tenant, **more}, unless)
 
     def add_all(self, tenant: int, notes: list[dict], unless: Callable[[list[dict]], str] | None = None) -> str:
         """All of them or none, with nothing in between: they are one line."""
         if len(notes) < 2:
             return self.add(tenant=tenant, unless=unless, **notes[0]) if notes else ""
+        return self._several(tenant, notes, unless)
+
+    def _several(self, tenant: int, notes: list[dict], unless: Callable[[list[dict]], str] | None) -> str:
         return self._add(tenant, {"what": SEVERAL, "tenant": tenant, "notes": [json.dumps(n) for n in notes]}, unless)
 
     def tenants(self) -> set[int]:

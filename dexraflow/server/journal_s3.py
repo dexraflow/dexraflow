@@ -24,6 +24,8 @@ from .approvals import SERVER, Journal, _each, _unusable
 WAIT = 8.0                               # seconds for one note or one look, with every try. A request may leave 20 s after the last look at the services
 AGAIN = 300.0                            # seconds until all names are looked at again, not only the last ones
 TOGETHER = 32                            # notes that are read at the same time
+BEING_READ = "being_read"
+PORTION = 500                            # of so many at a time something is kept, when there is not enough time for all
 TAKEN = (409, 412)                       # somebody has the number, or is taking it now
 
 
@@ -167,14 +169,23 @@ class S3Journal:
         if not rows and tenant:                 # nothing was ever noted, or the whole folder is gone
             self._look(0, end)
         new = [(x, v) for x, v in rows if x > n]
-        if len(new) > 1:
-            with ThreadPoolExecutor(min(TOGETHER, len(new))) as pool:
-                bodies = list(pool.map(lambda r: self._read(tenant, *r, end), new))
-        else:
-            bodies = [self._read(tenant, *r, end) for r in new]
-        return self._merge(tenant, {**{x: (v, None) for x, v in rows if x <= n}, **{x: (v, b) for (x, v), b in zip(new, bodies)}}, started if whole else None)
+        out = self._merge(tenant, {x: (v, None) for x, v in rows if x <= n})
+        for i in range(0, len(new), PORTION):
+            if time.monotonic() > end:          # after a start there can be thousands. What was read is kept, so the next try goes on from there
+                raise DexraflowError("DX502", "The journal of approvals is still being read", "That takes a while after a start.", "Try again.", reason=BEING_READ)
+            some = new[i:i + PORTION]
+            if len(some) > 1:
+                with ThreadPoolExecutor(min(TOGETHER, len(some))) as pool:
+                    bodies = list(pool.map(lambda r: self._read(tenant, *r, end), some))
+            else:
+                bodies = [self._read(tenant, *some[0], end)]
+            out = self._merge(tenant, {x: (v, b) for (x, v), b in zip(some, bodies)})
+        if whole:
+            with self._lock:
+                self._seen[tenant].whole = started
+        return out
 
-    def _merge(self, tenant: int, found: dict[int, tuple[str, dict | None]], whole: float | None = None) -> tuple[int, list[dict]]:
+    def _merge(self, tenant: int, found: dict[int, tuple[str, dict | None]]) -> tuple[int, list[dict]]:
         with self._lock:
             seen = self._seen.setdefault(tenant, _Seen())
             for x, (version, body) in sorted(found.items()):
@@ -187,7 +198,6 @@ class S3Journal:
                     seen.notes += _each(body)
                 else:
                     raise _unusable("The journal of approvals has a hole")
-            seen.whole = whole or seen.whole
             return len(seen.versions), list(seen.notes)
 
     def _list(self, tenant: int, after: str, end: float) -> list[tuple[int, str]]:

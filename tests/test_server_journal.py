@@ -4,6 +4,7 @@ import multiprocessing
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,6 +131,13 @@ def test_several_notes_are_all_there_or_none(where):
     assert j.add_all(1, many) == "" and notes(j) == notes(where.open()) == many
     assert {e["at"] for e in j.entries(1)} == {NOW.isoformat()} and j.add_all(1, []) == "" and len(j.entries(1)) == 100
     assert j.add_all(1, [{"what": "one"}]) == "" and notes(j)[-1] == {"what": "one"}
+
+
+def test_a_note_can_hold_more_than_words(where):
+    a, b = where.open(), where.open()
+    a.add("made up", 1, kept={"1": 5}, rows=[{"x": "}"}], name="}{")
+    a.add("made up", 1)
+    assert [(e["what"], e.get("kept"), e.get("rows"), e.get("name")) for e in b.entries(1)] == [("made up", {"1": 5}, [{"x": "}"}], "}{"), ("made up", None, None, None)]
 
 
 def test_a_journal_that_is_not_there_is_not_an_empty_one(where):
@@ -346,6 +354,29 @@ def test_the_first_look_reads_many_notes_at_the_same_time(s3):
     began = time.monotonic()
     assert [e["target"] for e in s3.open().entries(1)] == [f"RP-{i}" for i in range(100)]
     assert time.monotonic() - began < 2
+
+
+def test_a_first_look_that_is_too_long_goes_on_at_the_next_try(monkeypatch):
+    """Thousands of notes after a start. What was read counts, and half of it is never taken for the whole."""
+    s3 = MadeUpS3()
+    a = S3Journal(s3, "made-up-bucket", "journal")
+    a.add("server", 0, id="made-up")
+    for i in range(10):
+        a.add("made up", 1, n=i)
+    fresh, now = S3Journal(s3, "made-up-bucket", "journal"), [0.0]
+    fresh.entries(0)
+    monkeypatch.setattr(S, "PORTION", 4)
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    s3.before = lambda what, kw: now.__setitem__(0, now[0] + (S.WAIT / 5 if what == "get" else 0))
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            found = fresh.entries(1)
+            break
+        except DexraflowError as e:
+            assert e.code == "DX502" and tries < 10
+    assert [e["n"] for e in found] == list(range(10)) and tries > 1
 
 
 def test_one_that_waits_for_s3_holds_up_no_other_customer(s3):

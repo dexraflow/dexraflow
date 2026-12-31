@@ -47,7 +47,8 @@ ASK_EVERY = 10                           # seconds, while it looks: does anybody
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
 GONE = str(LeaseLost())
-LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE)         # the job is given back, and goes on with what counts then
+HELD = "nothing is done on this server until its operator looked at it"
+LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE, HELD)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
@@ -72,6 +73,7 @@ class Setup:
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
     server: tuple[str, str] = ("", "")  # its number and environment. Only approvals that were signed for it count
+    guard: Any = None                   # `restore.Guard`: is the database the right one, and not one that was put back?
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
 
 
@@ -180,6 +182,8 @@ class Run:
     def why_not(self) -> str:
         if self.setup.ending.is_set():
             return ENDING
+        if self.setup.guard and self.setup.guard():
+            return HELD
         if self.store.paused():
             return PAUSE
         if self.reach is not None and self.reach != self.store.reach():
@@ -228,7 +232,7 @@ class Run:
         """Another worker goes on, or this one: at once, but not when the database fails again and again without any lead being done."""
         if "silent" in result:                  # what was said before the silence counts again
             result = {**{k: v for k, v in result.items() if k not in ("silent", "problem", "code", "before")}, **result.get("before", {})}
-        if why in (ENDING, PAUSE, CHANGED):
+        if why in (ENDING, PAUSE, CHANGED, HELD):
             return FINISHED, result, 0
         why = mask(why, emails=True)[:300]
         n = 1 if self.progress else int((self.job["result"] or {}).get("silent", 0)) + 1
@@ -337,6 +341,8 @@ class Run:
             raise LeaseLost()
         if stopped in LATER:
             return self.later(stopped, self.job["result"] or {"target": target})
+        if self.setup.guard and self.setup.guard.mark():        # now, not a minute ago. And a backup from before this job is known as one
+            return self.later(HELD, self.job["result"] or {"target": target})
         enough = rb is not None and self.ledger.in_a_row() >= MOST_BAD
         if stopped or looks or enough:           # only what was interrupted, and that only reads
             for n in ids:
@@ -442,6 +448,9 @@ def once(setup: Setup) -> int:
     """Everything that can be done now. How many jobs that was."""
     done, later = 0, dict[int, float]()
     while not setup.ending.is_set() and (found := next_jobs(setup.dsn, setup.schema)):
+        if setup.guard and (why := setup.guard.hourly()):
+            log.error("no job is taken: %s", why)
+            return done
         if setup.clock is utcnow and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:     # before every job. A slow clock would use an approval that is over
             log.error("this computer's clock is %.0f seconds away from the database's: no job is taken", ahead)
             return done

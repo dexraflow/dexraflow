@@ -48,8 +48,7 @@ def test_policies_that_take_long_to_read_use_up_the_limit_of_their_customer(w, m
 
 def test_a_stop_command_with_a_wrong_number_fails(w, monkeypatch, capsys):
     c, other = w.ready("A"), w.ready("B")
-    for name, value in (("OWNER_DSN", w.pg.owner), ("SERVER_SCHEMA", w.pg.schema), ("APPROVERS", str(w.approvers))):
-        monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
+    w.environment(monkeypatch)
     listed, person = w.approvers.read_text(), str(c.approver.id)
     said = []
     for wrong in (("forbid", "1", "hubspot", "4224"), ("forbid", "99", "hubspot", "4242"), ("approver", str(other.tenant), person, "--remove"), ("approver", "99", person, "--remove")):

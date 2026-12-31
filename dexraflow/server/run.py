@@ -9,8 +9,9 @@ from typing import Any
 
 from ..errors import DexraflowError
 from ..logs import Masked
-from .admin import _need
-from .approvals import Journal
+from .admin import _need, worker_key
+from .journal_s3 import open_file, open_journal
+from .restore import Guard
 from .vault import Opener, Sealer
 
 
@@ -38,6 +39,10 @@ def _logs() -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
+def _guard(dsn: str, journal: Any) -> Guard:
+    return Guard(dsn, os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), journal, worker_key(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")
+
+
 def api(port: int, local: bool) -> int:
     import uvicorn
 
@@ -49,9 +54,12 @@ def api(port: int, local: bool) -> int:
     if issuer and not issuer.startswith("https://"):
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     _logs()
-    settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
+    only, journal = _only(local), open_journal(_need("DEXRAFLOW_JOURNAL"))
+    settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), journal,
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local, _only(local))
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=only)
+    settings.ready = guard = _guard(settings.dsn, journal)
+    settings.server = guard.start()             # last: a mix of the parts of two servers does not start
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
     uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
     return 0
@@ -75,7 +83,8 @@ def worker(local: bool) -> int:
         for name in ("NO_PROXY", "no_proxy"):
             os.environ.pop(name, None)
     _logs()
-    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
+    journal = open_journal(_need("DEXRAFLOW_JOURNAL"))
+    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), open_file(_need("DEXRAFLOW_APPROVERS")), journal, Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
                   os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local),
                   engine={"together": at_once} if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else {})
 
@@ -83,5 +92,7 @@ def worker(local: bool) -> int:
         setup.ending.set()
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGINT, end)
+    setup.guard = _guard(setup.dsn, journal)
+    setup.server = setup.guard.start()
     serve(setup)
     return 0

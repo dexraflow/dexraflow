@@ -2,74 +2,125 @@
 
 None of this can be reached through the API. The two lists of approvers are kept apart on purpose: `person` changes the one in the
 database, `approver` the one in the worker's own file. An approval counts only when both have the key.
+
+Every act is in the audit log of its customer, in the same transaction. What takes something away is noted in the journal before it is done: the database can be
+put back to a moment when it was still there (`restore.py`).
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
+import hashlib
 import json
 import os
+import re
+import secrets
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import psycopg2
 
 from .. import approval
 from ..errors import DexraflowError, mask
-from . import db
-from .approvals import REMOVED, Journal
+from . import audit_copy, db
+from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, STAFF
+from .approvals import ROLES as TAKEN
 from .auth import ADMIN, APPROVER, FOR_KEYS, OPERATOR, VIEWER, new_key
-from .vault import make_key
+from .journal_s3 import S3File, open_file, open_journal
+from .restore import Guard, checked, fingerprint, introduce, remove, restored
+from .upkeep import INTERRUPTED_DAYS, KEEP_DAYS, Upkeep, customers, daily
+from .vault import make_key, public_half
 
 ROLES = (VIEWER, OPERATOR, APPROVER, ADMIN)
 
 
 class Admin:
-    def __init__(self, dsn: str, schema: str = "public"):
-        self._dsn, self._schema = dsn, schema
+    def __init__(self, dsn: str, schema: str = "public", journal: Any = None, staff: str = ""):
+        """`staff` is who does it. Without a journal nothing is noted there: that is for tests and for a server that is being made."""
+        self._dsn, self._schema, self._journal, self.who = dsn, schema, journal, f"staff {staff}".strip()
 
-    def _do(self, sql: str, args: tuple) -> list:
+    @contextmanager
+    def _begin(self) -> Iterator[Any]:
+        """One transaction, as the owner of the tables."""
         with closing(db.open_to(self._dsn)) as c, c, c.cursor() as q:
             q.execute(f"set local search_path to {db._name(self._schema)}")
+            yield q
+
+    def _audit(self, q: Any, tenant: int, what: str, about: str = "") -> None:
+        q.execute("insert into audit_log (tenant, who, what, about) values (%s,%s,%s,%s)", (tenant, self.who, what, about))
+
+    def _do(self, sql: str, args: tuple) -> list:
+        with self._begin() as q:
             q.execute(sql, args)
             return q.fetchall() if q.description else [(q.rowcount,)]
 
-    def _one(self, sql: str, args: tuple, what: str) -> Any:
+    def _act(self, tenant: int, sql: str, args: tuple, missing: str, what: str, about: str = "") -> Any:
+        """The first value of the row that it was done to, or an error when there was none. With its line in the audit log or not at all."""
+        with self._begin() as q:
+            q.execute(sql, args)
+            row = q.fetchone()
+            if not row:
+                raise DexraflowError("DX602", f"There is no such {missing}", reason="not_found")
+            self._audit(q, tenant, what, about)
+            return row[0]
+
+    def _note(self, tenant: int, what: str, **more: Any) -> None:
+        if self._journal:
+            self._journal.add(what, tenant, **more, by=self.who)
+
+    def _there(self, sql: str, args: tuple, missing: str) -> Any:
+        """Before anything is noted: a wrong number must not leave a note about somebody else's."""
         rows = self._do(sql, args)
         if not rows:
-            raise DexraflowError("DX602", f"There is no such {what}", reason="not_found")
+            raise DexraflowError("DX602", f"There is no such {missing}", reason="not_found")
         return rows[0][0]
+
+    def add_customer(self, name: str) -> int:
+        with self._begin() as q:
+            q.execute("insert into tenants (name) values (%s) returning id", (" ".join(name.split())[:80],))
+            tenant = int(q.fetchone()[0])
+            self._audit(q, tenant, "customer_new")
+            return tenant
 
     def add_person(self, tenant: int, issuer: str, subject: str, name: str, roles: list[str], key: str = "") -> int:
         if wrong := set(roles) - set(ROLES):
             raise DexraflowError("DX602", f"Not a role: {', '.join(sorted(wrong))}", fix=f"Use {', '.join(ROLES)}.")
         try:
-            return int(self._one("insert into people (tenant, issuer, subject, name, roles, signing_key) values (%s,%s,%s,%s,%s,%s) returning id",
-                                 (tenant, issuer, subject, " ".join(name.split())[:80], roles, approval.usable_key(key) if key else ""), "customer"))
+            with self._begin() as q:
+                q.execute("insert into people (tenant, issuer, subject, name, roles, signing_key) values (%s,%s,%s,%s,%s,%s) returning id",
+                          (tenant, issuer, subject, " ".join(name.split())[:80], roles, approval.usable_key(key) if key else ""))
+                person = int(q.fetchone()[0])
+                self._audit(q, tenant, "person_new", f"p{person}: {', '.join(sorted(roles))}")
+                return person
         except psycopg2.errors.UniqueViolation as e:
             raise DexraflowError("DX602", "This login already belongs to a person", "One login belongs to one customer.") from e
         except psycopg2.errors.ForeignKeyViolation as e:
             raise DexraflowError("DX602", "There is no such customer", reason="not_found") from e
 
-    def set_roles(self, tenant: int, person: int, roles: list[str], journal: Journal | None = None) -> None:
+    def set_roles(self, tenant: int, person: int, roles: list[str], journal: Any = None) -> None:
         """Whoever stops being an approver: what they approved ends too, and for that the journal is needed."""
+        journal = journal or self._journal
         if wrong := set(roles) - set(ROLES):
             raise DexraflowError("DX602", f"Not a role: {', '.join(sorted(wrong))}")
-        was = self._one("select roles from people where tenant=%s and id=%s", (tenant, person), "person")
-        if APPROVER in was and APPROVER not in roles:
-            if not journal:
-                raise DexraflowError("DX602", "Taking the role of an approver away needs the journal of approvals")
-            journal.add(REMOVED, tenant, person=f"p{person}")
-        self._one("update people set roles=%s where tenant=%s and id=%s returning id", (roles, tenant, person), "person")
+        was = self._there("select roles from people where tenant=%s and id=%s", (tenant, person), "person")
+        ends = APPROVER in was and APPROVER not in roles
+        if ends and not journal:
+            raise DexraflowError("DX602", "Taking the role of an approver away needs the journal of approvals")
+        if set(was) - set(roles) and journal:
+            journal.add_all(tenant, [*([{"what": REMOVED, "person": f"p{person}", "by": self.who}] if ends else []), {"what": TAKEN, "person": f"p{person}", "roles": roles, "by": self.who}])
+        self._act(tenant, "update people set roles=%s where tenant=%s and id=%s returning id", (roles, tenant, person), "person", "roles", f"p{person}: {', '.join(sorted(roles)) or 'none'}")
 
-    def turn_off(self, tenant: int, person: int, journal: Journal | None = None) -> None:
+    def turn_off(self, tenant: int, person: int, journal: Any = None) -> None:
         """At once: the login, every API key of theirs, their jobs, and with the journal also what they approved."""
-        if journal:                             # first, so that a problem here leaves nothing half done that looks done
-            journal.add(REMOVED, tenant, person=f"p{person}")
-        self._one("update people set off_at=clock_timestamp() where tenant=%s and id=%s returning id", (tenant, person), "person")
+        self._there("select id from people where tenant=%s and id=%s", (tenant, person), "person")
+        if journal := journal or self._journal:                 # first, so that a problem here leaves nothing half done that looks done
+            journal.add_all(tenant, [{"what": what, "person": f"p{person}", "by": self.who} for what in (REMOVED, PERSON_OFF)])
+        self._act(tenant, "with s as (delete from browser_sessions s using people p where p.tenant=%s and p.id=%s and s.issuer=p.issuer and s.subject=p.subject) "
+                          "update people set off_at=coalesce(off_at, clock_timestamp()) where tenant=%s and id=%s returning id", (tenant, person, tenant, person), "person", "person_off", f"p{person}")
 
     def add_key(self, tenant: int, person: int, name: str, roles: list[str], days: int = 90) -> str:
         """The key. It is shown this once: only its fingerprint is stored."""
@@ -77,8 +128,7 @@ class Admin:
             raise DexraflowError("DX602", f"A key cannot have the role {', '.join(sorted(wrong))}", "Approving is for people.", f"Use {', '.join(FOR_KEYS)}.")
         if not 1 <= days <= 366:
             raise DexraflowError("DX602", "A key lasts 1 to 366 days")
-        with closing(db.open_to(self._dsn)) as c, c, c.cursor() as q:
-            q.execute(f"set local search_path to {db._name(self._schema)}")
+        with self._begin() as q:
             q.execute("insert into api_keys (tenant, person, name, hash, roles, expires_at) select %s, id, %s, '', %s, clock_timestamp() + make_interval(days => %s) "
                       "from people where tenant=%s and id=%s and off_at is null returning id", (tenant, " ".join(name.split())[:80], roles, days, tenant, person))
             row = q.fetchone()
@@ -86,68 +136,166 @@ class Admin:
                 raise DexraflowError("DX602", "There is no such person", reason="not_found")
             key, stored = new_key(tenant, row[0])
             q.execute("update api_keys set hash=%s where tenant=%s and id=%s", (stored, tenant, row[0]))
+            self._audit(q, tenant, "key_new", f"key {row[0]} of p{person}: {', '.join(sorted(roles))}")
         return key
 
     def key_off(self, tenant: int, key: int) -> None:
-        self._one("update api_keys set off_at=clock_timestamp() where tenant=%s and id=%s returning id", (tenant, key), "key")
+        self._there("select id from api_keys where tenant=%s and id=%s", (tenant, key), "key")
+        self._note(tenant, KEY_OFF, key=key)
+        self._act(tenant, "update api_keys set off_at=coalesce(off_at, clock_timestamp()) where tenant=%s and id=%s returning id", (tenant, key), "key", "key_off", f"key {key}")
 
     def allow(self, tenant: int, service: str, target: str) -> None:
-        self._do("insert into allowed_targets (tenant, service, target) values (%s,%s,%s) on conflict do nothing", (tenant, service, target))
+        with self._begin() as q:
+            q.execute("insert into allowed_targets (tenant, service, target) values (%s,%s,%s) on conflict do nothing", (tenant, service, target))
+            self._audit(q, tenant, "allowed", f"{service} {target}")
 
     def forbid(self, tenant: int, service: str, target: str) -> None:
-        self._one("delete from allowed_targets where tenant=%s and service=%s and target=%s returning tenant", (tenant, service, target), "permission")
+        self._there("select tenant from allowed_targets where tenant=%s and service=%s and target=%s", (tenant, service, target), "permission")
+        self._note(tenant, FORBIDDEN, service=service, target=target)
+        self._act(tenant, "delete from allowed_targets where tenant=%s and service=%s and target=%s returning tenant", (tenant, service, target), "permission", "forbidden", f"{service} {target}")
 
     def release(self, service: str, account: str) -> int:
         """Take an account from the customer who has it, for one who can prove that it is theirs. The number of that customer."""
-        return int(self._one("delete from connections where service=%s and account=%s and confirmed_at is not null returning tenant", (service, account), "connected account"))
+        having = "from connections where service=%s and account=%s and confirmed_at is not null"
+        tenant = int(self._there(f"select tenant {having} order by tenant limit 1", (service, account), "connected account"))
+        self._note(tenant, RELEASED, service=service, account=account)
+        self._act(tenant, f"delete {having} and tenant=%s returning tenant", (service, account, tenant), "connected account", "released", f"{service} {account}")
+        return tenant
 
     def pause(self, tenant: int, paused: bool) -> None:
-        self._one("update tenants set paused=%s where id=%s returning id", (paused, tenant), "customer")
+        self._there("select id from tenants where id=%s", (tenant,), "customer")
+        if paused:
+            self._note(tenant, PAUSED, on=True)
+        self._act(tenant, "update tenants set paused=%s where id=%s returning id", (paused, tenant), "customer", "paused" if paused else "resumed")
 
     def four_eyes(self, tenant: int, on: bool) -> None:
-        self._one("update tenants set four_eyes=%s where id=%s returning id", (on, tenant), "customer")
+        self._there("select id from tenants where id=%s", (tenant,), "customer")
+        self._note(tenant, FOUR_EYES, on=on)
+        self._act(tenant, "update tenants set four_eyes=%s where id=%s returning id", (on, tenant), "customer", f"four_eyes_{'on' if on else 'off'}")
+
+    def same_company(self, tenant: int, other: int) -> int:
+        """From now on both may use one n8n server. The number that they share."""
+        if tenant == other:
+            raise DexraflowError("DX602", "These are not two customers")
+        with self._begin() as q:
+            q.execute("select id, company from tenants where id in (%s,%s) order by id for update", (tenant, other))
+            found = dict(q.fetchall())
+            if len(found) < 2:
+                raise DexraflowError("DX602", "There is no such customer", reason="not_found")
+            numbers = {x for x in found.values() if x is not None}
+            if len(numbers) > 1:                # then all others of both would share too, and nobody named them
+                raise DexraflowError("DX602", "Both belong to a company already, and to two different ones")
+            company = numbers.pop() if numbers else min(found)
+            q.execute("update tenants set company=%s where id in (%s,%s)", (company, tenant, other))
+            for one, two in ((tenant, other), (other, tenant)):
+                self._audit(q, one, "company", f"the same as customer {two}")
+            return int(company)
+
+    def signup(self, how: str, a_day: int | None = None) -> None:
+        """Who can make a project of their own: nobody, whoever has an invite, or everybody with a login. For the whole server, so it is noted in the journal."""
+        if a_day is not None and not 1 <= a_day <= 10_000:
+            raise DexraflowError("DX602", "New projects on one day: 1 to 10000")
+        self._note(0, STAFF, did="signup", about=how)
+        with self._begin() as q:
+            q.execute("update dexraflow_meta set value=%s where key='signup'", (how,))
+            if a_day is not None:
+                q.execute("update dexraflow_meta set value=%s where key='signup_a_day'", (str(a_day),))
+
+    def invite(self, note: str, days: int = 14) -> str:
+        """The code, for one project. It is shown this once: only its fingerprint is stored."""
+        if not 1 <= days <= 90:
+            raise DexraflowError("DX602", "An invite lasts 1 to 90 days")
+        code = secrets.token_urlsafe(24)
+        self._note(0, STAFF, did="invite", about=" ".join(note.split())[:80])
+        self._do("insert into invites (hash, note, ends_at) values (%s,%s, clock_timestamp() + make_interval(days => %s))", (hashlib.sha256(code.encode()).hexdigest(), " ".join(note.split())[:80], days))
+        return code
+
+    def remove_customer(self, tenant: int, name: str) -> None:
+        """Every row of theirs, for ever. `name` has to be theirs, letter by letter: a number is mistyped quickly."""
+        if self._there("select name from tenants where id=%s", (tenant,), "customer") != name:
+            raise DexraflowError("DX602", f"Customer {tenant} has another name", "Nothing was deleted.")
+        with self._begin() as q:
+            def do(sql: str, args: tuple) -> None:
+                q.execute(sql, args)
+            do("select 1 from tenants where id=%s for update", (tenant,))
+            do("select 1 from jobs where tenant=%s and status='running' and lease_until > clock_timestamp()", (tenant,))
+            if q.fetchone():
+                raise DexraflowError("DX503", f"A worker does something for customer {tenant} in this moment", "Nothing was deleted.", f"Run `dexraflow-server pause {tenant}`, and this again after a minute.")
+            self._note(tenant, CUSTOMER_REMOVED)
+            remove(do, tenant)
+
+    def listed(self, file: Path | S3File, tenant: int, person: int, key: str | None) -> None:
+        """The worker's own list, with a line in the audit log. When the list cannot be changed there is no such line."""
+        with self._begin() as q:
+            try:
+                self._audit(q, tenant, "approver_listed" if key else "approver_unlisted", f"p{person}{' ' + shown(key) if key else ''}")
+            except psycopg2.errors.ForeignKeyViolation as e:
+                raise DexraflowError("DX602", "There is no such customer", reason="not_found") from e
+            set_approver(file, tenant, person, key, self._journal, self.who)
 
 
-def set_approver(file: Path, tenant: int, person: int, key: str | None) -> None:
-    """In the worker's own list: this person's key, or nobody. The file is replaced in one step, so a worker never reads half of it,
-    and one change waits for the other, so none is lost. Who may read the file stays as it was."""
+def shown(key: str) -> str:
+    """The fingerprint of a public key, as `ssh-keygen -l` writes it."""
+    return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(approval.usable_key(key).split(" ")[1])).digest()).decode().rstrip("=")
+
+
+def set_approver(file: Path | S3File, tenant: int, person: int, key: str | None, journal: Any = None, by: str = "") -> None:
+    """In the worker's own list: this person's key, or nobody. One change waits for the other, or is told that it was late, so none is lost.
+    The journal says whose key it was and who put it there: whoever can change the list alone leaves a list that does not fit to it."""
     now = [approval.usable_key(key)] if key else None
-    if now is None and not file.exists():
-        raise DexraflowError("DX102", f"There is no list of approvers at {file}", "Nobody was removed.", "Check DEXRAFLOW_APPROVERS.")
-    with open(os.open(file.with_name(f".{file.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600), "w") as turn:
-        fcntl.flock(turn, fcntl.LOCK_EX)
-        everyone = _listed(file) if file.exists() else {}
+
+    def change(everyone: dict) -> str:
         mine = everyone.setdefault(str(tenant), {})
         if now:
             mine[f"p{person}"] = now
         elif not mine.pop(f"p{person}", None):
             raise DexraflowError("DX602", f"p{person} of customer {tenant} is not on the worker's list", fix="Nothing was removed. That is right for somebody who never was an approver. Otherwise check both numbers and DEXRAFLOW_APPROVERS.", reason="not_found")
-        fd, new = tempfile.mkstemp(dir=file.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(everyone, f, indent=2, sort_keys=True)
-                f.flush()
-                if file.exists():
-                    was = file.stat()
-                    if (was.st_uid, was.st_gid) != (os.fstat(f.fileno()).st_uid, os.fstat(f.fileno()).st_gid):
-                        os.fchown(f.fileno(), was.st_uid, was.st_gid)
-                    os.fchmod(f.fileno(), was.st_mode & 0o777)
-                os.fsync(f.fileno())
-            os.replace(new, file)
-        except OSError:
-            Path(new).unlink(missing_ok=True)
-            raise
-        if _listed(file).get(str(tenant), {}).get(f"p{person}") != now:
-            raise DexraflowError("DX502", f"{file.name} does not show the change", fix="Look at the file, and run this again.")
+        if journal:
+            journal.add(LISTED, tenant, person=f"p{person}", fingerprint=shown(key) if key else "", by=by)
+        return json.dumps(everyone, indent=2, sort_keys=True)
+    if isinstance(file, S3File):
+        text, was = file.read()                 # a list that is missing is an error here too: `init` makes it
+        file.replace(change(_parsed(file.name, text)), was)
+    else:
+        if now is None and not file.exists():
+            raise DexraflowError("DX102", f"There is no list of approvers at {file}", "Nobody was removed.", "Check DEXRAFLOW_APPROVERS.")
+        with open(os.open(file.with_name(f".{file.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600), "w") as turn:
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            _replace(file, change(_listed(file) if file.exists() else {}))
+    if _listed(file).get(str(tenant), {}).get(f"p{person}") != now:
+        raise DexraflowError("DX502", f"{file.name} does not show the change", fix="Look at the file, and run this again.")
 
 
-def _listed(file: Path) -> dict:
+def _replace(file: Path, text: str) -> None:
+    """In one step, so a worker never reads half of it. Who may read the file stays as it was."""
+    fd, new = tempfile.mkstemp(dir=file.parent)
     try:
-        found = json.loads(file.read_text(encoding="utf-8"))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            if file.exists():
+                was = file.stat()
+                if (was.st_uid, was.st_gid) != (os.fstat(f.fileno()).st_uid, os.fstat(f.fileno()).st_gid):
+                    os.fchown(f.fileno(), was.st_uid, was.st_gid)
+                os.fchmod(f.fileno(), was.st_mode & 0o777)
+            os.fsync(f.fileno())
+        os.replace(new, file)
+    except OSError:
+        Path(new).unlink(missing_ok=True)
+        raise
+
+
+def _listed(file: Path | S3File) -> dict:
+    return _parsed(file.name, file.read_text(encoding="utf-8"))
+
+
+def _parsed(name: str, text: str) -> dict:
+    try:
+        found = json.loads(text)
     except ValueError as e:
-        raise DexraflowError("DX102", f"{file.name} is not readable as a list of approvers") from e
-    if not isinstance(found, dict):
-        raise DexraflowError("DX102", f"{file.name} is not a list of approvers")
+        raise DexraflowError("DX102", f"{name} is not readable as a list of approvers") from e
+    if not isinstance(found, dict) or not all(isinstance(x, dict) for x in found.values()):
+        raise DexraflowError("DX102", f"{name} is not a list of approvers")
     return found
 
 
@@ -155,6 +303,30 @@ def _need(name: str) -> str:
     if not os.environ.get(name):
         raise DexraflowError("DX102", f"{name} is not set", fix="See docs/recovery/server.md.")
     return os.environ[name]
+
+
+def _staff() -> str:
+    """Who runs this command. For the audit log, so it is nobody's proof: whoever can run it can name somebody else."""
+    name = " ".join(_need("DEXRAFLOW_STAFF").split())
+    if not re.fullmatch(r"[\w .@-]{1,60}", name):
+        raise DexraflowError("DX102", "DEXRAFLOW_STAFF must be a plain name")
+    return name
+
+
+def worker_key() -> str:
+    """Which key the customers' keys are locked with, as the journal names it. "" where this program was not told. Each part knows it another way:
+    the API has the public half, the worker the private one (the newest first, when there are several), and with a key service both have its name."""
+    if name := os.environ.get("DEXRAFLOW_KMS_KEY"):
+        return fingerprint(name.encode())
+    if where := os.environ.get("DEXRAFLOW_WORKER_PUB"):
+        return fingerprint(Path(where).read_bytes())
+    if where := os.environ.get("DEXRAFLOW_WORKER_KEY"):
+        return fingerprint(public_half(Path(where.split(os.pathsep)[0]).read_bytes()))
+    return ""
+
+
+SERVICES = ("n8n", "hubspot", "lemlist", "slack")
+ALONE = ("init", "upgrade", "restored", "checked")         # these are for a server that is not, or not yet, as it should be
 
 
 def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> int:
@@ -168,7 +340,8 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
         return c
     c = command("init", "make the tables, the worker's key, an empty journal and an empty list of approvers")
     c.add_argument("folder", type=Path)
-    command("upgrade", "bring the tables of an earlier version to this one")
+    c = command("upgrade", "bring the tables of an earlier version to this one, and note in the journal whose it is")
+    c.add_argument("--new-worker-key", action="store_true", help="the worker's key was exchanged: note the new one")
     command("customer", "add a customer").add_argument("name")
     c = command("person", "add a person of a customer", "customer")
     c.add_argument("name")
@@ -177,9 +350,11 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     c.add_argument("--role", action="append", default=[], choices=ROLES)
     c.add_argument("--signing-key", type=Path, help="the .pub file of an approver")
     command("person-off", "turn a person off: their login, keys, jobs and approvals", "customer", "person")
+    command("roles", "what a person may do from now on: exactly these roles", "customer", "person").add_argument("--role", action="append", default=[], choices=ROLES)
     c = command("approver", "the worker's own list: whose signature counts", "customer", "person")
     c.add_argument("--signing-key", type=Path)
     c.add_argument("--remove", action="store_true")
+    command("four-eyes", "whether whoever asked for a plan can approve it", "customer").add_argument("how", choices=("on", "off"))
     c = command("key", "make an API key for a program", "customer", "person")
     c.add_argument("name")
     c.add_argument("--role", action="append", default=[], choices=FOR_KEYS)
@@ -187,14 +362,29 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     command("key-off", "turn an API key off", "customer", "key")
     for name, text in (("allow", "let Dexraflow write to an account, campaign or channel"), ("forbid", "take that back")):
         c = command(name, text, "customer")
-        c.add_argument("service", choices=("hubspot", "lemlist", "slack"))
+        c.add_argument("service", choices=SERVICES[1:])
         c.add_argument("target")
     c = command("release", "take an account from the customer who has it, for one who proved that it is theirs")
-    c.add_argument("service", choices=("n8n", "hubspot", "lemlist", "slack"))
+    c.add_argument("service", choices=SERVICES)
     c.add_argument("account", help="the number of the portal, team or workspace, or the name of the n8n server")
+    command("company", "two customers are the same company, and may share an n8n server", "customer", "other")
+    c = command("signup", "who can make a project of their own")
+    c.add_argument("how", choices=("off", "invite", "open"))
+    c.add_argument("--a-day", type=int, help="so many new projects at most, on one day")
+    c = command("invite", "make an invite for one project")
+    c.add_argument("note", help="for whom it is. Only the operator sees this")
+    c.add_argument("--days", type=int, default=14)
     for name, text in (("pause", "stop all work for a customer"), ("resume", "go on")):
         command(name, text, "customer")
-    command("purge", "take the values of leads out of what ended long ago", "customer").add_argument("--days", type=int, default=90)
+    command("purge", "take the values of leads out of what ended long ago", "customer").add_argument("--days", type=int, default=KEEP_DAYS)
+    c = command("daily", "what has to be done once a day: close what was interrupted long ago, purge, and copy the audit log")
+    c.add_argument("--days", type=int, default=KEEP_DAYS, help="for so long the values of what ended stay")
+    c.add_argument("--interrupted", type=int, default=INTERRUPTED_DAYS, help="for so long an interrupted plan waits for a person")
+    command("audit-check", "compare the audit log with its copy")
+    command("forget", "take everything about one contact out", "customer").add_argument("contact", help="the number of the contact at HubSpot")
+    command("remove-customer", "delete a customer and everything of theirs", "customer").add_argument("--yes-delete", required=True, metavar="NAME", help="the customer's name, letter by letter")
+    command("restored", "after the database was put back: repeat what the journal knows, and hold everything")
+    command("checked", "end that. Every customer is still paused, and goes on with `resume`")
     c = command("api", "run the API")
     c.add_argument("--port", type=int, default=8710)
     c.add_argument("--local", action="store_true", help="for one customer on this computer")
@@ -215,39 +405,119 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
         if a.what == "egress":
             return run.egress(a.port)
         return run.api(a.port, a.local) if a.what == "api" else run.worker(a.local)
-    schema = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public")
+    schema, owner, staff, environment = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), _need("DEXRAFLOW_OWNER_DSN"), _staff(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local"
+    if a.what == "init":
+        return _init(a.folder, owner, schema, environment, staff, out)
+    journal = open_journal(_need("DEXRAFLOW_JOURNAL"))
+    admin, guard = Admin(owner, schema, journal, staff), Guard(owner, schema, journal, "" if a.what == "upgrade" else worker_key(), os.environ.get("DEXRAFLOW_ENVIRONMENT", ""))
+    if a.what not in ALONE and (why := guard.look(held=False)):      # what is done to the wrong database, or to one that was put back, would be lost or worse
+        raise DexraflowError("DX502", why, "Nothing was done.", reason="held")
+    code = _alone(a, out, owner, schema, environment, journal, admin) if a.what in ALONE else _do(a, out, schema, journal, admin)
+    if a.what not in (*ALONE, "audit-check"):
+        try:
+            guard.mark()                        # a backup from before this act is known as one from now on. While everything is held it stays as it is
+        except DexraflowError as e:
+            print(f"It was done. But the journal has no new marker: {mask(e)}", file=sys.stderr)
+    return code
+
+
+def _init(folder: Path, owner: str, schema: str, environment: str, staff: str, out: Callable[[str], None]) -> int:
+    """The journal and the list of approvers are made in the folder too, or in S3 when their settings say so."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.stat().st_mode & 0o077:
+        raise DexraflowError("DX102", f"Others on this computer can open {folder}", "The worker's key and the list of approvers belong there.", f"Run: chmod 700 {folder}")
+    elsewhere = {k: v for k in ("DEXRAFLOW_JOURNAL", "DEXRAFLOW_APPROVERS") if (v := os.environ.get(k, "")).startswith("s3://")}
+    db.install(owner, schema, environment)
+    make_key(folder)
+    made = ["worker.key", "worker.pub"]
+    for setting, name, content in (("DEXRAFLOW_JOURNAL", "journal", ""), ("DEXRAFLOW_APPROVERS", "approvers.json", "{}")):
+        if setting not in elsewhere:
+            with open(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(content)
+            made.append(name)
+    if "DEXRAFLOW_APPROVERS" in elsewhere:
+        file = open_file(elsewhere["DEXRAFLOW_APPROVERS"])
+        assert isinstance(file, S3File)
+        file.replace("{}", None)
+    introduce(open_journal(elsewhere.get("DEXRAFLOW_JOURNAL") or folder / "journal"), db.about(owner, schema), (worker_key() if os.environ.get("DEXRAFLOW_KMS_KEY") else fingerprint((folder / "worker.pub").read_bytes())), f"staff {staff}")
+    out(f"Made the tables, and in {folder}: {', '.join(made)}" + "".join(f", and {v}" for v in elsewhere.values()))
+    return 0
+
+
+def _alone(a: argparse.Namespace, out: Callable[[str], None], owner: str, schema: str, environment: str, journal: Any, admin: Admin) -> int:
+    if a.what == "upgrade":
+        key = worker_key()
+        if not key:
+            raise DexraflowError("DX102", "The worker's key is not known", "The journal notes which one it is.", "Set DEXRAFLOW_WORKER_PUB, or DEXRAFLOW_KMS_KEY.")
+        new = db.upgrade(owner, schema, environment)
+        introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key)
+        out("The database is now at this version." if new else "The database was at this version already.")
+    elif a.what == "restored":
+        said = restored(owner, _need("DEXRAFLOW_WORKER_DSN"), schema, journal, _listed(open_file(_need("DEXRAFLOW_APPROVERS"))), admin.who, _copied())
+        for x in said["repeated"]:
+            out(f"Customer {x['customer']}: again {x['what']} " + ", ".join(f"{k} {v}" for k, v in x.items() if k not in ("customer", "what", "at")))
+        if said["gone"]:
+            out(f"These customers came after the backup, and are gone: {', '.join(map(str, said['gone']))}. Their numbers are not given out again.")
+        out("Every API key, session, job and open plan is over, and every customer is paused. Nobody can log in.\nNow look: do the people, their roles, the accounts and the targets of each customer fit to what they should be? "
+            "Then: dexraflow-server checked")
+    else:
+        checked(owner, schema, journal, admin.who)
+        out("People can log in again. Every customer is still paused. For each: dexraflow-server resume CUSTOMER")
+    return 0
+
+
+def _copied() -> Callable[[int], int] | None:
+    if not (where := os.environ.get("DEXRAFLOW_AUDIT_COPY")):
+        return None
+    store = audit_copy.open_copy(where)
+    return lambda tenant: audit_copy.last_number(store, tenant)
+
+
+def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal: Any, admin: Admin) -> int:
     if a.what == "approver":
         if bool(a.signing_key) == a.remove:
             raise DexraflowError("DX602", "Give --signing-key, or --remove")
-        set_approver(Path(_need("DEXRAFLOW_APPROVERS")), a.customer, a.person, None if a.remove else a.signing_key.read_text(encoding="utf-8"))
+        admin.listed(open_file(_need("DEXRAFLOW_APPROVERS")), a.customer, a.person, None if a.remove else a.signing_key.read_text(encoding="utf-8"))
         out(f"p{a.person} of customer {a.customer} is {'no longer' if a.remove else 'now'} on the worker's list.")
-        return 0
-    if a.what == "purge":                       # as the worker, so that the database keeps the customers apart here too
-        from .worker import purge
-        out(f"Removed the values of {purge(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, a.days)} records that ended more than {a.days} days ago.")
-        return 0
-    if a.what == "upgrade":
-        out("The database is now at this version." if db.upgrade(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local") else "The database was at this version already.")
-        return 0
-    admin = Admin(_need("DEXRAFLOW_OWNER_DSN"), schema)
-    if a.what == "init":
-        a.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if a.folder.stat().st_mode & 0o077:
-            raise DexraflowError("DX102", f"Others on this computer can open {a.folder}", "The worker's key and the list of approvers belong there.", f"Run: chmod 700 {a.folder}")
-        db.install(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")
-        make_key(a.folder)
-        for name, content in (("journal", ""), ("approvers.json", "{}")):
-            with open(os.open(a.folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-                f.write(content)
-        out(f"Made the tables, and in {a.folder}: worker.key, worker.pub, journal, approvers.json")
+    elif a.what in ("purge", "forget"):          # as the worker, so that the database keeps the customers apart here too
+        with Upkeep(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, journal, admin.who) as one:
+            if a.what == "purge":
+                out(f"Removed the values of {one.purge(a.days)} records that ended more than {a.days} days ago.")
+                return 0
+            said = one.forget(a.contact)
+        out(f"Removed everything about contact {a.contact} from {said['rows']} records. Remove them from HubSpot and from the executions of n8n too: what is there can be read again.")
+        if said["left"]:
+            out(f"Not from {', '.join(said['left'])}: a worker is at it. Run this again in some minutes.")
+            return 1
+    elif a.what == "daily":
+        where, reader = os.environ.get("DEXRAFLOW_AUDIT_COPY"), ""
+        if where:
+            store, reader = audit_copy.open_copy(where), _need("DEXRAFLOW_AUDIT_DSN")
+        bad = daily(_need("DEXRAFLOW_WORKER_DSN"), schema, journal, admin.who, (lambda t: audit_copy.copy(store, reader, schema, t)) if where else None, a.days, a.interrupted, out=out)
+        if not where:
+            out("The audit log was not copied: DEXRAFLOW_AUDIT_COPY is not set.")
+        return 1 if bad else 0
+    elif a.what == "audit-check":
+        store, reader, bad = audit_copy.open_copy(_need("DEXRAFLOW_AUDIT_COPY")), _need("DEXRAFLOW_AUDIT_DSN"), 0
+        for t in customers(reader, schema):
+            n, wrong = audit_copy.check(store, reader, schema, t, journal)
+            bad += len(wrong)
+            out(f"Customer {t}: {n} lines compared" + "".join(f"\n  {x}" for x in wrong))
+        return 1 if bad else 0
     elif a.what == "customer":
-        out(f"Customer {db.add_tenant(_need('DEXRAFLOW_OWNER_DSN'), a.name, schema)}")
+        out(f"Customer {admin.add_customer(a.name)}")
     elif a.what == "person":
         n = admin.add_person(a.customer, a.issuer, a.subject, a.name, a.role, a.signing_key.read_text(encoding="utf-8") if a.signing_key else "")
         out(f"Person {n}" + (". Their approvals count once `dexraflow-server approver` puts the key on the worker's list too." if APPROVER in a.role else ""))
     elif a.what == "person-off":
-        admin.turn_off(a.customer, a.person, Journal(_need("DEXRAFLOW_JOURNAL")))
+        admin.turn_off(a.customer, a.person)
         out(f"Person {a.person} is off. Now remove them from the worker's list too: dexraflow-server approver {a.customer} {a.person} --remove")
+    elif a.what == "roles":
+        admin.set_roles(a.customer, a.person, sorted(set(a.role)))
+        out(f"Person {a.person} has the roles {', '.join(sorted(set(a.role))) or 'none'}.")
+    elif a.what == "four-eyes":
+        admin.four_eyes(a.customer, a.how == "on")
+        out(f"Whoever asked for a plan {'cannot' if a.how == 'on' else 'can'} approve it.")
     elif a.what == "key":
         out(admin.add_key(a.customer, a.person, a.name, a.role, a.days))
         print("This is the only time it is shown.", file=sys.stderr)
@@ -259,6 +529,18 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     elif a.what in ("allow", "forbid"):
         getattr(admin, a.what)(a.customer, a.service, a.target)
         out(f"{a.service} {a.target}: {'may be written to' if a.what == 'allow' else 'is not written to any more'}.")
+    elif a.what == "company":
+        admin.same_company(a.customer, a.other)
+        out(f"Customers {a.customer} and {a.other} are one company, and may use the same n8n server.")
+    elif a.what == "signup":
+        admin.signup(a.how, a.a_day)
+        out({"off": "Nobody can make a project.", "invite": "Whoever has an invite can make a project.", "open": "Everybody with a login can make a project."}[a.how])
+    elif a.what == "invite":
+        out(admin.invite(a.note, a.days))
+        print(f"For one project, within {a.days} days. This is the only time it is shown.", file=sys.stderr)
+    elif a.what == "remove-customer":
+        admin.remove_customer(a.customer, a.yes_delete)
+        out(f"Customer {a.customer} and everything of theirs is deleted. Take their approvers off the worker's list too.")
     else:
         admin.pause(a.customer, a.what == "pause")
         out(f"Customer {a.customer} is {'paused' if a.what == 'pause' else 'running'}.")

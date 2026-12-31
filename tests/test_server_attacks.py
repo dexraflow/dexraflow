@@ -127,7 +127,7 @@ def test_what_was_not_checked_is_not_sent(w, tmp_path):
     w.customer()
     with pytest.raises(DexraflowError) as e:
         Approvals(w.approvers, Journal(w.journal), 1, "a run").used(1001)
-    assert e.value.code == "DX502" and not w.journal.read_text()
+    assert e.value.code == "DX502" and not Journal(w.journal).tenants()
 
 
 def test_after_a_refused_request_the_approval_is_used_up_and_nobody_is_told_otherwise(w):
@@ -827,15 +827,18 @@ def test_init_does_not_put_keys_where_others_can_read(tmp_path, monkeypatch, cap
     folder.mkdir()
     folder.chmod(0o755)
     monkeypatch.setenv("DEXRAFLOW_OWNER_DSN", "postgresql://nobody@127.0.0.1:1/none")
+    monkeypatch.setenv("DEXRAFLOW_STAFF", "Kim Keeper")
     assert A.main(["init", str(folder)]) == 2 and not list(folder.iterdir()) and "chmod 700" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("dsn", ["postgresql://owner:made-up@pass-word@127.0.0.1:1/x", "postgresql://owner:made-up/pass-word@127.0.0.1:1/x", "host=127.0.0.1 port=1 password=made-up pass-word"])
-def test_a_mistyped_database_address_shows_no_password(dsn, monkeypatch, capsys):
-    monkeypatch.setenv("DEXRAFLOW_OWNER_DSN", dsn)
+def test_a_mistyped_database_address_shows_no_password(dsn, monkeypatch, capsys, tmp_path):
+    (tmp_path / "journal").write_text('{"at": "2026-12-01T00:00:00+00:00", "tenant": 0, "what": "server"}\n')
+    for name, value in (("OWNER_DSN", dsn), ("STAFF", "Kim Keeper"), ("JOURNAL", str(tmp_path / "journal"))):
+        monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
     assert A.main(["customer", "Made up"]) == 2
     said = "".join(capsys.readouterr())
-    assert "pass-word" not in said and "made-up" not in said
+    assert "pass-word" not in said and "made-up" not in said and "database" in said, said
 
 
 def test_a_list_of_test_accounts_is_never_ignored(monkeypatch):
@@ -1129,13 +1132,13 @@ def test_a_batch_is_noted_once_also_when_its_worker_ended_before_the_note(w, mon
     real = Approvals.batch
     monkeypatch.setattr(Approvals, "batch", lambda *a: (_ for _ in ()).throw(RuntimeError("the computer failed")))
     w.work()
-    assert not w.journal.read_text()
+    assert not Journal(w.journal).tenants()
     monkeypatch.setattr(Approvals, "batch", real)
     for _ in range(3):
         c.gtm.now += timedelta(minutes=16)
         w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
         w.work()
-    notes = [json.loads(line) for line in w.journal.read_text().splitlines()]
+    notes = Journal(w.journal).entries(c.tenant)
     assert [(e["what"], e["target"], len(e["plans"])) for e in notes] == [("batch", "RB-1", 2)] and "example.com" not in w.journal.read_text()
 
 

@@ -66,6 +66,10 @@ class Opener:
         return out
 
 
+def public_half(private: bytes) -> bytes:
+    return X25519PrivateKey.from_private_bytes(private).public_key().public_bytes(*_RAW)
+
+
 def make_key(folder: Path) -> None:
     """`worker.key` for the worker alone, and `worker.pub` for the API."""
     private = X25519PrivateKey.generate()

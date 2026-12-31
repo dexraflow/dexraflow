@@ -17,6 +17,7 @@ from dexraflow.server.admin import Admin, set_approver
 from dexraflow.server.api import Settings, create
 from dexraflow.server.approvals import Journal
 from dexraflow.server.auth import Logins
+from dexraflow.server.restore import Guard, fingerprint, introduce
 from dexraflow.server.vault import Opener, Sealer, make_key
 
 ISSUER, AUDIENCE = "https://login.example.com", "dexraflow"
@@ -68,12 +69,22 @@ class ServerWorld:
         self.approvers.write_text("{}")
         about = db.about(self.pg.owner, self.pg.schema)
         self.identity = (about["server"], about["environment"])
+        introduce(Journal(self.journal), about, fingerprint((self.folder / "worker.pub").read_bytes()), "a test")
         self.admin, self.gtm, self.n = Admin(self.pg.owner, self.pg.schema), {}, 0
         self.settings = Settings(self.pg.api, Sealer((self.folder / "worker.pub").read_bytes()), Journal(self.journal, lambda: self.now()), Logins(ISSUER, AUDIENCE, lambda token: LOGIN_KEY.public_key()), "cli",
                                  self.pg.schema, local=local, server=self.identity, clock=lambda: self.now(), **settings)
         self.client = TestClient(create(self.settings), raise_server_exceptions=False)
         self.setup = self.worker()
         self.tmp = tmp_path
+
+    def environment(self, monkeypatch, **more):
+        """What an operator sets to run a command on this server."""
+        for name, value in {"OWNER_DSN": self.pg.owner, "WORKER_DSN": self.pg.worker, "API_DSN": self.pg.api, "AUDIT_DSN": self.pg.audit, "SERVER_SCHEMA": self.pg.schema, "JOURNAL": self.journal, "APPROVERS": self.approvers,
+                            "WORKER_PUB": self.folder / "worker.pub", "STAFF": "Kim Keeper", **more}.items():
+            monkeypatch.setenv(f"DEXRAFLOW_{name}", str(value))
+
+    def guard(self):
+        return Guard(self.pg.worker, self.pg.schema, Journal(self.journal), fingerprint((self.folder / "worker.pub").read_bytes()), self.identity[1])
 
     def now(self):
         return next(iter(self.gtm.values())).now

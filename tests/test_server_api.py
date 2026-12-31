@@ -228,8 +228,10 @@ def test_a_confirmed_execution_is_not_read_at_every_look(w):
 def test_the_faster_reading_is_a_setting_of_the_worker(tmp_path, monkeypatch, value, together):
     from dexraflow.recovery.together import at_once
     from dexraflow.server import run, worker
+    from dexraflow.server.restore import Guard
     from dexraflow.server.vault import make_key
     make_key(tmp_path)
+    monkeypatch.setattr(Guard, "start", lambda self: ("made-up", "local"))
     for name, v in {"DEXRAFLOW_WORKER_DSN": "dbname=none", "DEXRAFLOW_APPROVERS": str(tmp_path / "approvers.json"), "DEXRAFLOW_JOURNAL": str(tmp_path / "journal"),
                     "DEXRAFLOW_WORKER_KEY": str(tmp_path / "worker.key"), "DEXRAFLOW_ENVIRONMENT": "", "DEXRAFLOW_TEST_ACCOUNTS": "", "DEXRAFLOW_READ_TOGETHER": value}.items():
         monkeypatch.setenv(name, v)

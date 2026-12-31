@@ -71,6 +71,27 @@ def test_github_builds_it_and_pushes_nothing():
     assert not re.search(r"docker (push|login)|secrets\.", str(mine))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="needs a shell")
+@pytest.mark.parametrize("there, taken", [(("17", "18"), "18"), (("16", "17"), "16"), (("9.6", "16", "17", "18"), "18"), (("17",), "17")])
+def test_the_recovery_tests_take_another_postgresql_than_the_servers_tests(tmp_path, there, taken):
+    """The two steps of the workflow, run here on made-up folders. With 17 alone they still run, and GitHub shows a warning."""
+    steps = {s.get("name"): s for s in yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]["server-ledger"]["steps"]}
+    for v in there:
+        (place := tmp_path / "postgresql" / v / "bin").mkdir(parents=True)
+        (place / "initdb").write_text(f"#!/bin/sh\necho 'initdb (PostgreSQL) {v}.1'\n")
+        (place / "initdb").chmod(0o755)
+    look = steps["Which PostgreSQL the recovery tests take"]["run"]
+    use, = [s["run"] for s in steps.values() if s.get("env", {}).get("DEXRAFLOW_TEST_LEDGER") == "postgres"]
+    assert list(steps).index("Which PostgreSQL the recovery tests take") > next(n for n, s in enumerate(steps.values()) if "apt-get install" in s.get("run", "") and "postgresql-17" in s["run"])
+    run = lambda text, **more: subprocess.run(["bash", "-e", "-c", text.replace("/usr/lib/", f"{tmp_path}/")],      # noqa: E731
+                                              env={"PATH": os.environ["PATH"], "GITHUB_ENV": str(tmp_path / "env"), **more}, capture_output=True, text=True)
+    done = run(look)
+    assert done.returncode == 0 and f"(PostgreSQL) {taken}.1" in done.stdout and ("::warning" in done.stdout) is (taken == "17"), done
+    named = dict(x.split("=", 1) for x in (tmp_path / "env").read_text().splitlines())
+    first = use.splitlines()[0]                 # before anything of Python
+    assert "PATH=" in first and run(first, **named).stdout == f"initdb (PostgreSQL) {taken}.1\n"
+
+
 def test_the_whole_server_is_started_from_the_image_before_a_merge():
     """docker/test-server.sh cannot run here. That GitHub runs it after the build, as a cloud would, and in a network without a way out, can be seen."""
     path = ROOT / "docker" / "test-server.sh"

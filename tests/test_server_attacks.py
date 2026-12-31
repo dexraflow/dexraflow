@@ -852,6 +852,7 @@ def test_the_log_holds_no_address_of_a_lead(monkeypatch):
     import logging
 
     from dexraflow.server import run
+    monkeypatch.setattr(logging.getLogger("dexraflow"), "propagate", True)      # the command line, used by another test before this one, keeps it to itself
     root, out = logging.getLogger(), io.StringIO()
     handlers, level, was = root.handlers[:], root.level, {n: logging.getLogger(n).level for n in ("urllib3", "requests")}
     try:

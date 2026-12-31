@@ -117,10 +117,17 @@ jobs:
       - run: python -m pip install -e ".[server,dev]"
       - name: A browser for the tests of the console
         run: python -m pip install "playwright>=1.49" && python -m playwright install --with-deps chromium
-      - name: Run the server's tests
+      # The major version that a server for others runs on. The machine has another one, which the recovery tests below use: so both are tried, in the same minutes.
+      - name: PostgreSQL 17, from the packages of PostgreSQL itself
+        run: |
+          echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf > /dev/null      # the tests start their own
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
+          /usr/lib/postgresql/17/bin/initdb --version | grep -F "(PostgreSQL) 17."
+      - name: Run the server's tests on PostgreSQL 17
         env:
           DEXRAFLOW_REQUIRE_BROWSER: "1"
-        run: python -m pytest -q tests/test_server_*.py
+        run: PATH="/usr/lib/postgresql/17/bin:$PATH" python -m pytest -q tests/test_server_*.py
       - name: Run the recovery tests on PostgreSQL, in four parts at the same time
         env:
           DEXRAFLOW_TEST_LEDGER: postgres

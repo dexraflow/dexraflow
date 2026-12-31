@@ -886,3 +886,82 @@ def test_a_word_about_the_lead_of_another_customer_counts_nowhere(w, c):
     add(c.tenant, first + 2, again)
     w.pg.sql("update recovery_operations set data=(data::jsonb || '{\"execution_id\": \"7001 again\"}')::text where tenant=%s", (c.tenant,))
     assert left(c) == []
+
+
+# ------------------------------------------------------------ the text and what the server has
+def warns(t):
+    return t.page.evaluate("() => !dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+
+
+def test_a_conflict_about_a_text_that_nobody_touched_keeps_it(tab, w, c):
+    """Switched off, and switched on again by storing the same text. A colleague was faster."""
+    assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").status_code == 200
+    t = tab(c.admin)
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    assert c.admin.call("POST", "/v1/policies", {"text": old + "# of a colleague\n"}).status_code == 201
+    t.press("Store it")
+    t.yes("Store it")
+    expect(main).to_contain_text("changed while you wrote")
+    assert box.input_value() == old and warns(t)
+    t.press("Go on with my text")
+    expect(t.page.locator("#said")).to_contain_text("takes the place of")
+    assert box.input_value() == old and warns(t) and "It is not stored" in words(main)
+
+
+def test_what_is_taken_back_right_after_storing_is_a_change_too(tab, w, c):
+    t, held, done = tab(c.admin), [], []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old + "# a mistake\n")
+    t.page.route("**/v1/policies/" + c.policy, lambda r: held.append(r) if done else r.continue_())
+    t.page.on("response", lambda r: done.append(1) if r.request.method == "POST" and r.url.endswith("/v1/policies") else None)
+    with t.page.expect_request(lambda r: bool(done) and r.url.endswith("/v1/policies/" + c.policy)):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old)
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    assert box.input_value() == old and warns(t) and "It is not stored" in words(main)
+
+
+def test_a_text_that_became_another_policy_does_not_bring_the_first_along(tab, w, c):
+    t, held = tab(c.admin), []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old.replace(f"policy: {c.policy}", "policy: another_name"))
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with t.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/v1/policies")):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old + "# more\n")
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text(f"is stored. What you wrote since is not, and is still at \"{c.policy}\".")
+    assert "policy: another_name" in box.input_value() and "It is not stored" not in words(main) and warns(t)
+    main = t.go("policies/" + c.policy)
+    assert box.input_value() == old + "# more\n" and "It is not stored" in words(main)
+
+
+def test_a_lost_answer_is_not_the_end_of_a_text(tab, w, c):
+    """It arrived, and nobody was told. The text was taken back meanwhile, which is a change by now."""
+    t, held = tab(c.admin), []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old + "# a mistake\n")
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with t.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/v1/policies")):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old)
+    assert warns(t)
+    held[0].fetch()
+    held[0].abort()
+    expect(main).to_contain_text("it is not known whether it got this")
+    assert warns(t)
+    t.go("jobs")
+    main = t.go("policies/" + c.policy)
+    assert box.input_value() == old and "It is not stored" in words(main) and "changed while you wrote" not in words(main)

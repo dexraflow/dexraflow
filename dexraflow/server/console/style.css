@@ -49,6 +49,7 @@ nav a[aria-current] { background: var(--soft); color: var(--brand); font-weight:
 main { display: flex; flex-direction: column; gap: 24px; align-items: stretch; padding: 24px 24px 96px; min-width: 0; }
 section, article, form, .field, .after:not(:empty) { display: flex; flex-direction: column; gap: 12px; }
 main > p, section > p, article > p { max-width: 76ch; }
+main bdi { white-space: break-spaces; }              /* a value from outside is shown with every space it has */
 .loading { color: var(--muted); }
 #said { position: fixed; right: 16px; bottom: 16px; left: 16px; width: fit-content; max-width: 420px; margin: 0 0 0 auto; padding: 12px 16px; border-radius: 8px; background: var(--ink); color: var(--surface); z-index: 3; }
 #said:empty { padding: 0; }

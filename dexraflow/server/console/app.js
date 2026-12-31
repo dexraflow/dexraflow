@@ -64,7 +64,7 @@ class Problem extends Error {
 }
 class Gone extends Error {}                                 // the person has gone on to another page, so nobody waits for this answer
 
-const TRIES = 3, LONGEST = 60;
+const TRIES = 3, LONGEST = 60, PATIENCE = 45;              // seconds. The server ends its own work long before that, so whatever takes longer is not going to answer
 const waiting = new Map();                                  // what was sent and not answered for certain -> its Idempotency-Key. So the same thing sent again is the same request, also after a lost answer
 let line = Promise.resolve();                               // one request after the other: the server takes only a few of one project at once
 const pause = (s) => new Promise((done) => setTimeout(done, s * 1000));
@@ -80,16 +80,19 @@ const post = (path, body) => ask(path, "POST", body);
 async function send(path, method, body, at) {
   const what = method === "GET" ? "" : JSON.stringify([method, path, body]);
   if (what && !waiting.has(what)) waiting.set(what, word());
-  const headers = {"X-Dexraflow-Console": "1", Accept: "application/json", ...(body === undefined ? {} : {"Content-Type": "application/json"}), ...(what ? {"Idempotency-Key": waiting.get(what)} : {})};
+  const headers = {"X-Dexraflow-Console": "1", Accept: "application/json", ...(body === undefined ? {} : {"Content-Type": "application/json"}), ...(what ? {"Idempotency-Key": waiting.get(what)} : {}), ...(me && me.as ? {"X-Dexraflow-As": me.as} : {})};
   for (let n = 1; ; n++) {
     if (method === "GET" && at !== shown) throw new Gone();
-    let r;
+    const end = new AbortController(), clock = setTimeout(() => end.abort(), PATIENCE * 1000);
+    let r, said;
     try {
-      r = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", redirect: "error", cache: "no-store"});
+      r = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", redirect: "error", cache: "no-store", signal: end.signal});
+      said = await r.json().catch((e) => { if (e instanceof SyntaxError) return {}; throw e; });
     } catch {
       throw new Problem({detail: "The server did not answer, so it is not known whether it got this.", fix: "Check your connection, and try again."}, 0);
+    } finally {
+      clearTimeout(clock);
     }
-    const said = await r.json().catch(() => ({}));
     if ((r.status === 429 || r.status === 503) && said.reason !== "held" && n < TRIES) {
       const s = Math.min(LONGEST, Math.max(1, Number(r.headers.get("Retry-After")) || 2));
       say(`The server is busy. Trying again in ${many(s, "second")}.`);
@@ -98,7 +101,13 @@ async function send(path, method, body, at) {
     }
     if (r.ok || (r.status < 500 && r.status !== 408 && r.status !== 429)) waiting.delete(what);        // answered for certain. Whatever is sent next is something new
     if (r.ok) return said;
+    if (said.reason === "other_login") {                     // another tab signed in as somebody else. Nothing was done, and this one starts anew
+      me = null;
+      setTimeout(route);
+      throw new Gone();
+    }
     if (r.status === 401 && me && me.signed_in) {
+      if (drafts.size && what) throw new Problem({detail: "Your session is over, so nothing was done.", fix: "Your text is still here. Sign in in a new tab, come back to this one, and press the button again.", reason: "session_over"}, 401);
       me = {signed_in: false, over: true, login: true};
       setTimeout(route);
       throw new Gone();
@@ -111,7 +120,7 @@ async function send(path, method, body, at) {
 function wrong(e, again) {
   if (!(e instanceof Problem)) return h("div", {class: "box bad", role: "alert"}, h("h2", null, "This page has a problem"), p("Dexraflow's console could not show this. ", val(e && e.message)));
   return h("div", {class: "box bad", role: "alert"}, h("h2", null, e.status === 403 ? "This is not for you" : e.status === 404 ? "This is not there" : "This did not work"), p(val(e.message)), e.fix && p(val(e.fix)),
-    some(e.said.problems, mistakes), e.id && note("Request ", code(e.id)), again && h("button", {type: "button", click: again}, "Try again"));
+    some(e.said.problems, mistakes), e.reason === "session_over" && signInHere("Sign in in a new tab", true), e.id && note("Request ", code(e.id)), again && h("button", {type: "button", click: again}, "Try again"));
 }
 const mistakes = (rows) => h("ul", {class: "mistakes"}, rows.map((x) => h("li", null, x.line ? h("b", null, `Line ${x.line}: `) : "", x.field ? [code(x.field), " "] : "", val(x.message))));
 
@@ -124,6 +133,7 @@ async function busy(it, out, run) {
   if (it.getAttribute("aria-disabled")) return;
   it.setAttribute("aria-disabled", "true");                 // not `disabled`: the keyboard's place on the page would be lost
   out.replaceChildren();
+  say();                                                    // what is there still was about something before
   try {
     await run();
   } catch (e) {
@@ -171,6 +181,7 @@ const LEFT = {decided: "a person decided about it before, so another plan is mad
 const SERVICES = {n8n: "n8n", hubspot: "HubSpot", lemlist: "lemlist", slack: "Slack"};
 const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look at the services yourself before anything else is done.", failed: "This was not written, or not all of it. Look at why, and correct it by hand or ask for a new plan.",
   applying: "This was sent, and is not verified yet. If no job works on it, apply it again: Dexraflow then only looks what became of it, or goes on."};
+const RAN_OUT = () => ["The approval ran out before it was applied, so nothing was written. ", link("look", "Ask for a new plan"), "."];
 const badge = ([name, tone]) => h("span", {class: "badge " + tone}, name);
 const stands = (x) => badge(STANDS[x] || [x, ""]);
 const counted = (rows) => { const n = {}; for (const x of rows) n[x] = (n[x] || 0) + 1; return n; };
@@ -181,6 +192,13 @@ const rows = (said, name) => said[name] || Object.values(said).find(Array.isArra
 
 // ------------------------------------------------------------ the screens: each gives what to show
 let me = null, shown = 0, timer = 0;
+let whose = "", news = null;                                // whom this page showed last, and what the next screen says first
+let touched = Date.now();                                  // when a person last did something here
+for (const x of ["keydown", "pointerdown", "pointermove"]) addEventListener(x, () => { touched = Date.now(); }, {passive: true});
+/** Texts of policies that are not stored yet: name -> the text, and the version it began from. They are kept as long as this page is open, and nowhere else. */
+const drafts = new Map(), NEW = "-new";                    // no policy can have this name
+let leaving = false;
+addEventListener("beforeunload", (e) => { if (drafts.size && !leaving) e.preventDefault(); });
 const later = (s, run) => { const at = shown; timer = setTimeout(() => at === shown && run(), s * 1000); };
 /** With a button for the page after this one. */
 function paged(first, get, make) {
@@ -193,9 +211,12 @@ function paged(first, get, make) {
   return it;
 }
 
+const signInHere = (name, apart) => h("a", {class: "button" + (apart ? "" : " main"), href: "/auth/login?back=" + encodeURIComponent("/console/" + location.hash), target: apart && "_blank"}, name);
 function signIn() {
+  if (drafts.size) return [h("div", {class: "box look"}, p("Your session is over. The text of your policy is not stored, and it is still here as long as this tab is open."), p("Sign in in a new tab. Then come back to this one, and go on.")),
+    h("div", {class: "row"}, signInHere("Sign in in a new tab", true), button("I have signed in", start, "main"))];
   return [me.over && h("div", {class: "box look"}, p("Your session is over. Sign in again to go on.")), p("Dexraflow finds what a failed workflow left undone, and proposes the exact correction. A person approves it, and only then it is written."),
-    me.login ? h("a", {class: "button main", href: "/auth/login"}, "Sign in") : h("div", {class: "box"}, p("This server has no login for the console. It can be used with the command line: "), code("dexraflow login"))];
+    me.login ? signInHere("Sign in") : h("div", {class: "box"}, p("This server has no login for the console. It can be used with the command line: "), code("dexraflow login"))];
 }
 
 function newProject() {
@@ -203,47 +224,76 @@ function newProject() {
   return [p("You are signed in, ", val(me.name), ". You are not in a project yet. Whoever makes one is its admin."), form([
     field("Name of the project", {name: "name", required: true, maxlength: 80}, "Such as the name of your company. Others in the project see it."),
     me.may_create === "invite" && field("Invite code", {name: "invite", required: true, maxlength: 200}, "Whoever runs this server gave it to you. It counts once.")], "Create the project", async (it) => {
-    await post("/v1/projects", {name: of(it, "name"), ...(me.may_create === "invite" ? {invite: of(it, "invite")} : {})});
+    let had = false;
+    try {
+      await post("/v1/projects", {name: of(it, "name"), ...(me.may_create === "invite" ? {invite: of(it, "invite")} : {})});
+    } catch (e) {
+      if (e.reason !== "has_project") throw e;
+      had = true;                                           // made before, and the answer was lost on its way or came to another tab
+    }
+    whose = "";                                             // the same person, who has a project now
     await start();
+    if (me && me.project) news = had && h("div", {class: "box look"}, p("This login is in the project ", val(me.project.name), " already."));
     location.hash = "connections";
-    say("The project is there.");
+    if (!had) say("The project is there.");
   })];
 }
 
-const until = (x) => x.expired ? "the time is over" : x.expires_at ? ["until ", time(x.expires_at)] : "";
-const batchRows = (said) => table("Recovery plans by batch", ["Batch", "Workflow", "Leads", "Stands at", "Made", "Can be approved"], said.batches.map((b) => [link("recovery/" + b.id), [val(b.workflow), h("br"), h("small", null, "execution ", code(b.execution))], String(b.leads), counts(b.progress), time(b.created_at), b.waiting ? until(b) : ""]));
-const planRows = (said) => table("Recovery plans for one lead", ["Plan", "Policy", "Execution", "Stands at", "Made", "Can be approved"], rows(said, "plans").map((x) => [link("recovery/" + x.id), x.policy, code(x.execution), x.expired && x.status !== "expired" ? stands("expired") : stands(x.status), time(x.created_at), x.status === "awaiting_approval" ? until(x) : ""]));
+const onlyLooks = (mode) => Boolean(mode) && mode !== "approval_required";
+const overdue = (x) => x.expired && ["awaiting_approval", "approved"].includes(x.status);        // the server notes that the time is over only when somebody tries
+const standing = (x) => overdue(x) ? "expired" : x.status;
+const until = (x) => onlyLooks(x.mode) ? "no, the policy only looks" : x.expired ? "the time is over" : x.expires_at ? ["until ", time(x.expires_at)] : "";
+const batchRows = (said) => table("Recovery plans by batch", ["Batch", "Workflow", "Leads", "Stands at", "Made", "Can be approved"], said.batches.map((b) => [link("recovery/" + b.id), [val(b.workflow), h("br"), h("small", null, "execution ", code(b.execution))], String(b.leads), counts(b.progress), time(b.created_at), b.waiting || onlyLooks(b.mode) && b.progress.awaiting_approval ? until(b) : ""]));
+const planRows = (said) => table("Recovery plans for one lead", ["Plan", "Policy", "Execution", "Stands at", "Made", "Can be approved"], rows(said, "plans").map((x) => [link("recovery/" + x.id), x.policy, code(x.execution), stands(standing(x)), time(x.created_at), x.status === "awaiting_approval" ? until(x) : ""]));
 
 async function overview() {
   const project = await ask("/v1/project"), {policies} = await ask("/v1/policies"), {connections} = await ask("/v1/connections"), batches = await ask("/v1/recovery/batches?waiting=true"), single = await ask("/v1/recovery/plans?status=awaiting_approval&alone=true");
-  single.plans = single.plans.filter((x) => !x.expired);
-  const open = [];
-  for (const status of ["unresolved", "failed", "applying"]) open.push(...(await ask(`/v1/recovery/plans?status=${status}&limit=50`)).plans);
+  single.plans = single.plans.filter((x) => !x.expired && !onlyLooks(x.mode));
+  const open = [], ready = {}, over = {};
+  let further = false;
+  for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200]]) {
+    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}`);
+    further ||= Boolean(said.next);
+    for (const x of said.plans.filter((y) => !y.settled || !y.expired && status === "approved"))
+      if (status !== "approved") open.push(x); else ((x.expired ? over : ready)[x.batch || x.id] ||= []).push(x);
+  }
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
-  const ready = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
+  const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
   return [
     project.paused && h("div", {class: "box look"}, h("h2", null, "This project is paused"), p("Nothing is looked for and nothing is written until whoever runs this server ends the pause.")),
     !approvers && h("div", {class: "box look"}, h("h2", null, "This project has no approver yet"), p("Plans can be made, and nobody can approve them. Whoever runs this server adds an approver, with the key that the approver signs with. An admin cannot do it here, so that nobody who takes over an admin's login can approve.")),
-    !ready && section("First steps", h("ol", {class: "steps"}, [["connections", "Connect n8n", connections.some((c) => c.service === "n8n")], ["connections", "Connect HubSpot", connections.some((c) => c.service === "hubspot")], ["policies/new", "Store a policy", policies.length]].map(([to, name, done]) => h("li", null, done ? [name, " ", badge(["done", "good"])] : link(to, name))))),
+    !begun && section("First steps", h("ol", {class: "steps"}, [["connections", "Connect n8n", connections.some((c) => c.service === "n8n")], ["connections", "Connect HubSpot", connections.some((c) => c.service === "hubspot")], ["policies/" + NEW, "Store a policy", policies.length]].map(([to, name, done]) => h("li", null, done ? [name, " ", badge(["done", "good"])] : link(to, name))))),
     section("Waits for a decision", !n && p("Nothing waits."), some(batches.batches, () => batchRows(batches)), some(single.plans, () => planRows(single)), (batches.next || single.next) && p("There are more. ", link("recovery", "See all plans"))),
-    section("Needs a person", !open.length && !not.length && p("Nothing."), some(open, (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x.map((y) => [[link("recovery/" + (y.batch || y.id), y.id), y.batch && ` in ${y.batch}`], stands(y.status), FOR_A_PERSON[y.status]]))]),
+    some(Object.entries(ready), (x) => section("Approved, and not applied yet", p(project.paused ? "Nothing is written while the project is paused." : may("operator") ? "Nothing is written until somebody applies it. Open it to do that." : "Nothing is written until an operator of this project applies it."),
+      table("Plans that are approved", ["Plan or batch", "Approved", "Counts"], x.map(([to, y]) => [link("recovery/" + to), many(y.length, "plan"), ["until ", time(y.map((z) => z.expires_at).sort()[0])]])))),
+    section("Needs a person", !open.length && !not.length && !Object.keys(over).length && !further && p("Nothing."),
+      some([...open.map((y) => [[link("recovery/" + (y.batch || y.id), y.id), y.batch && ` in ${y.batch}`], stands(y.status), FOR_A_PERSON[y.status]]), ...Object.entries(over).map(([to, y]) => [[link("recovery/" + to), to.startsWith("RB") && `, ${many(y.length, "plan")}`], stands("expired"), RAN_OUT()])],
+        (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x), note("When it was corrected since, it leaves this list after the next look at its execution. ", may("operator") && link("look", "Look at an execution"))]),
+      further && p("There are more. ", link("recovery", "See all plans")),
       some(not, (x) => list(x.map((c) => [link("connections", SERVICES[c.service] || c.service), " was not opened with its key yet. Check the connection."])))),
-    section("The last look of each policy", policies.length ? policies.map(lastLook) : p("There is no policy yet. ", may("admin") ? link("policies/new", "Store one") : "An admin stores one.")),
+    section("The last look of each policy", policies.length ? policies.map(lastLook) : p("There is no policy yet. ", may("admin") ? link("policies/" + NEW, "Store one") : "An admin stores one.")),
   ];
 }
 
 function lastLook(x) {
-  const l = x.last_look, about = (e) => ["Execution ", code(e.execution), ": "];
+  const l = x.last_look;
   return h("article", null, h("h3", null, link("policies/" + x.name, x.name), " ", x.enabled ? "" : badge(["switched off", ""])),
     !x.enabled ? p("Dexraflow does not look for failed executions of this workflow.") : !l ? p("Dexraflow has not looked yet.") : [
       l.looked_at && p("Looked ", time(l.looked_at), "."),
       l.problem && h("div", {class: "box bad"}, p(h("b", null, "The look had a problem. "), val(l.problem)), p("So it is not known whether something has to be recovered.")),
-      !l.problem && !(l.waiting || []).length && !(l.for_a_person || []).length && !(l.left || []).length && !(l.refused_before_the_list || []).length && l.looked_at && p("Nothing that this policy covers was found undone."),
-      some(l.waiting, (y) => p("Waits for a decision: ", y.map((t) => [link("recovery/" + t), " "]))),
+      found(l)]);
+}
+/** What a look found. That nothing was found is only said when each list that could say otherwise is there, and empty: what is not known must not look like "all is well". */
+function found(l) {
+  const about = (e) => ["Execution ", code(e.execution), ": "], where = (e) => [about(e), "step ", val(e.step), ", ", many(e.leads, "lead")];
+  const nothing = !l.problem && l.looked_at && !["waiting", "for_a_person", "left", "refused_before_the_list"].some((k) => (l[k] || []).length);
+  return [nothing && !l.only_seen && p("What this look found was not noted in full. The next look says it."), nothing && l.only_seen && !l.only_seen.length && p("Nothing that this policy covers was found undone."),
+      some(l.only_seen, (y) => [p(h("b", null, "Found undone. This policy only looks, so no plan was made:")), list(y.map(where)), p(link("look", "Look at an execution"), " to see each lead. To have it corrected, set ", code("mode: approval_required"), " in the policy.")]),
+      some(l.waiting, (y) => p("Waited for a decision then: ", y.map((t) => [link("recovery/" + t), " "]))),
       l.unfinished > 0 && p(many(l.unfinished, "execution"), l.unfinished === 1 ? " was still running." : " were still running."),
-      some(l.for_a_person, (y) => [p(h("b", null, "Cannot be corrected by a plan. Look at it yourself:")), list(y.map((e) => [about(e), "step ", val(e.step), ", ", many(e.leads, "lead"), ", ", {CONFLICTED: "in conflict", UNKNOWN: "not known", VERIFIED_INCOMPLETE: "not done"}[e.state] || val(e.state)]))]),
+      some(l.for_a_person, (y) => [p(h("b", null, "Cannot be corrected by a plan. Look at it yourself:")), list(y.map((e) => [where(e), ", ", {CONFLICTED: "in conflict", UNKNOWN: "not known", VERIFIED_INCOMPLETE: "not done"}[e.state] || val(e.state)]))]),
       some(l.left, (y) => [p(h("b", null, "Got no plan now:")), list(y.map((e) => [about(e), LEFT[e.why] || val(e.why)]))]),
-      some(l.refused_before_the_list, (y) => [p(h("b", null, "Refused before the list of leads was made, so nobody knows more about them:")), list(y.map((e) => [about(e), many(e.items, "item"), " at step ", val(e.step)]))])]);
+      some(l.refused_before_the_list, (y) => [p(h("b", null, "Refused before the list of leads was made, so nobody knows more about them:")), list(y.map((e) => [about(e), many(e.items, "item"), " at step ", val(e.step)]))])];
 }
 
 // -- connections
@@ -316,28 +366,51 @@ async function targets() {
 
 // -- policies
 async function policies(name) {
-  if (name === "new") return editPolicy("", null);
+  if (name === NEW) return editPolicy("", null);
   if (name) return onePolicy(await ask("/v1/policies/" + encodeURIComponent(name)));
   const said = await ask("/v1/policies");
-  return [p("A policy says which correction may be proposed for which workflow, and from which value. It is data, and holds no code."), may("admin") ? h("a", {class: "button main", href: "#policies/new"}, "Write a new policy") : only("admin", "store a policy"),
+  return [p("A policy says which correction may be proposed for which workflow, and from which value. It is data, and holds no code."), may("admin") ? h("a", {class: "button main", href: "#policies/" + NEW}, "Write a new policy") : only("admin", "store a policy"),
     said.policies.length ? table("Policies", ["Name", "Stands at", "Version", "Stored by", "Stored"], said.policies.map((x) => [link("policies/" + x.name), x.enabled ? badge(["switched on", "good"]) : badge(["switched off", ""]), String(x.version), x.by, time(x.at)])) : p("There is no policy yet.")];
 }
+/** Somebody stored another version, or switched the policy off, while this text was written. Whoever wrote it decides, after they saw that. */
+function meanwhile(x, mine) {
+  const now = x.versions[0];
+  return h("div", {class: "box look", role: "alert"}, h("h2", null, "This policy was changed while you wrote"), p(`Your text began from version ${mine.version}. `, val(now.by), now.enabled ? " stored" : " switched it off, which made", ` version ${x.version} at `, time(now.at), ". Your text is below, and is not stored."),
+    h("details", null, h("summary", null, `The text of version ${x.version}`), shownText(x.text)),
+    h("div", {class: "row"}, button(`Take version ${x.version}`, async () => { drafts.delete(x.name); await route(); }), button("Go on with my text", async () => { mine.version = x.version; await route(); say(`When you store it, it takes the place of version ${x.version}.`); })));
+}
+const shownText = (text) => h("pre", {tabindex: 0}, text.split("\n").flatMap((t) => [t, h("br")]));
 function onePolicy(x) {
-  return [h("div", null, facts([["Stands at", x.enabled ? badge(["switched on", "good"]) : badge(["switched off", ""])], ["Version", String(x.version)], ["Open plans", String(x.open_plans)], ["Digest", code12(x.digest)]])),
+  const mine = may("admin") && drafts.get(x.name);
+  return [mine && mine.version !== x.version && meanwhile(x, mine), h("div", null, facts([["Stands at", x.enabled ? badge(["switched on", "good"]) : badge(["switched off", ""])], ["Version", String(x.version)], ["Open plans", String(x.open_plans)], ["Digest", code12(x.digest)]])),
     may("admin") && x.enabled && button("Switch it off", async () => {
       if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again.")], "Switch it off") === null) return;
-      await post(`/v1/policies/${encodeURIComponent(x.name)}/disable`);
+      const done = await post(`/v1/policies/${encodeURIComponent(x.name)}/disable`), text = drafts.get(x.name);
+      if (text && text.version === x.version) text.version = done.version;       // it was this person who switched it off
       await route();
       say("Switched off.");
     }, "danger"),
-    may("admin") ? editPolicy(x.text, x) : section("Text", h("pre", {tabindex: 0}, x.text.split("\n").flatMap((t) => [t, h("br")]))),
+    may("admin") ? editPolicy(x.text, x) : section("Text", shownText(x.text)),
     section("Versions", table("Versions", ["Version", "Stands at", "Stored by", "Stored", "Digest"], x.versions.map((v) => [String(v.version), v.enabled ? "switched on" : "switched off", v.by, time(v.at), code12(v.digest)])))];
 }
 /** Characters that do not show in the field, by line. The server refuses or keeps them, and either way whoever stores the text has to know. */
 const hidden = (text) => text.split(/\r?\n/).flatMap((t, i) => spelled(t.replaceAll("\t", " ")) === t.replaceAll("\t", " ") ? [] : [{line: i + 1, field: "", message: "holds a character that does not show: " + spelled(t).slice(0, 200)}]);
 function editPolicy(text, before) {
-  const out = h("div", {"aria-live": "polite"}), area = field("Text of the policy", {tag: "textarea", name: "text", rows: 28, wrap: "off", required: true, value: text}, "YAML. The guide of Dexraflow has examples for a start.");
+  const key = before ? before.name : NEW, kept = drafts.get(key), from = kept ? kept.version : before ? before.version : 0;
+  const keep = (e) => { if (e.target.value === text) drafts.delete(key); else drafts.set(key, {version: from, ...drafts.get(key), text: e.target.value}); };
+  const out = h("div", {"aria-live": "polite"}), area = field("Text of the policy", {tag: "textarea", name: "text", rows: 28, wrap: "off", required: true, value: kept ? kept.text : text, input: keep}, "YAML. The guide of Dexraflow has examples for a start.");
   const read = () => area.querySelector("textarea").value;
+  const store = async (mine, name) => {                     // under another name it is a new policy, wherever its text came from
+    try {
+      return await post("/v1/policies", {text: mine, instead_of: before && name === before.name ? from : 0});
+    } catch (e) {
+      out.replaceChildren();                                // what the check said before does not belong beside what went wrong
+      if (e.reason !== "other_version" || !before || name !== before.name) throw e;
+      drafts.set(key, {version: from, text: mine});
+      await route();                                        // the page says who changed what, and has the text all the same
+      throw new Gone();
+    }
+  };
   const check = async () => {
     out.replaceChildren();
     const mine = read(), said = await post("/v1/policies/check", {text: mine}), odd = hidden(mine);
@@ -346,14 +419,15 @@ function editPolicy(text, before) {
     if (!said.ok && said.problems[0] && said.problems[0].line) toLine(area.querySelector("textarea"), said.problems[0].line);
     return said;
   };
-  return h("section", null, h("h2", null, before ? "Text" : "A new policy"), form([area, h("div", {class: "row"}, button("Check it", check))], "Store it", async () => {
+  return h("section", null, h("h2", null, before ? "Text" : "A new policy"), kept && (!before || kept.version === before.version) && h("div", {class: "box"}, p("This is your text as you left it. It is not stored."), button("Throw it away", async () => { drafts.delete(key); await route(); })), form([area, h("div", {class: "row"}, button("Check it", check))], "Store it", async () => {
     const mine = read(), said = await check();
     if (!said.ok) return;
     const other = !before || said.name !== before.name;
     if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow, and proposes plans. It writes nothing without an approval."),
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
       said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
-    const done = await post("/v1/policies", {text: mine});
+    const done = await store(mine, said.name);
+    drafts.delete(key);
     if (location.hash === "#policies/" + done.name) await route(); else location.hash = "policies/" + done.name;
     say(`Version ${done.version} is stored.`);
   }), out);
@@ -376,15 +450,16 @@ async function recovery(target) {
 }
 
 /** Why there is no button to approve, wherever somebody looks for one. */
-function howToApprove(target, view, plans) {
+function howToApprove(target, view, plans, policy, fourEyes) {
+  if (onlyLooks(policy.mode)) return h("section", {class: "box"}, h("h2", null, "This cannot be approved"), p("The policy ", link("policies/" + policy.name, policy.name), " only looks. To have this corrected, an admin sets ", code("mode: approval_required"), " in it. Then ", link("look", "ask for a new plan"), "."));
   if (view.expired) return h("section", {class: "box"}, h("h2", null, "It is too late to approve this"), p("It waited longer than it may, and the values can have changed. ", link("look", "Ask for a new plan"), "."));
-  return h("section", {class: "box wait"}, h("h2", null, "To approve this"), p("An approver of this project runs this command on their own computer", view.expires_at && [", until ", time(view.expires_at)], ":"), copied(`dexraflow recovery approve ${target} --remote`),
+  return h("section", {class: "box wait"}, h("h2", null, "To approve this"), p("An approver of this project runs this command on their own computer", view.expires_at && [", until ", time(view.expires_at)], ":"), copied(`dexraflow recovery approve ${target} --remote`), fourEyes && p("In this project two people are needed: whoever asked for a plan cannot approve it."),
     p("It cannot be approved on this page. An approval is signed with a key that is only on the approver's computer, so nobody who gets into this page or this server can approve in their name. The command shows every value again. What it shows is what gets signed, so check it there."),
     p(`Code of exactly ${plans === 1 ? "this plan" : `these ${plans} plans`}: `, code12(view.code), ". The command works it out by itself. With another code, something has changed since you opened this page."));
 }
 
 function decide(target, plans) {
-  const now = counted(plans.filter((x) => !(x.expired && x.status !== "applying")).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0;
+  const now = counted(plans.filter((x) => !overdue(x)).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0;
   if (ready || sent) out.push(may("operator") ? button(ready ? "Apply what was approved" : "Look what became of it", async () => {
     if (ready && await sure(`Apply ${target}?`, [p(`This writes the changes of ${many(ready, "approved plan")}. Right before each one everything is read again, and any difference stops it.`)], "Apply") === null) return;
     jobPage(await post(`/v1/recovery/${target.startsWith("RP") ? "plans" : "batches"}/${target}/apply`));
@@ -418,20 +493,20 @@ const good = (r) => [section("Why this is considered safe", p(r.safe), some(r.re
 const jobsOf = (said) => some(said.jobs, (x) => section("Jobs", jobRows(x)));
 
 async function onePlan(id) {
-  const x = await ask("/v1/recovery/plans/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = x.review, late = x.expired && x.status === "awaiting_approval";
+  const x = await ask("/v1/recovery/plans/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = x.review, waits = x.status === "awaiting_approval", four = waits && (await ask("/v1/project")).four_eyes;
   if (r.purged) return [p(stands(x.status)), PURGED(), outcome(x), jobsOf(jobs)];
-  return [p(stands(late ? "expired" : x.status)), outcome(x), approval(x), h("div", null, facts([["Workflow", r.workflow], ["Record", r.record], ["Policy", r.policy], ["Made", time(x.created_at)], ["Asked for by", x.planned_by]])), some(r.refused_before_the_list, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t))))),
-    x.status === "awaiting_approval" && howToApprove(id, x, 1), decide(id, [x]),
+  return [p(stands(standing(x))), outcome(x), overdue(x) && !waits && h("p", {class: "todo"}, RAN_OUT()), approval(x), h("div", null, facts([["Workflow", r.workflow], ["Record", r.record], ["Policy", r.policy], ["Made", time(x.created_at)], ["Asked for by", x.planned_by]])), some(r.refused_before_the_list, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t))))),
+    waits && howToApprove(id, x, 1, x.body.policy, four), decide(id, [x]),
     section("The exact change", r.changes.map((c) => change(c, true)), notFixed(x), some(r.not_covered, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t)))))),
     section("What already worked, and is not repeated", r.worked.length ? list(r.worked.map((t) => val(t))) : p("Nothing.")), good(r), jobsOf(jobs)];
 }
 
 async function oneBatch(id) {
-  const b = await ask("/v1/recovery/batches/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = b.review, others = r.not_recovered, late = (x) => x.expired && x.status === "awaiting_approval" ? "expired" : x.status;
-  return [counts(counted(b.plans.map(late))), h("div", null, facts([["Workflow", r.workflow], ["Account", r.account], ["Policy", b.policy], ["Leads", `${b.leads}, and plans for ${b.plans.length} of them`], ["When planned", r.when_planned], ["Now", r.now], ["Made", time(b.created_at)], ["Asked for by", (b.plans[0] || {}).planned_by]])),
+  const b = await ask("/v1/recovery/batches/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = b.review, others = r.not_recovered, four = b.waiting.length > 0 && (await ask("/v1/project")).four_eyes;
+  return [counts(counted(b.plans.map(standing))), h("div", null, facts([["Workflow", r.workflow], ["Account", r.account], ["Policy", b.policy], ["Leads", `${b.leads}, and plans for ${b.plans.length} of them`], ["When planned", r.when_planned], ["Now", r.now], ["Made", time(b.created_at)], ["Asked for by", (b.plans[0] || {}).planned_by]])),
     some(r.refused_before_the_list, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t))))),
-    b.waiting.length > 0 && howToApprove(id, b, b.waiting.length), decide(id, b.plans),
-    section("The exact change, lead by lead", b.plans.map((x) => h("article", {id: x.id}, h("h3", null, `Lead ${x.lead ?? "?"} `, h("small", null, "contact ", code(x.body.record.id), ", ", link("recovery/" + x.id)), " ", stands(late(x))), x.review.purged ? PURGED() : null, outcome(x), approval(x), x.review.changes.map((c) => change(c, false)), notFixed(x),
+    b.waiting.length > 0 && howToApprove(id, b, b.waiting.length, b.plans[0].body.policy, four), decide(id, b.plans),
+    section("The exact change, lead by lead", b.plans.map((x) => h("article", {id: x.id}, h("h3", null, `Lead ${x.lead ?? "?"} `, h("small", null, "contact ", code(x.body.record.id), ", ", link("recovery/" + x.id)), " ", stands(standing(x))), x.review.purged ? PURGED() : null, outcome(x), overdue(x) && x.status === "approved" && h("p", {class: "todo"}, RAN_OUT()), approval(x), x.review.changes.map((c) => change(c, false)), notFixed(x),
       some(r.written_all_the_same[x.id], (y) => p(h("b", null, "Written all the same: "), val(y.join(", "))))))),
     others.length > 0 && section("Leads without a plan, and why", table("Leads without a plan", ["Lead", "Contact", "Stands at", "Why"], others.map((x) => [String(x.lead ?? "?"), x.contact ? code(x.contact) : "none", x.state, x.why || "Not noted."]))),
     some(r.not_covered, (y) => section("Not fixed by these plans", list(y.map((t) => val(t))))),
@@ -454,7 +529,7 @@ async function look() {
 const jobPage = (j) => { location.hash = "jobs/" + j.id; };
 const aboutJob = (j) => { const r = j.request || {}; return r.target ? link("recovery/" + r.target) : [r.policy && link("policies/" + r.policy), r.execution && [", execution ", code(r.execution)], r.service && val(SERVICES[r.service] || r.service)]; };
 const jobRows = (x) => table("Jobs", ["Job", "What", "About", "Stands at", "Started by", "Started"], x.map((j) => [link("jobs/" + j.id, String(j.id)), KINDS[j.kind] || j.kind, aboutJob(j), badge(RUNS[j.status] || [j.status, ""]), j.started_by, time(j.created_at)]));
-const OVER = ["finished", "failed", "cancelled"];
+const OVER = ["finished", "failed", "cancelled"], IDLE = 15;
 
 async function jobs(number) {
   if (!number) {
@@ -462,8 +537,14 @@ async function jobs(number) {
     return [p("What was asked for, and what the worker does by itself."), first.jobs.length ? paged(first, (n) => ask("/v1/jobs?before=" + n), (said) => jobRows(said.jobs)) : p("There is no job yet.")];
   }
   if (!/^\d+$/.test(number)) throw new Problem({detail: "This is not the number of a job."}, 404);
-  const box = h("div"), stop = h("div"), get = () => ask("/v1/jobs/" + number);
+  const box = h("section"), stop = h("div"), rest = h("section"), get = () => ask("/v1/jobs/" + number);
   let j = await get(), before = "", every = 1.5;
+  /** Each time the page asks, the session lasts longer. So it stops when nobody is there, and never waits for the look of a policy, which comes back for ever. */
+  const goOn = () => {
+    const over = OVER.includes(j.status), looks = j.kind === "detect";
+    if (!over && !looks && Date.now() - touched < IDLE * 60000) { rest.replaceChildren(note("This page looks again by itself. You can leave it, and the job goes on.")); return later(every, again); }
+    rest.replaceChildren(...(over ? [] : [note("Read ", time(new Date().toISOString()), ". ", looks ? "This job comes back by itself as long as the policy is switched on." : `Nobody did anything here for ${IDLE} minutes, so this page stopped looking. The job goes on.`), button("Look again", async () => { touched = Date.now(); every = 1.5; await again(); })]));
+  };
   const fill = () => {
     if (JSON.stringify(j) === before) return;
     if (before) say(h("span", null, `Job ${number}: ${(RUNS[j.status] || [j.status])[0]}`));
@@ -472,21 +553,20 @@ async function jobs(number) {
     if (OVER.includes(j.status) || j.kind === "detect") stop.replaceChildren();
   };
   const again = async () => {
-    try { j = await get(); } catch (e) { if (!(e instanceof Gone)) stop.replaceChildren(wrong(e, route)); return; }
+    try { j = await get(); } catch (e) { if (!(e instanceof Gone)) { rest.replaceChildren(); stop.replaceChildren(wrong(e, route)); } return; }
     fill();
     every = Math.min(every * 1.3, 10);
-    if (!OVER.includes(j.status)) later(every, again);
+    goOn();
   };
-  if (!OVER.includes(j.status) && j.kind !== "detect" && (may("operator") || may("approver"))) stop.append(button("Stop it", async () => { j = await post(`/v1/jobs/${number}/cancel`); fill(); say("It stops after the lead it is at."); }, "danger"));
+  if (!OVER.includes(j.status) && j.kind !== "detect" && (may("operator") || may("approver"))) stop.append(button("Stop it", async () => { j = await post(`/v1/jobs/${number}/cancel`); fill(); clearTimeout(timer); goOn(); say("It stops after the lead it is at."); }, "danger"));
   fill();
-  if (!OVER.includes(j.status)) later(every, again);
-  return [box, stop];
+  goOn();
+  return [box, rest, stop];
 }
 
 function oneJob(j) {
-  const r = j.result || {}, over = OVER.includes(j.status);
+  const r = j.result || {};
   return [h("div", null, facts([["What", KINDS[j.kind] || j.kind], ["About", aboutJob(j)], ["Stands at", badge(RUNS[j.status] || [j.status, ""])], ["Started by", j.started_by], ["Started", time(j.created_at)], ["Ended", time(j.finished_at)], ["Asked to stop by", j.stop_asked_by]])),
-    !over && note("This page looks again by itself. You can leave it, and the job goes on."),
     j.status === "failed" && h("div", {class: "box bad"}, h("h2", null, "The job failed"), p(val(r.why || "The reason is not noted.")), r.fix && p(val(r.fix)), r.code && note("Code ", code(r.code))),
     j.status === "cancelled" && h("div", {class: "box look"}, p("The job ended before it was done. ", val(r.why))),
     r.problem && h("div", {class: "box look"}, p(h("b", null, "Problem: "), val(r.problem))), r.stopped && h("div", {class: "box look"}, p(h("b", null, "Stopped: "), val(r.stopped))),
@@ -496,6 +576,7 @@ function oneJob(j) {
       some(r.held, (x) => h("div", {class: "box look"}, list(x.map((y) => val(y))))), some(r.without_plan, (x) => table("Leads without a plan", ["Lead", "Stands at", "Why"], x.map((l) => [String(l.position ?? "1"), stands(l.state), l.why])))),
     j.kind === "inspect" && j.status === "finished" && section("What was found", p("Nothing was proposed. ", link("look", "Make a plan of it")), (r.leads || []).map((l) => h("article", null, h("h3", null, l.lead ? `Lead ${l.lead} of ${l.of} ` : "One lead ", l.contact && h("small", null, "contact ", code(l.contact)), " ", l.state && stands(l.state)),
       table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, o.reason])), some(l.not_covered, (y) => p("Did not finish, and the policy does not cover it: ", val(y.join(", "))))))),
+    j.kind === "detect" && r.looked_at && !r.problem && section("What was found", p("Looked ", time(r.looked_at), "."), found(r)),
     j.kind === "check" && j.status === "finished" && !r.problem && h("div", {class: "box good"}, p("The key opened the account. ", link("connections", "Connections"))),
     j.kind === "close" && some(r.closed, (x) => p("Closed as uncertain: ", x.map((y) => [link("recovery/" + y), " "])))];
 }
@@ -540,12 +621,14 @@ async function audit() {
 
 // ------------------------------------------------------------ which screen
 const SCREENS = {overview: ["Overview", overview], recovery: ["Recovery plans", recovery], look: ["Look at an execution", look], jobs: ["Jobs", jobs], policies: ["Policies", policies], connections: ["Connections", connections], targets: ["Where Dexraflow may write", targets], keys: ["People and keys", keys], history: ["History", history], audit: ["Audit log", audit]};
-const TITLE = {recovery: (x) => x, jobs: (x) => "Job " + x, policies: (x) => x === "new" ? "Write a policy" : x};
+const TITLE = {recovery: (x) => x, jobs: (x) => "Job " + x, policies: (x) => x === NEW ? "Write a policy" : x};
 
 function frame(now) {
   const inside = me && me.signed_in && me.project;
   $("who").replaceChildren(...(me && me.signed_in ? [me.project ? val(me.project.name) : "", h("span", null, val(me.name)), h("button", {type: "button", class: "quiet", click: async () => {
-    try { await post("/auth/logout"); } catch (e) { if (!(e instanceof Gone) && e.status !== 401) return say("You could not be signed out. Try again, or close the browser."); }
+    $("who").replaceChildren(h("span", null, "Signing out..."));
+    try { await send("/auth/logout", "POST", undefined, shown); } catch (e) { if (!(e instanceof Gone) && e.status !== 401) { frame(now); return say("You could not be signed out. Try again, or close the browser."); } }        // not in the line: one request without an answer must not keep anybody signed in
+    leaving = true;
     location.replace("/console/");
   }}, "Sign out")] : []));
   $("menu").hidden = $("nav").hidden = !inside;
@@ -554,11 +637,23 @@ function frame(now) {
 }
 const menu = (open) => { $("menu").setAttribute("aria-expanded", open); $("nav").classList.toggle("open", open); };
 
+/** Whom this page shows from now on. What somebody else wrote here, or sent and got no answer to, is gone. */
+function known(said) {
+  if (whose && said.as && said.as !== whose) {
+    drafts.clear();
+    waiting.clear();
+    news = h("div", {class: "box look", role: "alert"}, h("h2", null, "You are signed in as somebody else now"), p("Another tab of this browser signed in as ", val(said.name), said.project && [", in the project ", val(said.project.name)], ". This tab shows that from now on. What you did here last was not done."));
+  }
+  if (whose && !said.signed_in) said.over = true;
+  whose = said.as || whose;
+  me = said;
+}
+
 async function route(first) {
   const at = ++shown, had = $("main").contains(document.activeElement);
   clearTimeout(timer);
   let [name, part] = location.hash.slice(1).split("/").map((x) => { try { return decodeURIComponent(x); } catch { return ""; } });
-  if (!me) try { me = await ask("/v1/session"); } catch (e) { if (at === shown) $("main").replaceChildren(h("h1", null, "Dexraflow"), wrong(e, () => route())); return; }
+  if (!me) try { known(await ask("/v1/session")); } catch (e) { if (at === shown) $("main").replaceChildren(h("h1", null, "Dexraflow"), wrong(e, () => route())); return; }
   if (at !== shown) return;
   if (!Object.hasOwn(SCREENS, name)) name = "overview";
   let [title, draw] = SCREENS[name];
@@ -575,7 +670,8 @@ async function route(first) {
   let inside;
   try { inside = [await draw(part)].flat(Infinity).filter(Boolean); } catch (e) { inside = e instanceof Gone ? null : [wrong(e, () => route())]; }
   if (at !== shown || !inside) return;
-  $("main").replaceChildren(head, ...inside);
+  $("main").replaceChildren(head, ...(news ? [news] : []), ...inside);
+  news = null;
   $("main").removeAttribute("aria-busy");
   if (first !== true && (!same || had)) head.focus();
   if (!same) scrollTo(0, 0);

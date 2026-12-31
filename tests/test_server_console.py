@@ -29,7 +29,7 @@ from dexraflow.util import spelled  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 FILES = Path(pages.__file__).parent / "console"
-SCREENS = ("overview", "recovery", "look", "jobs", "policies", "policies/new", "connections", "targets", "keys", "history", "audit")
+SCREENS = ("overview", "recovery", "look", "jobs", "policies", "policies/-new", "connections", "targets", "keys", "history", "audit")
 
 
 @pytest.fixture(scope="module")
@@ -191,7 +191,7 @@ def session(t, **said):
 def test_somebody_who_is_not_signed_in(tab, w):
     t = tab()
     main = t.open("recovery/RB-7")
-    assert main.get_by_role("link", name="Sign in").get_attribute("href") == "/auth/login" and not t.page.get_by_role("navigation").is_visible()
+    assert main.get_by_role("link", name="Sign in").get_attribute("href") == "/auth/login?back=%2Fconsole%2F%23recovery%2FRB-7" and not t.page.get_by_role("navigation").is_visible()
     assert not t.asked("GET", "/v1/recovery")               # nothing else is asked for
     session(t, signed_in=False, login=False)
     t.page.reload()
@@ -526,8 +526,9 @@ def test_the_same_thing_again_is_the_same_request(tab, w, c):
     assert len(keys) == 2 and len(set(keys)) == 1 and w.pg.sql("select count(*) from jobs where kind = 'apply'")[0][0] == 1
     t.go("recovery/RB-1")                                   # and once it was answered, the next one is a new request
     t.press("Apply what was approved")
-    t.yes("Apply")
-    expect(t.page.locator("main")).to_contain_text("waits for a worker")
+    with t.page.expect_request("**/apply"):                 # the page of the batch says "waits for a worker" too, of the first job
+        t.yes("Apply")
+    expect(t.page.locator("h1")).to_contain_text("Job")
     assert len({r.headers["idempotency-key"] for r in t.asked("POST", "/apply")}) == 2
 
 
@@ -709,7 +710,7 @@ def test_a_policy_is_checked_and_stored(tab, w, c):
 def test_the_first_policy(tab, w):
     c = w.ready()
     t = tab(c.admin)
-    main = t.open("policies/new")
+    main = t.open("policies/-new")
     main.get_by_label("Text of the policy").fill(c.gtm.path.read_text().replace(f"policy: {c.policy}", "policy: another_one", 1))
     t.press("Store it")
     t.yes("Store it")
@@ -718,7 +719,7 @@ def test_the_first_policy(tab, w):
 
 def test_characters_that_do_not_show_are_named(tab, w, c):
     t = tab(c.admin)
-    main = t.open("policies/new")
+    main = t.open("policies/-new")
     main.get_by_label("Text of the policy").fill(c.gtm.path.read_text() + "# fine\u202e\u200b\n")
     t.press("Check it")
     expect(main).to_contain_text("characters that do not show")
@@ -757,7 +758,7 @@ def test_who_may_only_read_gets_no_buttons(tab, w, c):
     t = tab(Person(w, c.tenant, "Vic Invented", ("viewer",)))
     t.open("overview")
     for where in (*SCREENS, "recovery/" + target, "policies/" + c.policy):
-        if where == "policies/new":
+        if where == "policies/-new":
             continue
         main = t.go(where)
         assert [x.inner_text() for x in main.get_by_role("button").all() if x.inner_text() != "Copy"] == [] and main.get_by_role("textbox").count() == 0, where

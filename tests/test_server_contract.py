@@ -344,6 +344,8 @@ SOMETIMES = {
     "POST /v1/recovery/plans/{target}/reject.kind": "a job answers instead of a plan when the approval has to be taken back",
     "POST /v1/jobs/{number}/cancel.request.target": "a job about a plan",
     "POST /v1/jobs/{number}/cancel.request.service": "a job about a connection",
+    "GET /v1/session.api": "a server with an address of its own for programs (tests/test_server_names_console.py)",
+    "GET /v1/login.reason": "such a server, asked at the address for people (tests/test_server_names.py)",
 }
 
 

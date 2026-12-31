@@ -1,5 +1,6 @@
 """A server with Dexraflow's own app at a made-up HubSpot: its login, its tokens, and accounts that take no other token. No request leaves the computer."""
 import json
+import logging
 import re
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
@@ -143,6 +144,7 @@ class HubSpotWorld(ServerWorld):
         monkeypatch.setattr(Wire, "world", self)
         monkeypatch.setattr(http, "Session", Wire)
         monkeypatch.setattr(http.time, "sleep", lambda s: None)
+        monkeypatch.setattr(logging.getLogger("dexraflow"), "propagate", True)       # so that a test sees every line, whatever ran before
 
         # The console's sessions are made elsewhere (`web.py`). Here a header says which one it is, and the login comes as before.
         def asks(this, request):

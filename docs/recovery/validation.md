@@ -4,7 +4,7 @@ The one report about `dexraflow recovery`, state of **2026-12-31**. It first say
 behind it follow, from 2026-12-29 on, as they were written.
 
 **In short.** On test accounts of HubSpot, lemlist and Slack, with a real self-hosted n8n and made-up leads only, recovery
-worked for one lead, across all three tools, and for batches of 10, 25 and 100 leads. In the batches the process was killed 30 times.
+worked for one lead, across all three tools, and for batches of 10, 25 and 100 leads. In the batches the process was killed 31 times.
 Dexraflow wrote no change twice in any run. It found failed runs by itself, also ones that n8n calls successful. A batch of 10 went through a server on the
 same computer, with a signed approval. **Nothing was tried with real leads, nobody runs the server for customers, and no email was ever sent.**
 
@@ -31,6 +31,17 @@ same computer, with a signed approval. **Nothing was tried with real leads, nobo
 
 **Nothing is at level 4 or 5.** Level 3 means one test account of each service, on one to three days.
 
+**Which record is which kind of evidence.** A result with simulated services is never counted as one with real services, and neither says that Dexraflow is ready for production.
+
+| Kind | Records | What was real | What it cannot say |
+|---|---|---|---|
+| Simulation (level 2) | 7, 9, the first run of 1, all unit tests, the [benchmark](benchmark.md) | At most n8n. HubSpot, lemlist and Slack were stand-ins that we wrote | How the real services behave |
+| Partly real (level 3 for the service named) | 4: Slack. 5: lemlist | That service and n8n. HubSpot was a stand-in | Anything about HubSpot |
+| Real services (level 3) | The second run of 1, and 3, 6, 8, 10, 11 | n8n, and each service that the record names, with test accounts and made-up leads | Real leads, other accounts, daily use, load |
+| Pilot, production (levels 4 and 5) | **none** | | |
+
+Record 2 looked at a real n8n alone. In records 8, 10 and 11 the runs with simulated services are named as such, and do not count for level 3.
+
 ## Integrations
 
 | Service | Tested on | What it is used for | Level | Not tried |
@@ -51,46 +62,46 @@ Two pairs are easy to mix up:
 
 ## Capabilities
 
-"Last on real services" is the newest code with which it passed there. Two later corrections, which make plans
-warn about more steps and let a server wait when its database fails, have only simulated tests: see [record 10](#record-10-found-by-itself-read-together-and-through-a-server).
+"Last on real services" is the newest code with which it passed there. `db39d8d` is `main` of 2026-12-31, with the corrections of all reviews. It ran with
+10 leads that went as planned. What was corrected for rare failures was tried in simulation only: see [record 11](#record-11-through-a-server-again-with-the-code-on-main).
 
 | Capability | Level | Last on real services | Record | Where it ends |
 |---|---|---|---|---|
-| Read executions and batches of n8n | **3** | `a886adb` | 1, 6, 8, 10 | |
+| Read executions and batches of n8n | **3** | `db39d8d` | 1, 6, 8, 10, 11 | |
 | Read n8n's own retries, crashes and loops | **3** | earlier code | 2, 7 | Only read, nothing was written behind them. With `c891bc5` from recorded answers of a real n8n, in unit tests |
-| Tell a lost answer from a request that never arrived | **3** | `a886adb` | 1, 4, 5, 6, 8, 10 | The lab lost the answers, not the services |
-| Set contact properties, and read them back | **3** | `a886adb` | 1, 6, 8, 10 | Text properties |
+| Tell a lost answer from a request that never arrived | **3** | `db39d8d` | 1, 4, 5, 6, 8, 10, 11 | The lab lost the answers, not the services |
+| Set contact properties, and read them back | **3** | `db39d8d` | 1, 6, 8, 10, 11 | Text properties |
 | Number and custom properties | 2 | never | | |
 | Dates and multi-select properties | not tested | never | | Do not use them yet: HubSpot may store them in another form, and a correct write then looks failed |
-| Assign the owner | **3** | `a886adb` | 1, 6, 8, 10 | One owner |
-| Create the follow-up task | **3** | `a886adb` | 1, 6, 8, 10 | One kind of task |
-| Send a missing Slack message | **3** | `a886adb` | 4, 6, 8, 10 | One channel, no threads |
-| Add a missing lead to a lemlist campaign | **3** | `a886adb` | 5, 6, 8, 10 | A draft campaign |
+| Assign the owner | **3** | `db39d8d` | 1, 6, 8, 10, 11 | One owner |
+| Create the follow-up task | **3** | `db39d8d` | 1, 6, 8, 10, 11 | One kind of task |
+| Send a missing Slack message | **3** | `db39d8d` | 4, 6, 8, 10, 11 | One channel, no threads |
+| Add a missing lead to a lemlist campaign | **3** | `db39d8d` | 5, 6, 8, 10, 11 | A draft campaign |
 | Delivery of a campaign's emails | not tested | never | | Outside of what Dexraflow does |
-| One recovery across HubSpot, lemlist and Slack | **3** | `a886adb` | 6, 8, 10 | One policy |
-| Hold back the lead and the message until the contact is right | **3** | `a886adb` | 6, 8, 10 | Owner and task are not held back |
-| Each lead of a batch by itself, up to 100 | **3** | `0ac1ef0`, 10 leads: `a886adb` | 8, 10 | One worker, a workflow in one straight line |
+| One recovery across HubSpot, lemlist and Slack | **3** | `db39d8d` | 6, 8, 10, 11 | One policy |
+| Hold back the lead and the message until the contact is right | **3** | `db39d8d` | 6, 8, 10, 11 | Owner and task are not held back |
+| Each lead of a batch by itself, up to 100 | **3** | `0ac1ef0`, 10 leads: `db39d8d` | 8, 10, 11 | One worker, a workflow in one straight line |
 | Batches with loops, pages, merges or Code nodes | 2 | never | 7 | |
 | Batches of more than 100 leads | 2 | never | 7 | 1,000 in simulation |
-| Go on after the process was killed | **3** | `a886adb` | 8, 10 | On the same computer |
-| Find failed runs without being asked | **3** | `a886adb` | 10 | One policy. Runs that n8n calls failed, and runs that it calls successful where a request was refused |
+| Go on after the process was killed | **3** | `db39d8d` | 8, 10, 11 | On the same computer |
+| Find failed runs without being asked | **3** | `db39d8d` | 10, 11 | One policy. Runs that n8n calls failed, and runs that it calls successful where a request was refused |
 | Notice that a successful run did not reach its goal, for a reason that n8n's record does not show | 2 | never | | Only what a policy names is looked at |
-| Read together, for speed ([how](design.md#reading-together)) | **3** | `a886adb` | 10 | Off by default |
+| Read together, for speed ([how](design.md#reading-together)) | **3** | `db39d8d` | 10, 11 | Off by default |
 | Several workers on one plan | **3** | `d1cad52` | 1, 4, 5, 6 | Four threads of one process |
 | Several workers on one batch | 2 | never | | Three threads of one process |
 | Two Dexraflow processes at the same moment | 1 | never | | The lock is in the code, but was only tried with threads. Not for several computers |
-| Keep the value a person has changed | **3** | `a886adb` | 1, 6, 8, 10 | The change was made through the API. A missing owner and task are still added |
-| Respect an opt-out in lemlist | **3** | `a886adb` | 5, 8, 10 | Opt-outs made through the API |
+| Keep the value a person has changed | **3** | `db39d8d` | 1, 6, 8, 10, 11 | The change was made through the API. A missing owner and task are still added |
+| Respect an opt-out in lemlist | **3** | `db39d8d` | 5, 8, 10, 11 | Opt-outs made through the API |
 | Respect an opt-out in HubSpot, or of a whole domain in lemlist | 2 | never | | |
 | Refuse an account, channel or campaign that is not allowed | **3** | `d1cad52` | 3, 4, 5, 6 | |
 | Alert: count the failures of a step and word the message | 2 | never | | Simulated n8n and HubSpot |
 | Alert: send it to Slack | 1 | never | | The tests replace the sender |
-| Ledger in PostgreSQL | **3** | `a886adb` | 10 | PostgreSQL 14 on the same computer, 10 leads |
-| API, worker, Python SDK | **3** | `a886adb` | 10 | All on one computer, with `--local`, 10 leads. A login that the lab made up |
-| Approval signed by a person's SSH key, checked before each write | **3** | `a886adb` | 10 | A key that the lab made. None, a cancelled and an expired approval wrote nothing |
-| Another worker goes on after one was killed | **3** | `a886adb` | 10 | One kill, right after a task was made |
-| Several customers in one installation | **3** for one refusal | `a886adb` | 10 | A second customer saw nothing and could not apply. Two customers with accounts of their own: simulated only |
-| Server's way out (proxy), a real login service, connections over the internet | 2 | never | | Not used in record 10 |
+| Ledger in PostgreSQL | **3** | `db39d8d` | 10, 11 | PostgreSQL 14 on the same computer, 10 leads |
+| API, worker, Python SDK | **3** | `db39d8d` | 10, 11 | All on one computer, with `--local`, 10 leads. A login that the lab made up |
+| Approval signed by a person's SSH key, checked before each write | **3** | `db39d8d` | 10, 11 | A key that the lab made. None, a cancelled and an expired approval wrote nothing |
+| Another worker goes on after one was killed | **3** | `db39d8d` | 10, 11 | One kill, right after a task was made |
+| Several customers in one installation | **3** for one refusal | `db39d8d` | 10, 11 | A second customer saw nothing and could not apply. Two customers with accounts of their own: simulated only |
+| Server's way out (proxy), a real login service, connections over the internet | 2 | never | | Not used in records 10 and 11 |
 | Hosted service | does not exist | | | |
 
 **What was not repeated on the newest code.** Records 1, 3, 4, 5 and 6 ran on earlier commits, and the engine changed a lot since then. After them
@@ -141,7 +152,7 @@ The same leads ended in the same way in all later runs, with newer code, with fa
 | An error raised in the same process (records 1, 4, 5, 6) | One time each | The next `apply` only read |
 
 These are the 11 kills in the last series of record 8, all on real services. The first series had the same 11. After each one the same command went on with the other leads.
-Record 10 has 19 more, of the same kinds and with the same results. Of these, 2 were workers of a server.
+Record 10 has 19 more, of the same kinds and with the same results. Of these, 2 were workers of a server. Record 11 has 1 more, a worker again.
 
 ### Written twice
 
@@ -154,13 +165,14 @@ Record 10 has 19 more, of the same kinds and with the same results. Of these, 2 
 | 8, last series | 268 | 0 |
 | 8, first series | 268 | 0 |
 | 10 | 413 | 0 |
+| 11 | 18 | 0 |
 
 Checked on the services, not only in Dexraflow's own list. On the same HubSpot, n8n's own retry made a second task in
 [one of two cases](#compared-with-n8ns-own-retry). **This is no promise of "exactly once"**: HubSpot and Slack have no key against a second request.
 
 ### Who opted out
 
-- **lemlist, real:** nobody who had opted out was added: 1 in record 5, 8 in the batches of record 8 (1, 2 and 1 in each series) and 9 in those of record 10. The sales channel was not told
+- **lemlist, real:** nobody who had opted out was added: 1 in record 5, 8 in the batches of record 8 (1, 2 and 1 in each series), 9 in those of record 10 and 1 in record 11. The sales channel was not told
   about those in the batches either. Their contact was still corrected in HubSpot. A script without Dexraflow's code confirmed it.
 - **lemlist, real:** a lead that a person had removed was not put back (record 5).
 - **Not on a real account:** HubSpot's own "unsubscribed from all email", a whole domain on lemlist's list, and a click on an unsubscribe link. The first two are tested in simulation.
@@ -267,7 +279,8 @@ Pull requests are squashed, so most tested commits are not in the history of `ma
 | 8, last series, and 9 | `c891bc5b076cc732e7696eb34ea79177a19e6a2c` | 108 | with pull request 108 | no: corrected after the reviews before the merge, with simulated tests only |
 | 10, a and b | `cb516f4125d510276541b3fdf0c3d32a8d421e31` | [111](https://github.com/dexraflow/dexraflow/pull/111) | `9402f5e` | yes |
 | 10, c, d, e | `f8d4036587969179b17670e88df5de7df07f69c1`, `f5726fcfeff5c8216054d856706d5fbecc98fd9c`, `0ac1ef0fd1045d345526221be819901a52ffb040` | [116](https://github.com/dexraflow/dexraflow/pull/116) | | corrected afterwards, see record 10 |
-| 10, f and g | `a850ccdfaeb9b8c7cd31aee78c7e07dcd07318fa`, `a886adbce39b8944b5d33e615697ea5ff5503a7b` | [116](https://github.com/dexraflow/dexraflow/pull/116) | | |
+| 10, f and g | `a850ccdfaeb9b8c7cd31aee78c7e07dcd07318fa`, `a886adbce39b8944b5d33e615697ea5ff5503a7b` | [116](https://github.com/dexraflow/dexraflow/pull/116) | | corrected afterwards, see record 10 |
+| 11 | `db39d8d` | [117](https://github.com/dexraflow/dexraflow/pull/117) | `db39d8d` | yes, it ran on `main` |
 
 Records 2 and 3 have no commit: they looked at n8n and HubSpot, before record 1.
 
@@ -739,7 +752,7 @@ No key and no address of a lead was in the logs.
 **Corrected in between.** Independent reviews found mistakes in unusual workflows and in rare failures of the database, and most corrections were reviewed again. So a to f ran on code that was corrected
 afterwards, and only g on code with nearly all corrections.
 
-**After g** nothing was run against the real services again. Two more corrections were made first. Then the whole server was reviewed once more, and after that the corrections from this review. A second reviewer
+**After g** nothing more was run against the real services for this record; [record 11](#record-11-through-a-server-again-with-the-code-on-main) came later. Two more corrections were made first. Then the whole server was reviewed once more, and after that the corrections from this review. A second reviewer
 confirmed most of what was found, about 40 mistakes. None of them let anything be written without a valid approval, and nothing was written twice. The most serious ones: a short failure of the database ended a
 batch, or cost one interrupted lead after the other; one customer could hold up the others with a policy that takes long to read; an account could be used although its connection was exchanged while the key was
 being checked; and in rare drawings a second task was proposed and the plan did not say so. They are corrected, or named as a limit in [server.md](server.md). All 2,706 tests pass with that, those of the recovery
@@ -751,6 +764,36 @@ Limits of this record, besides those of record 8:
 - 10 leads, one worker at a time, one customer with accounts. The second customer had none.
 - An execution was found that had a refused request in it. A run in which nothing was refused and something is missing all the same was tried in simulation only.
 - The kill was tried once in each run. What a server does when its database, its disk or its journal fails was tried in simulation only.
+
+## Record 11: through a server again, with the code on `main`
+
+- Date: 2026-12-31. The batch of 10 of record 10, run g, once more: the same lab, n8n, HubSpot test account, lemlist draft campaign and private Slack channel, with new made-up leads at `example.com`.
+  No email was sent. Nothing was deleted. One of the made-up addresses was put on lemlist's unsubscribe list, as in the earlier runs.
+- Kind of evidence: **real services, level 3**, on test accounts. Not a simulation, and not a qualification for production: no real lead, no customer, no load, one computer.
+- Why: after g, about 40 mistakes were corrected or named as a limit, and since then nothing had run against the real services.
+- Machine-readable, with the outcome of every lead: [run h](validation/2026-12-31-n8n-2.50.21-server-on-main.json).
+
+| | g, for comparison | h |
+|---|---|---|
+| Code | `a886adb` | `db39d8d`, on `main` |
+| Who found the run | the server | the server |
+| n8n called the run | successful | successful |
+| Ended as expected, nothing twice | **pass** | **pass** |
+| In the end complete, left to a person | 6, 4 | 6, 4 |
+| Changes written by Dexraflow | 18 | 18 |
+| Killed (`SIGKILL`) | 1 | 1 |
+| First plan to nothing left | 9 min 18 s | 9 min 19 s |
+| Requests to HubSpot, lemlist, Slack, n8n | 300, 252, 27, 85 | 300, 252, 27, 85 |
+| Refused for too many requests | 0 | 0 |
+
+The six things of record 10 that must not write anything were tried again before the right approval, with the same answers, and none wrote anything. The next worker found the task of the one that was killed and
+did not make it again. No key and no address of a lead was in the logs. The same run had passed with simulated services right before.
+
+**How it was checked.** As in record 10. The second script counted 491 contacts, 472 tasks, 398 leads and 394 entries in the Slack channel: what was there before plus 10, 10, 7 and 6. No address, lead or message
+was there twice.
+
+**What it says, and what not.** The corrections broke nothing in a run like this one. It does not show that they work: most are about a database, a journal or a connection that fails, or about unusual workflows, and
+nothing of that happened here. All limits of record 10 hold: everything on one computer, a made-up login, one worker at a time, one customer with accounts.
 
 ## Compared with n8n's own retry
 

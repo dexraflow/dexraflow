@@ -3,13 +3,13 @@ interruption that would leave out the leads before it."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, Callable
 
 from ..recovery import classify, cli
 from ..recovery import ledger as L
 from ..recovery.batch import Batches
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import CREATES
+from ..recovery.model import COMPLETE, CREATES, RECOVERED
 from ..recovery.service import Planned, text
 from ..util import parse_ts
 
@@ -24,6 +24,19 @@ def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict
     else:
         return {"expires_at": None, "expired": status == L.EXPIRED}
     return {"expires_at": end.isoformat(), "expired": engine.clock() >= end}
+
+
+def settled(rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
+    """Which of these plans failed, are uncertain or ran out, while each operation of them is done by now: by a later plan, or by hand. The plan itself
+    keeps its end. It is as new as the last look at the execution. One question for all of them."""
+    keys = {p["id"]: {a["key"] for a in p["body"]["actions"]} for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPROVED)}
+    done = {r[0] for r in rows("select key from recovery_operations where key = any(?) and (recovery_state = ? or verification_state = ?)", (sorted(set().union(*keys.values())), RECOVERED, COMPLETE))} if keys else set()
+    return {n for n, mine in keys.items() if mine and mine <= done}
+
+
+def stand(engine: RecoveryEngine, p: dict) -> dict:
+    """The plan as it stands now. The ledger notes that the time is over only when somebody tries, and until then would say "approved"."""
+    return {**p, "status": L.EXPIRED} if ends_at(engine, p["status"], p["created_at"], p["approval"])["expired"] else p
 
 
 def _joined(lines: list[str]) -> str:
@@ -71,7 +84,7 @@ def batch_review(engine: RecoveryEngine, b: dict, plans: list[dict]) -> dict[str
     writes_to = list(dict.fromkeys(x for p in plans for x in cli._written(p["body"])))
     return {"workflow": f"{text(b['name'] or b['workflow'])} ({text(b['workflow'])}), n8n execution {text(b['execution'])}" + (f", which was {cli.ENDED[ended]}" if ended in cli.ENDED else ""),
             "account": f"HubSpot {whole[0]['body']['record']['account']}" if whole else "", "when_planned": cli._counted(b["counts"]) + (f". {part} of the plans can do only a part" if part else ""),
-            "now": cli._stand(plans), "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
+            "now": cli._stand([stand(engine, p) for p in plans]), "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
             "not_recovered": [{"lead": x["lead"], "contact": x["contact"], "state": cli.COUNTED[x["state"]], "why": text(x.get("why") or "", 400)} for x in b["others"]],
             "not_covered": [x.strip() for x in cli._undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"]) for p in whole)],
             "kinds": [{"label": a["label"], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in kinds.values()],
@@ -133,4 +146,4 @@ def planned_view(p: Planned) -> dict[str, Any]:
 
 
 WITHOUT = {"complete": "complete", "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
-__all__ = ["batch_view", "ends_at", "leads_view", "plan_view", "planned_view", "text"]
+__all__ = ["batch_view", "ends_at", "leads_view", "plan_view", "planned_view", "settled", "text"]

@@ -379,16 +379,17 @@ class Run:
         return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
                           "refused_before_the_list": [{"execution": x, "step": step, "items": n} for x, steps in found.refused.items() for step, n in steps.items()][:100],
-                          "for_a_person": self.unclear(found),
+                          "for_a_person": self.undone(found, False), "only_seen": self.undone(found, True) if policy.mode != "approval_required" else [],
                           "confirmed": sorted(found.confirmed)}, every
 
     @staticmethod
-    def unclear(found: Any) -> list[dict]:
-        """What is not confirmed, and cannot be corrected by a plan: the execution, the step and why. No value and no address of a lead."""
+    def undone(found: Any, recoverable: bool) -> list[dict]:
+        """What is not confirmed: the execution, the step and why. No value and no address of a lead. Either what a plan cannot correct, or
+        what one could: for a policy that only looks nobody makes that plan, and without a word about it all would seem to be well."""
         rows: dict[tuple, int] = {}
         for r in found.results:
             for f in r.findings:
-                if f.verification != COMPLETE and not f.recoverable:
+                if f.verification != COMPLETE and f.recoverable == recoverable:
                     at = (r.execution.id, f.step, f.kind, f.verification)
                     rows[at] = rows.get(at, 0) + 1
         return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]

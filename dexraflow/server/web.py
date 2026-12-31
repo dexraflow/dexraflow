@@ -270,13 +270,13 @@ def add(p: Any) -> None:
 
     @app.get("/v1/session", tags=["browser"])
     def session(request: Request) -> dict:
-        """Who is logged in, also without a project. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers."""
+        """Who is logged in, also without a project. `as` is what a page sends along as X-Dexraflow-As, so that it does nothing for somebody else who signed in since. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers."""
         out: dict[str, Any] = {"signed_in": False, "name": "", "project": None, "roles": [], "may_create": "off", "login": bool(console)}
         try:
             who: Login = auth.somebody(request)
         except NotSignedIn:
             return out
-        out |= {"signed_in": True, "name": who.label}
+        out |= {"signed_in": True, "name": who.label, "as": auth.shown(who)[0]}
         c = Connection(settings.dsn, who.tenant or 0, settings.schema)
         try:
             if not who.tenant:

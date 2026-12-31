@@ -25,6 +25,8 @@ The server runs the same recovery engine as the command line, for several people
 - [Run it for others](#run-it-for-others)
 - [What it does not do](#what-it-does-not-do)
 
+Two guides beside this one: [from the invitation to the first plan](onboarding.md), for a customer of a server, and [is it ready for a first customer?](release-readiness.md), for whoever runs one.
+
 ## Start one on your computer
 
 You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexraflow[server]"`.
@@ -68,7 +70,7 @@ You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexrafl
 | `DEXRAFLOW_APPROVERS` | | `approvers.json` | | |
 | `DEXRAFLOW_JOURNAL` | yes | yes | | |
 | `DEXRAFLOW_ENVIRONMENT` | yes | the same | | `local`, `test` or `production`, as at `init` |
-| `DEXRAFLOW_LOGIN_ISSUER`, `_AUDIENCE`, `_CLIENT_ID` | yes | | | Your login service, the name of this API there, and the client id of `dexraflow login` |
+| `DEXRAFLOW_LOGIN_ISSUER`, `_AUDIENCE`, `_CLIENT_ID` | yes | | | Your login service, the name of this API there, and the client id of `dexraflow login`. The address has to be letter by letter the one that the service puts into its tokens: some end with `/` (Auth0), and then `--issuer` of `person` needs it too |
 | `DEXRAFLOW_LOGIN_CLIENTS` | if you like | | | The only clients whose tokens count. Without it, all of that service with the right audience |
 | `DEXRAFLOW_CONSOLE_CLIENT_ID`, `_SECRET` | for the console | | | A client of its own at the login service |
 | `DEXRAFLOW_HUBSPOT_CLIENT_ID`, `_SECRET` | for HubSpot's login | the same | | Your app at HubSpot |
@@ -126,9 +128,9 @@ Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that eve
 
 ## Connect HubSpot with a login
 
-Without an app of your own at HubSpot, an admin connects it with the token of a private app. With one, they log in at HubSpot, see which account was opened, and say yes to it:
+Without an app of your own at HubSpot, an admin connects it with a service key, or with the token of a private app that is there already: HubSpot lets nobody make new private apps since October 2026. Service keys were not tried with the server yet. With an app, they log in at HubSpot, see which account was opened, and say yes to it:
 
-1. Make an app at HubSpot with the redirect address `<your address>/connect/hubspot/callback` and the scopes `crm.objects.contacts.read`, `crm.objects.contacts.write` and `crm.objects.owners.read`. HubSpot adds `oauth` by itself.
+1. Make an app at HubSpot (today a project of [its command line tool](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-an-app)) with the redirect address `<your address>/connect/hubspot/callback` and the scopes `crm.objects.contacts.read`, `crm.objects.contacts.write` and `crm.objects.owners.read`. HubSpot adds `oauth` by itself.
 2. Give its client id and secret to the API and the worker.
 3. Whatever stands in front of the API must not log the query of that address: it holds a code.
 

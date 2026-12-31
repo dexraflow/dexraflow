@@ -526,8 +526,9 @@ def test_the_same_thing_again_is_the_same_request(tab, w, c):
     assert len(keys) == 2 and len(set(keys)) == 1 and w.pg.sql("select count(*) from jobs where kind = 'apply'")[0][0] == 1
     t.go("recovery/RB-1")                                   # and once it was answered, the next one is a new request
     t.press("Apply what was approved")
-    t.yes("Apply")
-    expect(t.page.locator("main")).to_contain_text("waits for a worker")
+    with t.page.expect_request("**/apply"):                 # the page of the batch says "waits for a worker" too, of the first job
+        t.yes("Apply")
+    expect(t.page.locator("h1")).to_contain_text("Job")
     assert len({r.headers["idempotency-key"] for r in t.asked("POST", "/apply")}) == 2
 
 

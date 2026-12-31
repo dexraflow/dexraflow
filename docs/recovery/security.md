@@ -41,7 +41,7 @@ Each key is locked with a data key of its own, bound to customer, service and ad
 
 - `test_server_security.py`: `test_s2_the_api_can_store_a_key_and_not_read_it`, `test_s2_a_key_does_not_open_for_another_customer_service_or_address`, `test_s2_a_connection_whose_address_was_changed_in_the_database_sends_nothing`
 - `test_server_vault.py`: `test_a_text_from_the_key_service_does_not_open_for_anybody_else`, `test_the_text_itself_is_bound_too_not_only_its_data_key`, `test_a_changed_or_cut_text_and_the_wrong_key_open_nothing`, `test_the_api_does_not_start_with_the_workers_key`, `test_the_api_does_not_start_when_aws_lets_it_open_keys`
-- `test_server_connections.py`: `test_reseal_locks_everything_of_one_customer_with_the_new_key`, `test_reseal_does_not_say_that_all_is_well_when_the_key_is_another_one`, `test_one_key_of_the_key_service_is_not_exchanged_for_another`
+- `test_server_connections.py`: `test_reseal_locks_everything_of_one_customer_with_the_new_key`, `test_reseal_never_locks_with_another_key_than_the_one_that_counts`, `test_reseal_does_not_say_that_all_is_well_when_the_key_is_another_one`, `test_one_key_of_the_key_service_is_not_exchanged_for_another`
 
 ## S3: no key in a log, answer, error, job or table
 

@@ -587,7 +587,11 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
     elif a.what == "reseal":                    # as the worker too: nobody else can open them
         from .run import opener
         from .tokens import reseal
-        n, left = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, opener())
+        keys = opener()
+        if keys.name != next((e.get("key") for e in reversed(journal.entries(0)) if e["what"] == SERVER), None):       # the first look compared what the API locks with, and that can be set too
+            raise DexraflowError("DX102", "The key that this would lock everything with is not the one that the journal names", fix="Nothing was changed. " + (
+                "Look at DEXRAFLOW_KMS_KEY." if os.environ.get("DEXRAFLOW_KMS_KEY") else "DEXRAFLOW_WORKER_KEY has to name the new key's file first, and then the old one's, with a colon between them."))
+        n, left = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, keys)
         with Upkeep(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, journal, admin.who) as one:
             one.store.note(admin.who, "resealed", f"{n} connections" + (f", not {', '.join(left)}" if left else ""))
         out(f"Locked {n} connections with the key that counts now.")

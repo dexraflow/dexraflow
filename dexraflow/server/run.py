@@ -327,7 +327,7 @@ def worker(local: bool) -> int:
         setup.ending.set()
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGINT, end)
-    setup.guard = _guard(setup.dsn, journal)
+    setup.guard = Guard(setup.dsn, setup.schema, journal, setup.opener.name, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")      # the key that it locks renewed logins with, whatever else is set
     setup.guard.beat = setup.beat               # a long journal takes minutes, and a worker without a sign would be ended
     setup.server = setup.guard.start()
     serve(setup)

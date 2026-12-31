@@ -17,15 +17,16 @@ from typing import Any, Callable, Iterable
 
 from .. import ui
 from ..config import db_path
-from ..errors import DexraflowError, mask
+from ..errors import DexraflowError
 from ..util import parse_ts
 from . import alerts
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, Batches, counts, progress, state_of
+from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
 from .engine import NOT_KNOWN
 from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
+from .service import APPLY, LIMITS, LOOK, STORED, Planned, RecoveryService, batch_id, from_env, plan_id, text
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -40,7 +41,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("target", nargs="?", metavar="RP-ID|RB-ID|FILE", help="the plan, such as RP-1001, or all plans of a batch, such as RB-1; for validate, the policy file")
     p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at")
     p.add_argument("--policy", metavar="FILE", help="the recovery policy")
-    p.add_argument("--by", metavar="NAME", help="who approves or rejects (default: your user name on this computer)")
+    p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
     p.add_argument("--reason", metavar="TEXT", help="why a plan is rejected or cancelled")
     p.add_argument("--dry-run", action="store_true", help="apply: check everything again and write nothing")
@@ -56,28 +57,10 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-delay", action="store_true", help="demo: print everything at once")
 
 
-def text(value: Any, limit: int = 160) -> str:
-    """Text from outside, safe to print: no control characters, no secrets, one line."""
-    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+", " ", mask(value)).strip()
-    return s if len(s) <= limit else s[:limit - 3] + "..."
-
-
 def shown(value: str) -> str:
     """A value that will be written, whole and unambiguous: quoted, with every character that
     does not print spelled out."""
     return "".join(x if x.isprintable() else x.encode("unicode_escape").decode() for x in json.dumps(value, ensure_ascii=False))
-
-
-def plan_id(word: str | None) -> int:
-    m = re.fullmatch(r"(?:RP-)?(\d+)", (word or "").strip(), re.I)
-    if not m:
-        raise DexraflowError("DX602", "Name the plan, such as RP-1001", fix="List the plans with `dexraflow recovery status`.")
-    return int(m[1])
-
-
-def batch_id(word: str | None) -> int | None:
-    m = re.fullmatch(r"RB-(\d+)", (word or "").strip(), re.I)
-    return int(m[1]) if m else None
 
 
 def _need(a: argparse.Namespace, *names: str) -> None:
@@ -117,64 +100,48 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     if a.action in ("status", "history", "report", "purge") and engine is None and not db_path().exists():
         out(json.dumps({"operations": [], "plans": []}) if a.json else "No recovery has run here yet. See it first with `dexraflow recovery demo`.")
         return 0
-    if engine is None:
-        from .engine import RecoveryEngine
-        from .hubspot import HubSpotDestination
-        from .lemlist import LemlistCampaigns
-        from .n8n import N8nEvidence
-        from .slack import SlackChannels
-        nothing: Any = None
-        remote = a.action not in DATABASE_ONLY
-        engine = RecoveryEngine(N8nEvidence.from_env() if remote else nothing,
-                                HubSpotDestination.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else nothing, L.Ledger(db_path()),
-                                channel=SlackChannels.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None,
-                                outreach=LemlistCampaigns.from_env(for_apply=a.action == "apply" and not a.dry_run) if remote else None)
+    service = RecoveryService((lambda use: engine) if engine else from_env)
+    # Made now, so that a missing setting is said before anything else. Only `apply` gets keys that can write.
+    service.engine(STORED if a.action in DATABASE_ONLY else APPLY if a.action == "apply" and not a.dry_run else LOOK)
     by = (a.by or "").strip() or getpass.getuser()
     if a.action == "inspect":
         _need(a, "execution_id")
-        return cmd_inspect(engine, policies.load(a.policy), a.execution_id, a.json, out)
+        return cmd_inspect(service, policies.load(a.policy), a.execution_id, a.json, out)
     if a.action == "detect":
         _need(a, "policy")
-        return cmd_detect(engine, a, out)
+        return cmd_detect(service, a, out)
     if a.action == "plan":
         _need(a, "execution_id", "policy")
-        return cmd_plan(engine, policies.load(a.policy), a.execution_id, a.json, out, a.notify)
+        return cmd_plan(service, policies.load(a.policy), a.execution_id, a.json, out, a.notify, by)
     if a.max_leads is not None and (a.action != "apply" or batch_id(a.target) is None or a.max_leads < 1):
         raise DexraflowError("DX602", "--max-leads is for `apply` with a batch, such as RB-1, and must be at least 1")
     if a.action in WITH_PLAN:
         rb = batch_id(a.target)
         if rb is not None:
-            return cmd_batch(engine, a, rb, by, out, ask)
+            return cmd_batch(service, a, rb, by, out, ask)
         n = plan_id(a.target)
         if a.action == "show":
-            p = engine.ledger.plan(n)
+            p = service.ledger.plan(n)
             out(json.dumps(p, indent=2) if a.json else "\n".join(proposal(p)))
             return 0
         if a.action == "approve":
-            return cmd_approve(engine, n, by, a.confirm, a.json, out, ask)
+            return cmd_approve(service, n, by, a.confirm, a.json, out, ask)
         if a.action == "apply":
-            return cmd_apply(engine, n, a.dry_run, a.json, out)
-        p = engine.reject(n, by, text(a.reason or ""), cancel=a.action == "cancel")
+            return cmd_apply(service, n, a.dry_run, a.json, out, by)
+        p: Any = service.close(a.target, by, a.reason or "", cancel=a.action == "cancel")
         out(json.dumps({"plan": f"RP-{n}", "status": p["status"]}) if a.json else f"RP-{n} is closed. Whether it was written is not known: check {_where(p['body'])}." if p["status"] == L.UNRESOLVED else
             f"RP-{n} is {p['status']}. Nothing was written to {' or '.join(_written(p['body']))}.")
         return 0
     if a.action == "purge":
-        if not 1 <= a.days <= 3650:
-            raise DexraflowError("DX602", "--days must be 1 to 3650")
-        rows = engine.ledger.purge(a.days)
+        rows = service.purge(a.days)
         out(json.dumps({"purged": rows}) if a.json else f"Removed the values of {ui.plural(rows, 'settled record')} older than {a.days} days. "
             "What was done is still known, so nothing is repeated.")
         return 0
     if a.action == "history":
-        rb = batch_id(a.target)
-        if rb is None:
-            rows = engine.ledger.events(plan_id(a.target) if a.target else None)
-        else:
-            theirs = set(engine.ledger.batch(rb)["plans"])
-            rows = [e for e in engine.ledger.events() if e["plan"] in theirs or e.get("batch") == rb]
-        out(json.dumps(rows, indent=2) if a.json else "\n".join(_event(e) for e in rows) or "Nothing has happened yet.")
+        events = service.history(a.target)
+        out(json.dumps(events, indent=2) if a.json else "\n".join(_event(e) for e in events) or "Nothing has happened yet.")
         return 0
-    return cmd_status(engine.ledger, a.json, out) if a.action == "status" else cmd_report(engine.ledger, a.json, out)
+    return cmd_status(service.ledger, a.json, out) if a.action == "status" else cmd_report(service.ledger, a.json, out)
 
 
 def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
@@ -302,8 +269,8 @@ def _batch_found(results: list, out: Out) -> None:
     out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
 
 
-def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out) -> int:
-    r, *more = results = engine.survey(policy, execution_id)
+def cmd_inspect(service: RecoveryService, policy: Any, execution_id: str, as_json: bool, out: Out) -> int:
+    r, *more = results = service.inspect(policy, execution_id)
     if more:
         if as_json:
             out(json.dumps(_batch_json(results), indent=2))
@@ -328,12 +295,13 @@ def cmd_inspect(engine: Any, policy: Any, execution_id: str, as_json: bool, out:
     return _code([r])
 
 
-def _alert(engine: Any, policy: Any, found: list, complete: bool, notifier: Any, after: int, hours: int) -> tuple[list, str]:
+def _alert(service: RecoveryService, policy: Any, found: list, complete: bool, notifier: Any, after: int, hours: int) -> tuple[list, str]:
     """(what keeps failing, what became of the message). It never raises: looking goes on
     when the message cannot be sent."""
     from ..notify import ConsoleNotifier
     problems: list = []
     try:
+        engine = service.engine(LOOK)
         problems = alerts.recurring(found, engine.ledger, {policy.step_for(k) for k in policy.kinds() if k not in PLACE}, after, engine.clock() - timedelta(hours=hours))
         due = alerts.due(problems, engine.ledger, after, alerts.channel_name(notifier))
         if not due:
@@ -364,11 +332,11 @@ def _channel(as_json: bool) -> Any:
     return channel
 
 
-def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
+def cmd_detect(service: RecoveryService, a: argparse.Namespace, out: Out) -> int:
     after = alerts.DEFAULT_AFTER if a.alert_after is None else a.alert_after
     if a.alert_after is not None and not a.notify:
         raise DexraflowError("DX602", "--alert-after needs --notify")
-    for name, lo, hi in (("lookback_hours", 1, 336), ("limit", 1, 200), ("every", 5, 1440), ("alert_after", 2, 200)):
+    for name, lo, hi in (("lookback_hours", *LIMITS["lookback_hours"]), ("limit", *LIMITS["limit"]), ("every", 5, 1440), ("alert_after", 2, 200)):
         v = getattr(a, name)
         if v is not None and not lo <= v <= hi:
             raise DexraflowError("DX602", f"--{name.replace('_', '-')} must be {lo} to {hi}")
@@ -378,7 +346,8 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
     channel = _channel(a.json) if a.notify else None
     while True:
         try:
-            found, complete = engine.detect(policy, a.lookback_hours, a.limit, a.include_success)
+            seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success)
+            found, complete = seen.results, seen.complete
         except DexraflowError as e:
             if first or not a.every:                # a wrong setting should stop at once, an outage later should not
                 raise
@@ -387,12 +356,12 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
             continue
         first = False
         code = _code(found) or (0 if complete else EXIT_UNSURE)
-        problems, told = _alert(engine, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
+        problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
             if lost := {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}:
                 more["refused_before_the_list"] = lost
-            out(json.dumps({"complete": complete, "unfinished": engine.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
+            out(json.dumps({"complete": complete, "unfinished": seen.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
         else:
             open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
             lost = {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}
@@ -406,8 +375,8 @@ def cmd_detect(engine: Any, a: argparse.Namespace, out: Out) -> int:
                 out("\n".join(_found(r)))
             if not complete:
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
-            if engine.unfinished:
-                out(f"\n{ui.plural(engine.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
+            if seen.unfinished:
+                out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
             if not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not a.include_success:
@@ -561,18 +530,17 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
     return out + ["", f"Code of exactly these plans, those that wait: {code[:12]}", _scope(list(dict.fromkeys(x for p in plans for x in _written(p["body"]))))]
 
 
-def cmd_plan_batch(engine: Any, policy: Any, results: list, as_json: bool, out: Out, notify: bool) -> int:
-    many = Batches(engine)
-    batch, new = many.propose(policy, results)
+def cmd_plan_batch(service: RecoveryService, policy: Any, p: Planned, as_json: bool, out: Out, notify: bool) -> int:
+    many, results, batch, new = service.batches(), p.results, p.batch, p.new
     if as_json:
-        out(json.dumps({"batch": batch and {**batch, "code": many.code(batch)[0]}, "new": new, "plans": many.plans(batch) if batch else [], "held": [str(e) for e in many.held], **_batch_json(results)}, indent=2))
+        out(json.dumps({"batch": batch and {**batch, "code": many.code(batch)[0]}, "new": new, "plans": many.plans(batch) if batch else [], "held": [str(e) for e in p.held], **_batch_json(results)}, indent=2))
         return 0 if batch or not _code(results) else EXIT_UNSURE
     if batch is None:
         _batch_found(results, out)
         done = _code(results) == 0
-        for e in many.held:
+        for e in p.held:
             out(f"{text(e)}. {text(e.fix or '', 300)}")
-        out("Nothing to recover." if done else "No new plan." if many.held else "No plan: there is nothing Dexraflow can safely propose.")
+        out("Nothing to recover." if done else "No new plan." if p.held else "No plan: there is nothing Dexraflow can safely propose.")
         return 0 if done else EXIT_UNSURE
     plans = many.plans(batch)
     out("\n".join(batch_proposal(batch, plans, many.code(batch)[0])))
@@ -591,15 +559,15 @@ def cmd_plan_batch(engine: Any, policy: Any, results: list, as_json: bool, out: 
     return 0
 
 
-def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask: Callable[[str], str]) -> int:
-    many = Batches(engine)
-    batch = many.ledger.batch(n)
+def cmd_batch(service: RecoveryService, a: argparse.Namespace, n: int, by: str, out: Out, ask: Callable[[str], str]) -> int:
+    many = service.batches()
+    batch = service.ledger.batch(n)
     if a.action == "show":
         plans, code = many.plans(batch), many.code(batch)[0]
         out(json.dumps({**batch, "code": code, "progress": progress(plans), "plans": plans}, indent=2) if a.json else "\n".join(batch_proposal(batch, plans, code, many.written(plans))))
         return 0
     if a.action in ("reject", "cancel"):
-        done = many.close(n, by, text(a.reason or ""), cancel=a.action == "cancel")
+        done: Any = service.close(f"RB-{n}", by, a.reason or "", cancel=a.action == "cancel")
         word = "cancelled" if a.action == "cancel" else "rejected"
         now = many.plans(batch)
         left, still = (sum(p["status"] == s for p in now) for s in (L.APPLYING, L.APPROVED))
@@ -622,7 +590,7 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
                 out("Not approved. Nothing changed.")
                 return 1
             confirm = code[:12]
-        r = many.approve(n, by, confirm.strip().lower())
+        r = service.approve(f"RB-{n}", by, confirm)
         if a.json:
             out(json.dumps({"batch": f"RB-{n}", "approved": [f"RP-{x}" for x in r["approved"]], "refused": r["refused"]}))
         else:
@@ -634,7 +602,7 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
                 out(ui.next_line(f"dexraflow recovery apply RB-{n}", "make the corrections, one lead after the other, and read each one back"))
         return 1 if r["refused"] else 0
     if a.dry_run:
-        rows = many.check(n, a.max_leads)
+        rows = service.check_batch(n, a.max_leads)
         bad = [r for r in rows if r["problem"]]
         now = many.plans(batch)
         ended = {p["status"] for p in now} - {*OK, L.REJECTED, L.CANCELLED}
@@ -660,7 +628,7 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
         done = [] if good else [x["label"] for x in r["results"] if x["outcome"] == "recovered"]
         word = "RECOVERED" if r["status"] == L.DONE else "ALREADY DONE" if good else "UNCERTAIN" if unsure else "PARTLY DONE" if done else "NOT DONE"
         out(f"  {ui.status(word, ui.GOOD if good else ui.WARN if unsure else ui.BAD)}  RP-{r['plan']}, lead {r['lead']}, contact {r['contact']}" + (f": {text(r['why'], 600)}" if r["why"] else "") + (f". Written before that: {_and(done)}" if done else ""))
-    r = many.apply(n, a.max_leads, (lambda row: None) if a.json else tell)
+    r = service.apply_batch(n, a.max_leads, (lambda row: None) if a.json else tell, by)
     now = many.plans(batch)
     if a.json:
         out(json.dumps({"batch": f"RB-{n}", **r, "progress": progress(now), "in_part": [f"RP-{p['id']}" for p in _in_part(now)], "without_plan": len(batch["others"])}, indent=2))
@@ -690,11 +658,11 @@ def cmd_batch(engine: Any, a: argparse.Namespace, n: int, by: str, out: Out, ask
     return EXIT_UNSURE if states & {L.UNRESOLVED, L.APPLYING} else EXIT_FOUND if r["left"] or waits else 0
 
 
-def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False) -> int:
-    results = engine.survey(policy, execution_id)
-    if len(results) > 1:
-        return cmd_plan_batch(engine, policy, results, as_json, out, notify)
-    plan, result, new = engine.propose(policy, results[0])
+def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: bool, out: Out, notify: bool = False, by: str = "") -> int:
+    p = service.plan(policy, execution_id, by)
+    if p.several:
+        return cmd_plan_batch(service, policy, p, as_json, out, notify)
+    plan, result, new = p.plan, p.results[0], p.new
     if as_json:
         out(json.dumps({"plan": plan, "new": new, **_as_json(result)}, indent=2))
         return 0 if plan or not _code([result]) else EXIT_UNSURE
@@ -725,8 +693,8 @@ def cmd_plan(engine: Any, policy: Any, execution_id: str, as_json: bool, out: Ou
     return 0
 
 
-def cmd_approve(engine: Any, n: int, by: str, confirm: str | None, as_json: bool, out: Out, ask: Callable[[str], str]) -> int:
-    p = engine.ledger.plan(n)
+def cmd_approve(service: RecoveryService, n: int, by: str, confirm: str | None, as_json: bool, out: Out, ask: Callable[[str], str]) -> int:
+    p = service.ledger.plan(n)
     if confirm is None:
         if as_json or not sys.stdin.isatty() and ask is input:
             raise DexraflowError("DX303", "An approval needs a person who has seen the plan", "This is not an interactive terminal.",
@@ -738,7 +706,7 @@ def cmd_approve(engine: Any, n: int, by: str, confirm: str | None, as_json: bool
             out("Not approved. Nothing changed.")
             return 1
         confirm = p["digest"][:12]
-    p = engine.approve(n, by, confirm.strip().lower())
+    p = service.approve(f"RP-{n}", by, confirm)
     if as_json:
         out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "approval": p["approval"]}))
         return 0
@@ -752,9 +720,9 @@ WORDS = {"recovered": ("RECOVERED", ui.GOOD), "not_needed": ("ALREADY DONE", ui.
          "unverified": ("NOT VERIFIED", ui.WARN), "not_attempted": ("NOT ATTEMPTED", ui.WARN)}
 
 
-def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> int:
+def cmd_apply(service: RecoveryService, n: int, dry_run: bool, as_json: bool, out: Out, by: str = "") -> int:
     if dry_run:
-        p, rows, problem = engine.check_apply(n)
+        p, rows, problem = service.check(n)
         ok = not problem
         if as_json:
             out(json.dumps({"plan": f"RP-{n}", "status": p["status"], "dry_run": True, "write_permission_checked": False, "would_write": any(r["state"] == "ready" for r in rows) and ok, "problem": problem, "actions": rows}, indent=2))
@@ -762,11 +730,11 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
             out(ui.verdict(f"Dry run of RP-{n} ({p['status'].replace('_', ' ')}): " + ("it is approved and still fits." if ok else f"it would not be written: {text(problem, 600)}."), ui.GOOD if ok else ui.WARN))
             out("\n".join(f"  {r['label']}: {r['state']}" + (f" ({text(r['why'], 600)})" if r["why"] else "") for r in rows) + "\nNothing was written. Whether the key may write was not checked.")
         return 0 if ok else EXIT_UNSURE
-    r = engine.apply(n)
+    r = service.apply(n, by)
     if as_json:
         out(json.dumps({"plan": f"RP-{n}", **r}, indent=2))
     else:
-        body = engine.ledger.plan(n)["body"]
+        body = service.ledger.plan(n)["body"]
         good, unsure = r["status"] in (L.DONE, L.NOT_NEEDED), r["status"] in (L.UNRESOLVED, L.APPLYING)
         out(ui.verdict(f"RP-{n}: " + {L.DONE: "recovered, but how the contact stands now is not known." if any(NOT_KNOWN in x["why"] for x in r["results"]) else f"recovered, and verified in {_and(_written(body))}.", L.NOT_NEEDED: "nothing was left to do.", L.FAILED: "not completed.",
                                      L.UNRESOLVED: "the outcome is uncertain. This plan will not send it again. " + ("Please check " + _where(body) if body.get("channel") or body.get("outreach") else "Please check the contact") + " by hand.",
@@ -784,7 +752,7 @@ def cmd_apply(engine: Any, n: int, dry_run: bool, as_json: bool, out: Out) -> in
 
 # ---------------------------------------------------------------- what is known
 def _event(e: dict) -> str:
-    more = ", ".join(f"{k}: {text(v, 80)}" for k, v in e.items() if k not in ("id", "at", "plan", "operation", "event", "digest") and v not in ("", None, []))
+    more = ", ".join(f"{k}: {text(v, 80)}" for k, v in e.items() if k not in ("id", "at", "plan", "operation", "event", "digest", "outcomes") and v not in ("", None, []))
     return f"  {e['at'][:19]}  {f'RP-' + str(e['plan']) if e['plan'] else '-':<8} {e['event'].replace('_', ' ')}" + (f"  ({more})" if more else "")
 
 

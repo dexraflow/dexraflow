@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -185,6 +185,44 @@ def load(path: Path | str) -> Policy:
     except (OSError, UnicodeDecodeError) as e:
         raise PolicyError(f"The recovery policy {path} cannot be read ({type(e).__name__})") from e
     return parse(text, str(path))
+
+
+class PolicyElsewhere(PolicyError):
+    """The plan was made with a policy that is not a file, such as one in a server's database."""
+
+
+class PolicyFiles:
+    """Where the policy of a plan is found again when it is approved and applied: in its file. A plan holds the path."""
+
+    def newest(self, meant: dict) -> Policy:
+        """The policy as it stands now. The caller compares it with `meant["digest"]`: a changed one stops the plan."""
+        if not meant["path"]:
+            raise PolicyElsewhere(f"The recovery policy {meant['name']} is not in a file here")
+        return load(meant["path"])
+
+    def used(self, meant: dict) -> Policy:
+        """The policy a plan was made with, only to look at what an interrupted plan did. A file holds no older version."""
+        return self.newest(meant)
+
+
+class PolicyVersions(PolicyFiles):
+    """Policies that are texts, not files, such as in a database. `newest_text` gives the newest version of a policy by
+    its name, or None when it is switched off. `text_of` gives any version by its digest, or None."""
+
+    def __init__(self, newest_text: Callable[[str], str | None], text_of: Callable[[str], str | None]):
+        self._newest, self._text_of = newest_text, text_of
+
+    def newest(self, meant: dict) -> Policy:
+        return self._parse(self._newest(meant["name"]), meant, "is switched off")
+
+    def used(self, meant: dict) -> Policy:
+        return self._parse(self._text_of(meant["digest"]), meant, "is not stored any more")
+
+    @staticmethod
+    def _parse(text: str | None, meant: dict, gone: str) -> Policy:
+        if text is None:
+            raise PolicyError(f"The recovery policy {meant['name']} {gone}")
+        return parse(text, "")
 
 
 def _read(text: str, path: str = "") -> tuple[Policy | None, list[Problem]]:

@@ -20,6 +20,7 @@ from dexraflow.recovery import ledger as L
 from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, FAILED, INCOMPLETE, TASK, UNKNOWN, Execution, Step, StepError, digest
 from dexraflow.recovery.n8n import normalize
+from dexraflow.recovery.service import RecoveryService
 from dexraflow.recovery.sources import EvidenceUnavailable
 from dexraflow.testing.fake_http import FakeResponse
 from dexraflow.testing.recovery_sim import AFTER, BEFORE, Fault
@@ -752,7 +753,7 @@ def test_the_words_of_a_failed_read_are_in_every_output(w):
     assert "lead_score was archived" in cli._as_json(e.inspect(w.policy, "7001"))["operations"][0]["detail"]
     with pytest.raises(Refused, match="lead_score was archived"):
         w.engine().apply(plan["id"])
-    cli.cmd_apply(w.engine(), plan["id"], True, False, out.append)
+    cli.cmd_apply(RecoveryService(lambda use: w.engine()), plan["id"], True, False, out.append)
     assert "lead_score was archived" in "\n".join(out)
     assert "was archived" not in "\n".join(sqlite3.connect(w.db).iterdump())
 

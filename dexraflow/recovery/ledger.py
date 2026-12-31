@@ -36,6 +36,7 @@ BUSY = "Check DEXRAFLOW_DB, and close what else uses it. If this was `apply`, so
 
 # attempt results
 INTENT, ACCEPTED, NOT_APPLIED, UNCERTAIN = "sent", "accepted", "not_applied", "uncertain"
+OUTCOMES = "outcomes_noted"      # of a plan that is not over. When it ends, they are in the event of its end
 SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
 
 
@@ -203,7 +204,7 @@ class Ledger:
         return True
 
     # -- plans --------------------------------------------------------------------
-    def add_plan(self, body: dict) -> tuple[dict, bool]:
+    def add_plan(self, body: dict, by: str = "") -> tuple[dict, bool]:
         """(the plan, whether it is new). The same proposal is stored once. An older open plan
         for one of the same operations is withdrawn: only one can be approved."""
         # The execution's status was not part of a plan before: an approval from then still counts.
@@ -221,8 +222,11 @@ class Ledger:
                 if status == APPLYING:
                     raise DexraflowError("DX503", f"RP-{pid} is being applied to the same record",
                                          fix=f"Wait for it, or run `dexraflow recovery apply RP-{pid}` to have an interrupted one checked.")
-                until = parse_ts(json.loads(approval)["expires_at"]) if approval else parse_ts(made) + timedelta(hours=PLAN_HOURS)
-                if same_as == same and self._clock() < until:
+                try:
+                    until = parse_ts(json.loads(approval)["expires_at"]) if approval else parse_ts(made) + timedelta(hours=PLAN_HOURS)
+                except (TypeError, KeyError, ValueError, OverflowError, OSError):
+                    until = None                    # an approval that cannot be read counts for nothing
+                if until and same_as == same and self._clock() < until:
                     return self.plan(pid), False
                 c.execute("update recovery_plans set status=?, updated_at=?, result=? where id=?",
                           (INVALIDATED, self._now(), "a newer plan replaced it", pid))
@@ -234,7 +238,7 @@ class Ledger:
                       (pid, WAITING, digest(full), same, full["created_at"], full["created_at"], json.dumps(full)))
             for k in keys:
                 c.execute("update recovery_operations set recovery_state=?, updated_at=? where key=?", (AWAITING, self._now(), k))
-            self._event(c, "plan_created", pid, digest=digest(full), actions=[a["kind"] for a in body["actions"]])
+            self._event(c, "plan_created", pid, digest=digest(full), actions=[a["kind"] for a in body["actions"]], **({"by": by[:100]} if by else {}))
         return self.plan(pid), True
 
     @staticmethod
@@ -249,6 +253,16 @@ class Ledger:
             raise DexraflowError("DX602", f"There is no recovery plan RP-{plan_id}", fix="List the plans with `dexraflow recovery status`.")
         return {"id": r[0], "status": r[1], "digest": r[2], "created_at": r[3], "updated_at": r[4], "body": json.loads(r[5]),
                 "approval": json.loads(r[6]) if r[6] else None, "result": r[7]}
+
+    def outcomes(self, plan_id: int) -> dict[str, str]:
+        """How each change of this plan ended, by the key of its operation, also after a later plan did it over. {} when it
+        was never applied, or was applied by an older version."""
+        return next((e["outcomes"] for e in reversed(self.events(plan_id)) if "outcomes" in e), {})
+
+    def people(self, plan_id: int) -> dict[str, str]:
+        """Who asked for the plan, decided and applied it, as far as it was noted."""
+        names = {"plan_created": "planned", "plan_approved": "approved", f"plan_{REJECTED}": "rejected", f"plan_{CANCELLED}": "cancelled", f"plan_{APPLYING}": "applied"}
+        return {k: v for k, v in {names[e["event"]]: e.get("by") for e in self.events(plan_id) if e["event"] in names}.items() if v}      # the last one counts
 
     def plans(self) -> list[dict]:
         return [self.plan(r[0]) for r in self._read("select id from recovery_plans order by id desc").fetchall()]

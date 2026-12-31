@@ -450,7 +450,7 @@ are still told.
 | `dexraflow recovery demo` | never | The whole flow on simulated servers |
 | `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
 | `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
-| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. |
 | `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
@@ -527,7 +527,7 @@ Not guaranteed:
 - **HubSpot's values are right.** The value comes from the n8n step you name in the policy.
 
 **What is stored**, until `recovery purge` removes the values, in the same local SQLite file as the rest of Dexraflow: ids, states, times,
-workflow and step names, error text with secrets masked, the approver's name, and for the properties in the policy the
+workflow and step names, error text with secrets masked, the names of who asked for, decided and applied a plan, and for the properties in the policy the
 expected values and the ones HubSpot had. For a lead of a batch also a hash of its address. `inspect`, `detect` and `plan` all store them. The rest of
 the payload is not stored. For a Slack message, its text and the values in it are stored too, but no other
 message of the channel. For lemlist, the address, the values in the policy and the names of the campaigns the

@@ -433,9 +433,10 @@ def test_a_disk_that_is_full_after_a_write_does_not_hide_the_lead(w):
         r = real(method, url, **kw)
         if method == "PATCH":
             db.execute(f"pragma max_page_count={db.execute('pragma page_count').fetchone()[0]}")
-            with pytest.raises(sqlite3.Error):
-                while True:
-                    db.execute("insert into recovery_events (at, event, detail) values ('', 'fill', ?)", ("x" * 300,))
+            for size in (300, 30, 0):           # also the last bytes of a page: a short note would still fit there
+                with pytest.raises(sqlite3.Error):
+                    while True:
+                        db.execute("insert into recovery_events (at, event, detail) values ('', 'fill', ?)", ("x" * size,))
         return r
     w.hubspot.request = full
     p = argparse.ArgumentParser()

@@ -94,19 +94,37 @@ class _NotNow(Exception):
     """The last look before a write did not give a clear answer, and nothing was sent."""
 
 
-class Refused(DexraflowError):
-    """Not applied, because something the approval relied on is no longer so."""
+# Why something was refused, for a program. The words for a person can change, these do not.
+PURGED, PLAN_CHANGED, READ_ONLY, NOT_WAITING, WRONG_CODE = "values_removed", "plan_changed", "policy_read_only", "not_waiting", "wrong_code"
+PLAN_EXPIRED, DECIDED, POLICY_UNREADABLE, POLICY_CHANGED = "plan_expired", "already_decided", "policy_unreadable", "policy_changed"
+NOT_APPROVED, CLOSED, OTHER_ACCOUNT, NOT_CONFIRMED, RECORD_CHANGED = "not_approved", "closed", "other_account", "not_confirmed", "record_changed"
+WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE = "worker_replaced", "approval_for_another_version", "approval_expired", "approval_not_genuine"
+# With these three, something was written, or may have been. With all others this command wrote nothing. An earlier one may have, when the plan
+# had ended or was interrupted before: CLOSED, PLAN_CHANGED, PURGED and NOT_WAITING. The history says so
+REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED = "worker_replaced_after_a_write", "policy_changed_while_applying", "interrupted_before"
+POLICY_ELSEWHERE = "policy_elsewhere"
+REASONS = (PURGED, PLAN_CHANGED, READ_ONLY, NOT_WAITING, WRONG_CODE, PLAN_EXPIRED, DECIDED, POLICY_UNREADABLE, POLICY_CHANGED, NOT_APPROVED, CLOSED,
+           OTHER_ACCOUNT, NOT_CONFIRMED, RECORD_CHANGED, WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE,
+           REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED, POLICY_ELSEWHERE)
 
-    def __init__(self, what: str, fix: str = "Nothing was written. Run `dexraflow recovery plan` again and review the new proposal."):
-        super().__init__("DX303", what, "An approval covers one exact plan, for a limited time, on an unchanged record.", fix)
+
+class Refused(DexraflowError):
+    """Not applied, because something the approval relied on is no longer so. `reason` is one of REASONS."""
+
+    def __init__(self, what: str, fix: str = "This command wrote nothing. Run `dexraflow recovery plan` again and review the new proposal.", *, reason: str):
+        super().__init__("DX303", what, "An approval covers one exact plan, for a limited time, on an unchanged record.", fix, reason)
 
 
 class RecoveryEngine:
     def __init__(self, source: EvidenceSource, destination: Destination, ledger: L.Ledger, *,
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
-                 outreach: OutreachDestination | None = None):
+                 outreach: OutreachDestination | None = None, policy_store: policies.PolicyFiles | None = None,
+                 genuine: Callable[[dict], str] | None = None):
+        """`genuine` looks at an approved plan before it is applied, and again right before each write. It says why the
+        approval does not count, or "" when it does. Any other answer, or an error, writes nothing and leaves the approval as
+        it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough."""
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
-        self.outreach = outreach
+        self.outreach, self.policy_store, self.genuine = outreach, policy_store or policies.PolicyFiles(), genuine
         self._account_ok = False
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
         self.refused = ""                            # what kind of failure the last write met, if it did
@@ -619,11 +637,12 @@ class RecoveryEngine:
             self._recent = before
 
     # ------------------------------------------------------------ proposing
-    def plan(self, policy: Policy, execution_id: str) -> tuple[dict | None, Reconciliation, bool]:
+    def plan(self, policy: Policy, execution_id: str, by: str = "") -> tuple[dict | None, Reconciliation, bool]:
         """(the plan or None, what was found, whether the plan is new). For an execution about one lead."""
-        return self.propose(policy, self.inspect(policy, execution_id))
+        return self.propose(policy, self.inspect(policy, execution_id), by)
 
-    def propose(self, policy: Policy, result: Reconciliation) -> tuple[dict | None, Reconciliation, bool]:
+    def propose(self, policy: Policy, result: Reconciliation, by: str = "") -> tuple[dict | None, Reconciliation, bool]:
+        """`by` is who asked for the plan. It is kept in the history, not in the plan, so that the same plan stays the same."""
         todo = [f for f in result.findings if f.recoverable]
         if not todo:
             return None, result, False
@@ -639,7 +658,7 @@ class RecoveryEngine:
                 a["task_owner"], a["owner_before"] = owner or result.owner_id, result.owner_id
             actions.append(a)
         body = {
-            "policy": {"name": policy.name, "version": policy.version, "digest": policy.digest, "path": str(Path(policy.path).resolve()), "mode": policy.mode},
+            "policy": {"name": policy.name, "version": policy.version, "digest": policy.digest, "path": str(Path(policy.path).resolve()) if policy.path else "", "mode": policy.mode},
             "workflow": {"connector": ex.connector, "id": ex.workflow_id, "name": ex.workflow_name, "version": ex.workflow_version, "fingerprint": ex.fingerprint,
                          "execution_id": ex.id, "status": ex.status, "started_at": ex.started_at.isoformat(),
                          **({"item": ex.item, "lead": ex.position, "of": ex.of} if ex.item else {})},
@@ -654,18 +673,31 @@ class RecoveryEngine:
             body["channel"] = {"destination": self.channel.name, "account": self.channel.account_id, "id": policy.message.channel}
         if self.outreach and policy.enrollment and any(f.kind == ENROLL for f in todo):
             body["outreach"] = {"destination": self.outreach.name, "account": self.outreach.account_id, "id": policy.enrollment.campaign}
-        plan, new = self.ledger.add_plan(body)
+        plan, new = self.ledger.add_plan(body, **({"by": by} if by else {}))
         for f in todo:
             f.recovery = AWAITING if plan["status"] == L.WAITING else APPROVED
         return plan, result, new
 
     # ------------------------------------------------------------ deciding
+    @staticmethod
+    def _altered(plan: dict) -> bool:
+        """Its own number is part of what was approved: a copy of the row under another number is another plan."""
+        return digest(plan["body"]) != plan["digest"] or plan["body"]["id"] != plan["id"]
+
+    @staticmethod
+    def _stop(plan: dict, what: str, reason: str) -> Refused:
+        """A refusal before anything is written by this command. A plan that was interrupted may have been written before."""
+        if plan["status"] != L.APPLYING:
+            return Refused(what, reason=reason)
+        return Refused(what, f"It was interrupted before, and may have been written then. Put back what changed and run this again: it only reads. Or look at the record, then close "
+                       f"the plan with `dexraflow recovery cancel RP-{plan['id']}`.", reason=INTERRUPTED)
+
     def _intact(self, plan: dict) -> dict:
         if plan["body"].get("purged"):
-            raise Refused(f"The details of RP-{plan['id']} were removed by `recovery purge`")
-        if digest(plan["body"]) != plan["digest"]:
+            raise Refused(f"The details of RP-{plan['id']} were removed by `recovery purge`", reason=PURGED)
+        if self._altered(plan):
             self.ledger.move(plan["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), "its content no longer matches its digest")
-            raise Refused(f"RP-{plan['id']} was changed after it was made")
+            raise self._stop(plan, f"RP-{plan['id']} was changed after it was made", reason=PLAN_CHANGED)
         return plan
 
     def approve(self, plan_id: int, by: str, seen_digest: str) -> dict:
@@ -674,20 +706,20 @@ class RecoveryEngine:
         if not by.strip():
             raise DexraflowError("DX602", "An approval needs a name")
         if plan["body"]["policy"]["mode"] != "approval_required":
-            raise Refused(f"RP-{plan_id} comes from a read-only policy, so it cannot be approved", "Change `mode` in the policy to approval_required and plan again.")
+            raise Refused(f"RP-{plan_id} comes from a read-only policy, so it cannot be approved", "Change `mode` in the policy to approval_required and plan again.", reason=READ_ONLY)
         if plan["status"] != L.WAITING:
-            raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be approved")
+            raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so it cannot be approved", reason=NOT_WAITING)
         if len(seen_digest) < 12 or not plan["digest"].startswith(seen_digest):
-            raise Refused(f"The code given does not belong to RP-{plan_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.")
+            raise Refused(f"The code given does not belong to RP-{plan_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.", reason=WRONG_CODE)
         now = self.clock()
         if now - parse_ts(plan["created_at"]) > timedelta(hours=L.PLAN_HOURS):
             self._close(plan, L.EXPIRED, "nobody approved it within a day", NONE)
-            raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old")
+            raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old", reason=PLAN_EXPIRED)
         self._same_policy(plan)
         approval = {"by": by.strip()[:100], "at": now.isoformat(), "digest": plan["digest"],
                     "expires_at": (now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])).isoformat()}
         if not self.ledger.move(plan_id, L.APPROVED, (L.WAITING,), approval=approval, operations=APPROVED, by=approval["by"], digest=plan["digest"]):
-            raise Refused(f"RP-{plan_id} was decided by someone else in the meantime")
+            raise Refused(f"RP-{plan_id} was decided by someone else in the meantime", reason=DECIDED)
         return self.ledger.plan(plan_id)
 
     def reject(self, plan_id: int, by: str, why: str = "", cancel: bool = False, started: bool = True) -> dict:
@@ -704,11 +736,22 @@ class RecoveryEngine:
     def _give_up(self, plan: dict, by: str, why: str) -> dict:
         """Close a plan that was interrupted and cannot be checked any more. What it did stays unknown."""
         with self.ledger.claim(self._record(plan), plan["id"]):
-            if self.ledger.move(plan["id"], L.UNRESOLVED, (L.APPLYING,), why or "closed by hand. Whether it was written is not known", by=by):
+            if self.ledger.move(plan["id"], L.UNRESOLVED, (L.APPLYING,), why or "closed by hand. Whether it was written is not known", by=by, outcomes=self._known(plan)):
                 for a in plan["body"]["actions"]:
                     if (self.ledger.operation(a["key"]) or {}).get("recovery") != RECOVERED:
                         self.ledger.set_recovery(a["key"], RECOVERY_FAILED if self.ledger.attempts(a["key"]) else NONE)
         return self.ledger.plan(plan["id"])
+
+    def _known(self, plan: dict) -> dict[str, str]:
+        """How each change of an interrupted plan stands, as far as the ledger knows."""
+        out, noted = {}, self.ledger.outcomes(plan["id"])
+        for a in plan["body"]["actions"]:
+            sent = any(x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED for x in self.ledger.attempts(a["key"]))
+            op = self.ledger.operation(a["key"]) or {}
+            there = op.get("recovery") == RECOVERED
+            right = there or noted.get(a["key"]) == "not_needed" or (op.get("recovery"), op.get("verification")) == (NONE, COMPLETE)
+            out[a["key"]] = "recovered" if sent and there else "unresolved" if sent else "not_needed" if right else "not_attempted"
+        return out
 
     @staticmethod
     def _record(plan: dict) -> str:
@@ -717,13 +760,15 @@ class RecoveryEngine:
     def _same_policy(self, plan: dict) -> Policy:
         meant = plan["body"]["policy"]
         try:
-            policy = policies.load(meant["path"])
+            policy = self.policy_store.newest(meant)
+        except policies.PolicyElsewhere as e:                   # another program's plan. It is not for this one to close it
+            raise Refused(f"RP-{plan['id']} was made by another program: {e}", "Decide and apply it there.", reason=POLICY_ELSEWHERE) from e
         except policies.PolicyError as e:
             self._close(plan, L.INVALIDATED, "its policy can no longer be read", NONE)
-            raise Refused(f"The policy of RP-{plan['id']} can no longer be read: {e}") from e
+            raise Refused(f"The policy of RP-{plan['id']} can no longer be read: {e}", reason=POLICY_UNREADABLE) from e
         if policy.digest != meant["digest"]:
             self._close(plan, L.INVALIDATED, "its policy was changed", NONE)
-            raise Refused(f"The policy {meant['name']} was changed after RP-{plan['id']} was made")
+            raise Refused(f"The policy {meant['name']} was changed after RP-{plan['id']} was made", reason=POLICY_CHANGED)
         return policy
 
     def _close(self, plan: dict, status: str, why: str, state: str) -> None:
@@ -738,12 +783,15 @@ class RecoveryEngine:
         if plan["status"] != L.APPROVED:
             return plan, [], {L.WAITING: "it has not been approved", L.APPLYING: "it was started before, so `apply` would only read and check it"}.get(
                 plan["status"], f"it is {plan['status'].replace('_', ' ')}")
-        if digest(body) != plan["digest"] or plan["approval"]["digest"] != plan["digest"]:
+        ends = self._ends(plan)
+        if self._altered(plan) or ends is None:
             return plan, [], "it was changed after it was made"
-        if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
+        if self.clock() >= ends:
             return plan, [], "its approval has expired"
+        if why := self._doubt(plan):
+            return plan, [], f"its approval does not count: {why}"
         try:
-            policy = policies.load(body["policy"]["path"])
+            policy = self.policy_store.newest(body["policy"])
         except policies.PolicyError as e:
             return plan, [], f"its policy cannot be read: {e}"
         if policy.digest != body["policy"]["digest"]:
@@ -758,26 +806,26 @@ class RecoveryEngine:
         said = next((f.detail for f in fresh.findings if f.key == action["key"]), "")
         return f". {place(action['kind'])} said: {said}" if said else ""
 
-    def apply(self, plan_id: int) -> dict:
-        """Make the approved correction, once, and read it back. Returns {status, results}."""
+    def apply(self, plan_id: int, by: str = "") -> dict:
+        """Make the approved correction, once, and read it back. Returns {status, results}. `by` is who started it, for the history."""
         plan = self._intact(self.ledger.plan(plan_id))
         finished = {"results": [], "note": "It was finished earlier. Nothing was written now."}
         if plan["status"] in (L.DONE, L.NOT_NEEDED):
             return {"status": plan["status"], **finished}
         if plan["status"] not in (L.APPROVED, L.APPLYING):
             what = "has not been approved" if plan["status"] == L.WAITING else f"is {plan['status'].replace('_', ' ')}"
-            raise Refused(f"RP-{plan_id} {what}, so nothing was written",
+            raise Refused(f"RP-{plan_id} {what}, so this writes nothing",
                           f"Review and approve it first: dexraflow recovery approve RP-{plan_id}" if plan["status"] == L.WAITING else
-                          "Run `dexraflow recovery plan` again and review the new proposal.")
+                          "Run `dexraflow recovery plan` again and review the new proposal.", reason=NOT_APPROVED if plan["status"] == L.WAITING else CLOSED)
         if plan["body"]["record"]["account"] != self.destination.account_id:
-            raise Refused(f"RP-{plan_id} is for another HubSpot account")
+            raise self._stop(plan, f"RP-{plan_id} is for another HubSpot account", reason=OTHER_ACCOUNT)
         self._check_account()
         for kind, meant, what in ((ENROLL, plan["body"].get("outreach"), "lemlist team"), (MESSAGE, plan["body"].get("channel"), "Slack workspace")):
             service = self._other(kind)
             if meant and service:
                 self._check_other(kind, must_answer=True)
                 if meant["account"] != service.account_id:
-                    raise Refused(f"RP-{plan_id} is for another {what}")
+                    raise self._stop(plan, f"RP-{plan_id} is for another {what}", reason=OTHER_ACCOUNT)
         with self.ledger.claim(self._record(plan), plan_id) as token:
             plan = self._intact(self.ledger.plan(plan_id))          # read again: now nobody else can move it on
             if plan["status"] == L.APPLYING:
@@ -785,7 +833,7 @@ class RecoveryEngine:
             if plan["status"] in (L.DONE, L.NOT_NEEDED):
                 return {"status": plan["status"], **finished}
             if plan["status"] != L.APPROVED:
-                raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so nothing was written")
+                raise Refused(f"RP-{plan_id} is {plan['status'].replace('_', ' ')}, so this writes nothing", reason=CLOSED)
             self._still_approved(plan)
             policy = self._same_policy(plan)
             for a in plan["body"]["actions"]:                       # the guard first: a refused write is not an attempt
@@ -802,18 +850,20 @@ class RecoveryEngine:
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""))
             if self._kept is not None:
                 self._looked = min(self._looked, self._read_at)        # the list can be some seconds old, from the lead before
+            if self.ledger.plan(plan_id)["status"] != L.APPROVED:       # this command was suspended, and another one went on
+                raise self._replaced(plan)
             there = set()
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
                 if state == "done":
                     there.add(a["key"])
                 if state == "unknown":
-                    raise Refused(f"The current state could not be confirmed: {why}{self._words(a, fresh)}", STANDS)
+                    raise Refused(f"The current state could not be confirmed: {why}{self._words(a, fresh)}", STANDS, reason=NOT_CONFIRMED)
                 if state == "changed":
                     self._close(plan, L.INVALIDATED, why, NONE)
-                    raise Refused(f"RP-{plan_id} no longer fits: {why}")
-            if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,), held=(plan_id, token)):
-                raise Refused(f"RP-{plan_id} {REPLACED}", SEE_HISTORY)
+                    raise Refused(f"RP-{plan_id} no longer fits: {why}", reason=RECORD_CHANGED)
+            if not self.ledger.move(plan_id, L.APPLYING, (L.APPROVED,), held=(plan_id, token), **({"by": by} if by else {})):
+                raise self._replaced(plan)
             return self._execute(plan, policy, fresh.execution, token, there)
 
     def _channel(self) -> MessageDestination:
@@ -826,14 +876,39 @@ class RecoveryEngine:
             raise DestinationError(UNAVAILABLE, "no lemlist connection is set up here", code="DX102")
         return self.outreach
 
+    @staticmethod
+    def _ends(plan: dict) -> datetime | None:
+        """When the approval of this plan as it is ends. None when there is no such approval, or it cannot be read."""
+        try:
+            return parse_ts(plan["approval"]["expires_at"]) if plan["approval"]["digest"] == plan["digest"] else None
+        except (TypeError, KeyError, ValueError, AttributeError, OverflowError, OSError):
+            return None
+
     def _still_approved(self, plan: dict) -> None:
-        a = plan["approval"] or {}
-        if a.get("digest") != plan["digest"]:
+        ends = self._ends(plan)
+        if ends is None:
             self._close(plan, L.INVALIDATED, "the approval is for another version of the plan", NONE)
-            raise Refused(f"The approval does not belong to RP-{plan['id']} as it is now")
-        if self.clock() >= parse_ts(a["expires_at"]):
+            raise Refused(f"The approval does not belong to RP-{plan['id']} as it is now", reason=OTHER_APPROVAL)
+        if self.clock() >= ends:
             self._close(plan, L.EXPIRED, "the approval expired", NONE)
-            raise Refused(f"The approval of RP-{plan['id']} has expired")
+            raise Refused(f"The approval of RP-{plan['id']} has expired", reason=APPROVAL_EXPIRED)
+        if why := self._doubt(plan):
+            self._close(plan, L.INVALIDATED, f"its approval does not count: {why}", NONE)
+            raise Refused(f"The approval of RP-{plan['id']} does not count: {why}", reason=NOT_GENUINE)
+
+    def _doubt(self, plan: dict) -> str:
+        """Why the approval does not count, or "". An answer that is not a text is no answer: "not sure" is never a yes."""
+        if self.genuine is None:
+            return ""
+        try:
+            why = self.genuine(plan)
+        except DexraflowError:
+            raise
+        except Exception as e:
+            raise DexraflowError("DX603", f"The approval of RP-{plan['id']} could not be checked: {type(e).__name__}: {mask(e, emails=True)[:200]}", fix="Nothing was written. Try again.") from e
+        if not isinstance(why, str):
+            raise DexraflowError("DX603", f"The approval of RP-{plan['id']} could not be checked: the check gave no answer", fix="Nothing was written. Try again.")
+        return mask(why, emails=True)[:200]
 
     @staticmethod
     def _compare(action: dict, plan: dict, fresh: Reconciliation, strict: bool = False, sent: bool = False) -> tuple[str, str]:
@@ -867,9 +942,14 @@ class RecoveryEngine:
                 return "changed" if other.verification == CONFLICTED else "unknown", f"this is not right any more: {other.label}. {other.reason}"
         return self._compare(action, plan, now, strict, sent=not strict)
 
+    def _replaced(self, plan: dict) -> Refused:
+        """Somebody else has the plan now. Did this or an earlier run send anything for it?"""
+        sent = any(x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED for a in plan["body"]["actions"] for x in self.ledger.attempts(a["key"]))
+        return Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY, reason=WORKER_REPLACED if not sent else REPLACED_LATE)
+
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):
-            raise Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY)
+            raise self._replaced(plan)
 
     def _execute(self, plan: dict, policy: Policy, execution: Execution, token: str, there: set[str]) -> dict:
         """`there` holds what HubSpot already had when this began."""
@@ -881,13 +961,13 @@ class RecoveryEngine:
             except _NotNow as e:
                 if not any(r["wrote"] for r in results) and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
                                                                                       held=(plan["id"], token), operations=APPROVED, why=str(e)):
-                    raise Refused(f"The current state could not be confirmed: {e}", STANDS) from e
+                    raise Refused(f"The current state could not be confirmed: {e}", STANDS, reason=NOT_CONFIRMED) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}", False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
             state = {"recovered": RECOVERED, "not_needed": NONE, "unverified": RECOVERING}.get(outcome, RECOVERY_FAILED)
             wrote_late = wrote and not self.ledger.holds((plan["id"], token))
             if wrote_late:
-                raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY)
+                raise Refused(f"RP-{plan['id']} {REPLACED}. The request for {a['label']!r} had been sent by then, so it may have been written on top of what came after", SEE_HISTORY, reason=REPLACED_LATE)
             self._mark(plan, token, a["key"], state, CONFLICTED if why.startswith(tuple(NOT_ALONE.values())) else COMPLETE if outcome in ("recovered", "not_needed") else
                                      UNKNOWN if outcome in ("unverified", "unresolved") or why.endswith(WAS_THERE) else None, why)
             if outcome not in ("recovered", "not_needed"):
@@ -899,13 +979,16 @@ class RecoveryEngine:
         for a in plan["body"]["actions"][len(results):]:
             results.append({"label": a["label"], "outcome": "not_attempted", "why": "an earlier correction in this plan did not finish", "wrote": False})
             self._mark(plan, token, a["key"], NONE)
+        # With the plan's end, in one step: an operation is shared with later plans, so its state says nothing about this one.
+        ends = {a["key"]: r["outcome"] for a, r in zip(plan["body"]["actions"], results)}
         if "unverified" in outcomes:
             status = L.APPLYING             # not over: the next `apply` only reads
+            self.ledger.event(L.OUTCOMES, plan["id"], outcomes=ends)
         else:
             status = (L.UNRESOLVED if "unresolved" in outcomes else L.FAILED if "failed" in outcomes else
                       L.FAILED if "not_attempted" in outcomes else L.DONE if "recovered" in outcomes else L.NOT_NEEDED)
             why = next((r["why"] for r in results if r["outcome"] in ("unresolved", "failed", "not_attempted")), None) or next((r["why"] for r in results if NOT_KNOWN in r["why"]), None)
-            if not self.ledger.move(plan["id"], status, (L.APPLYING,), why, held=(plan["id"], token)):
+            if not self.ledger.move(plan["id"], status, (L.APPLYING,), why, held=(plan["id"], token), outcomes=ends):
                 status = self.ledger.plan(plan["id"])["status"]           # someone closed it in the meantime
         return {"status": status, "results": results}
 
@@ -920,19 +1003,37 @@ class RecoveryEngine:
                     self._looked = min(self._looked, self._read_at)
                 if state:
                     return "changed" if state == CONFLICTED else "unknown", why
-            before = self.clock()
+            before = self._seen = self.clock()
             state, why = self._look(a, plan, policy, execution, strict=True)
             if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED:
                 return state, why
         other = f" or {place(a['kind'])}" if a["kind"] in HELD else ""
         return "unknown", f"n8n, HubSpot{other} answered too slowly to be sure that nothing changed in the meantime"
 
+    def _doubt_now(self, plan: dict) -> str:
+        """`_doubt` for a plan that is being applied: no answer stops it before the next write."""
+        try:
+            return self._doubt(plan)
+        except DexraflowError as e:
+            raise _NotNow(mask(e, emails=True)[:300]) from e
+
     def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
         """One correction: (outcome, why, whether a request was sent). It comes back to the top only
         after a request that was refused, so stopping there leaves nothing half-done."""
         wrote = False
         while True:
-            state, why = self._last_look(a, plan, policy, execution)
+            doubt = self._doubt_now(plan)                   # it can have been withdrawn during a wait, or since the last change
+            answered = self.clock()
+            for _ in range(LOOKS):
+                state, why = self._last_look(a, plan, policy, execution)
+                if self.genuine is None or state != "ready" or doubt or self.clock() - answered <= FRESH:
+                    break
+                doubt = self._doubt_now(plan)               # or during a slow look
+                answered = self.clock()
+                if doubt or answered - self._seen <= FRESH:
+                    break
+            else:
+                raise _NotNow("the services and the check of the approval answered too slowly to be sure that nothing changed in the meantime")
             if state == "unknown":
                 raise _NotNow(why)
             self.refused = ""                               # the service answers again: what stops this lead now is its own
@@ -944,12 +1045,14 @@ class RecoveryEngine:
                 return "failed", f"stopped before writing: {THING[a['kind']]} {WAS_THERE}", wrote
             if self.clock() >= parse_ts(plan["approval"]["expires_at"]):
                 return "failed", "the approval expired before it was written", wrote
+            if doubt:
+                return "failed", f"stopped before writing: its approval does not count any more: {doubt}", wrote
             tried = len(self.ledger.attempts(a["key"]))
             if tried >= policy.max_attempts:
                 return "failed", f"the policy allows {policy.max_attempts} attempt(s), and they are used up", wrote
             attempt = self.ledger.start_attempt(a["key"], plan["id"], a["kind"], token)
             if attempt is None:
-                raise Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY)
+                raise self._replaced(plan)
             self._mark(plan, token, a["key"], RECOVERING)
             wrote, reference = True, ""
             try:
@@ -1032,12 +1135,12 @@ class RecoveryEngine:
         """The last `apply` stopped half-way. Find out what is true. Never write again here."""
         by_hand = f"Look at {' and '.join(LOOK_AT[x] for x in dict.fromkeys(('HubSpot', *(place(a['kind']) for a in plan['body']['actions']))))}, then close the plan with `dexraflow recovery cancel RP-{plan['id']}`."
         try:
-            policy = policies.load(plan["body"]["policy"]["path"])
+            policy = self.policy_store.used(plan["body"]["policy"])
             execution = self.lead(policy, self.evidence(plan["body"]["workflow"]["execution_id"]), plan["body"]["workflow"].get("item", ""))
         except (policies.PolicyError, EvidenceUnavailable) as e:
             raise DexraflowError(e.code, f"RP-{plan['id']} was interrupted, and it cannot be checked now: {e}", fix="Try again. If this stays so: " + by_hand) from e
         if policy.digest != plan["body"]["policy"]["digest"]:
-            raise Refused(f"The policy was changed while RP-{plan['id']} was being applied", "Put the policy back as it was, then run this again. It only reads. Or: " + by_hand)
+            raise Refused(f"The policy was changed while RP-{plan['id']} was being applied", "Put the policy back as it was, then run this again. It only reads. Or: " + by_hand, reason=POLICY_CHANGED_LATE)
         if not execution.readable:
             raise DexraflowError("DX603", f"RP-{plan['id']} was interrupted, and it cannot be checked now: {execution.why_unreadable}", fix="Try again. If this stays so: " + by_hand)
         self.ledger.event("checking_after_interruption", plan["id"])

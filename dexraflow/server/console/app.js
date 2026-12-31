@@ -166,7 +166,7 @@ const STANDS = {awaiting_approval: ["waiting for a decision", "wait"], approved:
   failed: ["failed", "bad"], unresolved: ["uncertain", "bad"], rejected: ["rejected", ""], cancelled: ["cancelled", ""], expired: ["expired", ""], invalidated: ["no longer fit", "look"],
   complete: ["complete", "good"], invalid_data: ["with invalid data", "look"], conflict: ["in conflict", "look"], unknown: ["not known", "look"], recoverable: ["can be recovered", "wait"]};
 const RUNS = {queued: ["waits for a worker", "wait"], running: ["running", "wait"], waiting: ["waits for its next turn", "wait"], finished: ["finished", ""], failed: ["failed", "bad"], cancelled: ["cancelled", ""]};
-const KINDS = {inspect: "look at an execution", plan: "make a plan", apply: "apply what was approved", close: "close what was interrupted", detect: "look for failed executions", check: "check a connection"};
+const KINDS = {inspect: "look at an execution", plan: "make a plan", apply: "apply what was approved", close: "close what was interrupted", detect: "look for failed executions", check: "check a connection", revoke: "withdraw a login at HubSpot"};
 const LEFT = {decided: "a person decided about it before, so another plan is made only on request", unsettled: "not everything could be read, or a write may still be on its way", in_use: "a plan for it is being applied, or was made a moment ago"};
 const SERVICES = {n8n: "n8n", hubspot: "HubSpot", lemlist: "lemlist", slack: "Slack"};
 const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look at the services yourself before anything else is done.", failed: "This was not written, or not all of it. Look at why, and correct it by hand or ask for a new plan.",

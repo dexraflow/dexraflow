@@ -256,15 +256,105 @@ def test_reseal_waits_for_a_login_that_is_renewed_at_this_moment(w):
     one.join(10)
     two.join(10)
     w.setup = w.real(opener=both)
-    assert got[1] == 2 and w.stored(c.tenant)["access"] == got[0] and w.stored(c.tenant)["refresh"] in w.hs.logins
+    assert got[1] == (2, {}) and w.stored(c.tenant)["access"] == got[0] and w.stored(c.tenant)["refresh"] in w.hs.logins
 
 
 def test_what_does_not_open_is_not_replaced(w):
     c = w.ready()
     before = w.pg.sql("select sealed from connections order by service")
     folder = exchanged(w)[0]
-    with pytest.raises(Exception, match="does not open"):
-        T.reseal(w.pg.worker, w.pg.schema, c.tenant, Opener((folder / "worker.key").read_bytes()))
+    n, left = T.reseal(w.pg.worker, w.pg.schema, c.tenant, Opener((folder / "worker.key").read_bytes()))
+    assert n == 0 and set(left) == {"hubspot", "n8n"} and all("does not open" in x for x in left.values())
+    assert before == w.pg.sql("select sealed from connections order by service")
+
+
+def command(*args):
+    out = []
+    return A.main([str(x) for x in args], out.append), "\n".join(out)
+
+
+@pytest.mark.parametrize("how", ["a key", "a login that was removed"])
+def test_one_connection_that_does_not_open_does_not_keep_the_others_on_the_old_key(w, monkeypatch, how):
+    c = w.ready() if how == "a key" else w.with_login()
+    if how != "a key":
+        c.admin.call("DELETE", "/v1/connections/hubspot")
+    folder, both = exchanged(w)
+    w.environment(monkeypatch, WORKER_KEY=f"{folder / 'worker.key'}:{w.folder / 'worker.key'}", WORKER_PUB=folder / "worker.pub")
+    forgotten = both.mark + "AAAA"                           # with the newest mark, so it does not look like one that is left
+    w.pg.sql("update connections set sealed=%s where service='hubspot'", (forgotten,))
+    assert command("upgrade", "--new-worker-key")[0] == 0
+    code, said = command("reseal", c.tenant)
+    assert code == 1 and "Locked 1 connections" in said and "hubspot: " in said and "n8n" not in said and "keep the old key" in said, said
+    assert ("have the service connected again" in said) == (how == "a key") and ("forgets it by itself" in said) == (how != "a key")
+    n8n, hubspot = (w.pg.sql("select sealed from connections where service=%s", (x,))[0][0] for x in ("n8n", "hubspot"))
+    assert n8n.startswith(both.mark) and hubspot == forgotten
+    assert w.pg.sql("select about from audit_log where what='resealed'") == [("1 connections, not hubspot",)]
+    assert command("reseal", c.tenant)[0] == 1               # as long as it is there
+
+
+def test_a_lock_that_is_busy_is_no_reason_to_connect_again(w, monkeypatch):
+    c = w.with_login()
+    both = exchanged(w)[1]
+    monkeypatch.setattr(T, "WAIT", 0.2)
+    with T.alone(w.pg.connect(c.tenant)(), "hubspot"):
+        n, left = T.reseal(w.pg.worker, w.pg.schema, c.tenant, both)
+    assert n == 1 and set(left) == {"hubspot"} and left["hubspot"].endswith("Run this again") and "connected again" not in left["hubspot"]
+    assert T.reseal(w.pg.worker, w.pg.schema, c.tenant, both) == (1, {})
+
+
+FIRST, SECOND = (f"arn:aws:kms:eu-central-1:111122223333:key/{x}" for x in ("first", "second"))
+
+
+@pytest.fixture
+def key_service(w, monkeypatch):
+    """The server's keys are at the key service now, which has a second key too. Gives a customer and the made-up service."""
+    from test_server_vault import KeyService
+
+    from dexraflow.server import kms
+    c, service = w.ready(), KeyService((FIRST, SECOND))
+    monkeypatch.setattr(kms, "client", lambda: service)
+    w.environment(monkeypatch, WORKER_KEY=w.folder / "worker.key", KMS_KEY=FIRST)
+    assert command("upgrade", "--new-worker-key")[0] == 0    # from the key file to the key service
+    assert command("reseal", c.tenant) == (0, "Locked 2 connections with the key that counts now.")
+    assert {s[:2] for (s,) in w.pg.sql("select sealed from connections")} == {"k:"}
+    return c, service
+
+
+def test_one_key_of_the_key_service_is_not_exchanged_for_another(w, key_service, monkeypatch, capsys):
+    c, _ = key_service
+    before = w.journal.read_text()
+    monkeypatch.setenv("DEXRAFLOW_KMS_KEY", SECOND)
+    assert command("upgrade", "--new-worker-key")[0] == 2 and w.journal.read_text() == before
+    said = capsys.readouterr().err
+    assert "cannot be exchanged for another key yet" in said and "no other opens them" in said and "do not delete the old key" in said
+    assert command("reseal", c.tenant)[0] == 2                # it is not the one that the journal names
+    monkeypatch.delenv("DEXRAFLOW_KMS_KEY")                  # and back to a file: that opens nothing of it either
+    assert command("upgrade", "--new-worker-key")[0] == 2 and w.journal.read_text() == before
+    monkeypatch.setenv("DEXRAFLOW_KMS_KEY", FIRST)
+    assert command("upgrade", "--new-worker-key")[0] == 0 and command("reseal", c.tenant) == (0, "Locked 0 connections with the key that counts now.")
+
+
+def test_a_login_that_waits_for_a_yes_counts_as_locked_with_the_old_key(w, key_service, monkeypatch):
+    c, _ = key_service
+    w.pg.sql("delete from connections")
+    w.pg.sql("insert into pending_connections (tenant, service, account, shown, scopes, sealed, person, session, ends_at) values (%s, 'hubspot', '4242', 'x', '', 'k:x', %s, 's', now() + interval '10 minutes')", (c.tenant, c.admin.id))
+    monkeypatch.setenv("DEXRAFLOW_KMS_KEY", SECOND)
+    assert command("upgrade", "--new-worker-key")[0] == 2
+    w.pg.sql("update pending_connections set ends_at = now()")
+    assert command("upgrade", "--new-worker-key")[0] == 0    # nothing is locked with the old one any more
+
+
+def test_reseal_does_not_say_that_all_is_well_when_the_key_is_another_one(w, key_service):
+    """An alias that points to another key: its name is the same, and so is the mark."""
+    from dexraflow.server.kms import KmsOpener
+    c, service = key_service
+    before = w.pg.sql("select sealed from connections order by service")
+    assert T.reseal(w.pg.worker, w.pg.schema, c.tenant, KmsOpener(service, FIRST)) == (0, {})
+    n, left = T.reseal(w.pg.worker, w.pg.schema, c.tenant, KmsOpener(service, SECOND))
+    assert n == 0 and set(left) == {"hubspot", "n8n"} and all("does not open" in x for x in left.values())
+    service.down = "KMSInternalException"
+    n, left = T.reseal(w.pg.worker, w.pg.schema, c.tenant, KmsOpener(service, FIRST))
+    assert n == 0 and set(left) == {"hubspot", "n8n"} and all("KMSInternalException" in x and x.endswith("Run this again") for x in left.values())
     assert before == w.pg.sql("select sealed from connections order by service")
 
 

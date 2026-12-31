@@ -56,6 +56,7 @@ STAND_BACK = 60                          # seconds for which a customer whose jo
 MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 MOST_REVOKES = 5                         # tries to withdraw a login at HubSpot, a minute after the first and then longer
+BY_HAND = "Dexraflow forgot the login. To end it at HubSpot too, remove Dexraflow there under Settings, Integrations, Connected apps."
 NEEDS = {INSPECT: OPERATOR, PLAN: OPERATOR, APPLY: OPERATOR, CLOSE: APPROVER, CHECK: ADMIN}      # whoever asked for the job has to have this role until its end
 Services = Callable[[int, dict[str, dict[str, Any]], bool, Store], dict[str, Any]]
 
@@ -176,25 +177,17 @@ class Run:
         return FINISHED, {"service": service, "address": c.address, "works": True, "missing": missing(c.scopes) if c.kind == "oauth" else []}, None
 
     def revoke(self, service: str) -> tuple[str, dict, float | None]:
-        """A customer removed HubSpot: end the login there too, as well as that can be done. Afterwards it is gone here in any case."""
-        said, tries = None, int((self.job["result"] or {}).get("tries", 0)) + 1
+        """A customer removed HubSpot: end the login there too. Whatever goes wrong here, `failed` tries it again, and in the end the login is gone here in any case."""
         with closing(self.connect()) as own, alone(own, service):         # a login that is renewed at this moment would live on
             c = self.store.sealed(removed=True).get(service)
             if c is None:
-                return FINISHED, {"service": service, "withdrawn": False, "why": "it was connected again in the meantime"}, None
-            try:
-                if self.store.taken(service, c.account):       # it was never this customer's, and HubSpot could end the other one's with it
-                    raise DexraflowError("DX602", "This account belongs to another customer of this server", reason="account_taken")
-                if self.setup.hubspot is None:
-                    raise DexraflowError("DX102", "This worker does not know Dexraflow's app at HubSpot")
-                self.setup.hubspot.revoke(self.setup.opener.open(self.tenant, service, c.address, c.sealed)["refresh"])
-            except Exception as e:              # noqa: BLE001  whatever it is, the login must not stay here for ever
-                said = _said(e)
-                if tries < MOST_REVOKES and getattr(e, "reason", "") != "account_taken":
-                    return FINISHED, {"service": service, "withdrawn": False, "tries": tries, "why": said["why"]}, 60 * 4 ** (tries - 1)
+                return _connected_again(service)
+            if self.store.taken(service, c.account):           # it was never this customer's, and HubSpot could end the other one's with it
+                raise DexraflowError("DX602", "This account belongs to another customer of this server", reason="account_taken")
+            if self.setup.hubspot is None:
+                raise DexraflowError("DX102", "This worker does not know Dexraflow's app at HubSpot")
+            self.setup.hubspot.revoke(self.setup.opener.open(self.tenant, service, c.address, c.sealed)["refresh"])
             self.store.forget(service, c.at)
-        if said:
-            return FAILED, {**said, "service": service, "withdrawn": False, "fix": "Dexraflow forgot the login. To end it at HubSpot too, remove Dexraflow there under Settings, Integrations, Connected apps."}, None
         return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
@@ -350,6 +343,11 @@ class Run:
         if isinstance(e, Interrupted):
             return self.given_back(e.why)
         said = _said(e)
+        if self.job["kind"] == REVOKE:
+            service, tries = self.job["request"]["service"], int((self.job["result"] or {}).get("tries", 0)) + 1
+            if tries < MOST_REVOKES and said["reason"] != "account_taken":
+                return FINISHED, {"service": service, "withdrawn": False, "tries": tries, "why": said["why"]}, 60 * 4 ** (tries - 1)
+            return _forgotten(self.store, service, said)
         if self.job["kind"] == DETECT:
             return FINISHED, {"problem": said["why"], "code": said["code"], "confirmed": (self.job["result"] or {}).get("confirmed", [])}, self.every()
         if self.job["kind"] == APPLY and said["code"] == "DX502":       # the approved leads are still to be done, and an interrupted one is only read then
@@ -456,6 +454,19 @@ def _said(e: Exception) -> dict[str, str]:
     return {"why": mask(e, emails=True)[:300], "code": code, "reason": getattr(e, "reason", ""), "fix": mask(getattr(e, "fix", "") or "", emails=True)[:300]}
 
 
+def _connected_again(service: str) -> tuple[str, dict, float | None]:
+    return FINISHED, {"service": service, "withdrawn": False, "why": "it was connected again in the meantime"}, None
+
+
+def _forgotten(store: Store, service: str, said: dict) -> tuple[str, dict, float | None]:
+    """The end of a job that could not withdraw a login: it must not stay here for ever. It goes before the job ends, so a worker that dies in between only has to do it again."""
+    c = store.sealed(removed=True).get(service)
+    if c is None:
+        return _connected_again(service)
+    store.forget(service, c.at)
+    return FAILED, {**said, "service": service, "withdrawn": False, "fix": BY_HAND}, None
+
+
 def do(setup: Setup, tenant: int, job: int) -> bool:
     """Take this job and do it. False when it could not be taken, or was dropped."""
     connect = lambda: Connection(setup.dsn, tenant, setup.schema)      # noqa: E731
@@ -470,6 +481,8 @@ def do(setup: Setup, tenant: int, job: int) -> bool:
             why = "its worker stopped again and again"
             if found["kind"] == DETECT:         # the next look has to come all the same, and nobody must think that all is well
                 return jobs.finish(job, number, FINISHED, {"problem": why, "code": "DX901", "confirmed": (found["result"] or {}).get("confirmed", [])}, None if found["request"].get("once") else setup.look_every)
+            if found["kind"] == REVOKE:
+                return jobs.finish(job, number, *_forgotten(store, found["request"]["service"], {"why": why, "code": "DX901"}))
             return jobs.finish(job, number, FAILED, {"why": why, "code": "DX901"})
         with own_secrets(), Lease(mine, job, number) as lease:
             again: float | None = None

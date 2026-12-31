@@ -13,6 +13,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Callable
 
 import requests
+from requests.auth import HTTPBasicAuth
+from requests.utils import get_auth_from_url
 
 ATTEMPTS = 4
 MAX_WAIT = 60.0          # never wait longer than this for one retry, whatever the hint says
@@ -25,6 +27,29 @@ class Unreachable(Exception):
     def __init__(self, reason: str, ambiguous: bool = False):
         super().__init__(reason)
         self.reason, self.ambiguous = reason, ambiguous
+
+
+class _Session(requests.Session):
+    def rebuild_auth(self, prepared_request: Any, response: Any) -> None:
+        """After a redirect: a login never goes along to another host, and none is read from netrc."""
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            prepared_request.headers.pop("Authorization", None)
+
+
+def _own_login(request: Any) -> Any:
+    """Leave the login as the connector set it, or as it is written in the address (https://name:password@host)."""
+    in_address = get_auth_from_url(request.url)
+    return HTTPBasicAuth(*in_address)(request) if any(in_address) else request
+
+
+def session() -> requests.Session:
+    """The session for every connector. A plain `requests.Session` replaces the connector's own
+    `Authorization` header with the entry for the host, or the `default` entry, in ~/.netrc:
+    a password for something else would go to this service. A session with an `auth` of its own
+    does not look there. A proxy and certificates from the environment still count (`trust_env`)."""
+    s = _Session()
+    s.auth = _own_login
+    return s
 
 
 def retry_after(response: Any, now: datetime | None = None) -> float | None:

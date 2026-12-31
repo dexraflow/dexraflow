@@ -82,8 +82,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-import requests
-
+from .. import http
 from ..capabilities import READ_CONTACTS, READ_OWNERS  # add READ_REPLIES, ASSIGN_OWNER, CREATE_CONTACT, CREATE_TASK, DELETE_TASK as you implement them
 from ..config import allowed_write_accounts
 from ..promises import TYPES, Promise, Side  # noqa: F401  (for the promise below)
@@ -111,7 +110,7 @@ class {cls}CRM(CRM):
     def __init__(self, token: str, account_id: str, allowed_writes: set[str] | None = None, session: Any = None):
         self.account_id = str(account_id)
         self._allowed = allowed_write_accounts() if allowed_writes is None else {{str(x) for x in allowed_writes}}
-        self._s = session or requests.Session()
+        self._s = session or http.session()
         self._s.headers.update({{"Authorization": f"Bearer {{token}}"}})   # TODO: the vendor's auth header
 
     @classmethod
@@ -186,8 +185,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-import requests
-
+from .. import http
 from ..promises import TYPES, Promise, Side  # noqa: F401  (for the promise below)
 from .base import LeadSource, SourceError
 
@@ -211,7 +209,7 @@ class {cls}(LeadSource):
 
     def __init__(self, token: str | None = None, session: Any = None):
         self._token = token if token is not None else os.environ.get("{upper}_API_TOKEN", "")
-        self._s = session or requests.Session()
+        self._s = session or http.session()
 
     def _get(self, url: str, **params: Any) -> dict:
         """One read. Retries on a rate limit or a server error; raises SourceError otherwise.

@@ -15,8 +15,6 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-import requests
-
 from .. import http
 from ..capabilities import CRM_ALL, READ_DEALS
 from ..promises import TYPES
@@ -88,7 +86,7 @@ class HubSpotCRM(CRM):
         self.account_id = str(portal_id)
         self._allowed = allowed_write_accounts() if allowed_writes is None else {str(x) for x in allowed_writes}
         self._domain, self._timeout = app_domain, timeout
-        self._s = session or requests.Session()
+        self._s = session or http.session()
         self._s.headers.update({"Authorization": f"Bearer {hide(token)}", "Content-Type": "application/json"})
         self._token_portal: str | None = None
         self.scope_gaps: set[str] = set()     # read scopes found missing (never fatal)

@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A login in `~/.netrc` (for the host, or a `default` entry) no longer replaces the key of a connector. The service got
+  that password instead of the key, and the call failed. This affected HubSpot, Salesforce, Calendly, the generic webhook,
+  Slack in `dexraflow recovery`, `dexraflow doctor` and connectors made with `dexraflow connector new`. Pipedrive and n8n
+  got the password on top of the key. For a connector you made earlier, replace `requests.Session()` with `http.session()`
+  from `dexraflow/http.py`. A proxy and certificates from the environment still count.
 - The scorecard now shows HubSpot form names for requests saved by `run` and `audit`.
   Forms with the same name include their ids. If a name cannot be read, the id is shown instead.
 - `dexraflow recovery` (experimental), after running it against a real n8n 2.50.21 for the first time:

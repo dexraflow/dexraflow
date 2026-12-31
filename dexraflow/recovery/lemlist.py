@@ -49,7 +49,7 @@ class LemlistCampaigns(OutreachDestination):
     def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
         hide(base64.b64encode(f":{key.strip()}".encode()).decode())        # how it is sent
         self._key, self._allowed, self.read_only = hide(key.strip()), set(allowed or ()), read_only
-        self._s = session or requests.Session()
+        self._s = session or http.session()
         self.account_id = ""
 
     @classmethod

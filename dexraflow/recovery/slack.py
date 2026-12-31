@@ -86,7 +86,7 @@ class SlackChannels(MessageDestination):
 
     def __init__(self, token: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
         self._token, self._allowed, self.read_only = hide(token.strip()), set(allowed or ()), read_only
-        self._s = session or requests.Session()
+        self._s = session or http.session()
         self.account_id = ""
         self.scopes: set[str] | None = None         # None: Slack did not say
 

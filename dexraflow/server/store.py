@@ -134,8 +134,13 @@ class Store:
             raise DexraflowError("DX602", f"This {service} account cannot be used here", "An account belongs to one customer of this server.", "Write to Dexraflow if it is yours.",
                                  reason="account_taken") from e
 
-    def disconnect(self, service: str) -> bool:
-        return bool(self._write("delete from connections where service=?", (service,)))
+    def disconnect(self, service: str, by: str = "") -> bool:
+        def off(run: Callable[..., Any]) -> bool:
+            done = bool(run("delete from connections where service=?", (service,)).rowcount)
+            if done:
+                run("insert into audit_log (who, what, about) values (?,'disconnected',?)", (by, service))
+            return done
+        return self._together(off)
 
     def sealed(self) -> dict[str, tuple[str, str, Any]]:
         """For the worker: service -> (address, sealed key, when it was connected if the worker has to open it before it uses it). In one
@@ -149,12 +154,20 @@ class Store:
         """Everything that decides where a job may write. When it changes, a job that runs has to begin anew with what counts now."""
         return (self._rows("select service, target from allowed_targets order by 1, 2"), self._rows("select service, address, created_at from connections order by 1"))
 
+    def start(self, policy: policies.Policy) -> tuple[Any, Any]:
+        """For the engine: when the newest account that the policy uses was connected, and when the database was last put back. An account can have
+        belonged to somebody else, or been looked after in another way, until it was connected."""
+        used = ("n8n", "hubspot", *(["lemlist"] if policy.enrollment else []), *(["slack"] if policy.message else []))
+        (restored,), = self._rows("select repairs_from from tenants")
+        connected = [at for s, at in self._rows("select service, created_at from connections") if s in used]
+        return max(connected, default=None), restored
+
     def paused(self) -> bool:
         return bool(self._rows("select 1 from tenants where paused"))
 
     # -- who asked --------------------------------------------------------------------
-    def still_allowed(self, person: int | None, key: int | None) -> bool:
-        """Is whoever asked for a job still turned on? A job of the server itself names nobody."""
-        if person is not None and not self._rows("select 1 from people where id=? and off_at is null", (person,)):
+    def still_allowed(self, person: int | None, key: int | None, role: str = "") -> bool:
+        """Is whoever asked for a job still turned on, and may they still ask for it? A job of the server itself names nobody."""
+        if person is not None and not self._rows("select 1 from people where id=? and off_at is null and (?='' or ?=any(roles))", (person, role, role)):
             return False
         return key is None or bool(self._rows("select 1 from api_keys where id=? and off_at is null and expires_at > clock_timestamp()", (key,)))

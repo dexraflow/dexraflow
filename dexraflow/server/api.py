@@ -36,7 +36,7 @@ from ..recovery.engine import REASONS, RecoveryEngine
 from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
-from .approvals import AHEAD, CANCELLED, Journal, fits, noted, removed_lately
+from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, Journal, fits, noted, removed_lately
 from .capabilities import HOSTED, LOCAL, RECOVERY, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
@@ -69,6 +69,7 @@ class Settings:
     ready: Callable[[], str] = lambda: ""       # why nothing may be done at the moment, such as after a restore, or ""
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
+    server: tuple[str, str] = ("", "")  # its number and environment, as `db.about` says them. An approval names both
     a_minute: int = A_MINUTE
     clock: Callable[[], datetime] = utcnow
     at_once: int = AT_ONCE
@@ -369,7 +370,7 @@ def create(settings: Settings) -> FastAPI:
         found, who, now = there(desk, target_of(target)), desk.caller, settings.clock()
         said = approval.read(what.statement)
         until = parse_ts(said["until"])
-        if said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
+        if (said["server"], said["environment"]) != settings.server or said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
             raise DexraflowError("DX303", "This was signed for something else, or by somebody else", fix="Approve with your own login and key.", reason="other_statement")
         if now >= until or parse_ts(said["from"]) > now + AHEAD:
             raise DexraflowError("DX303", "The signed approval is over, or begins later", fix="Check the clock of your computer, and approve again.", reason="approval_expired")
@@ -541,6 +542,9 @@ def create(settings: Settings) -> FastAPI:
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])
     def policy_off(desk: Admin, name: str) -> dict:
+        if not desk.store.policy(name):
+            raise DexraflowError("DX602", f"There is no policy {name}", reason="not_found")
+        settings.journal.add(POLICY_OFF, desk.caller.tenant, policy=name, by=desk.caller.label)
         found = desk.store.disable_policy(name, desk.caller.label)
         close_open(desk, name, "its policy was switched off")
         desk.store.note(desk.caller.label, "policy_off", name)
@@ -594,16 +598,18 @@ def create(settings: Settings) -> FastAPI:
 
     @app.delete("/v1/connections/{service}", tags=["setup"])
     def connection_off(desk: Admin, service: str) -> dict:
-        if not desk.store.disconnect(service):
+        if not any(x["service"] == service for x in desk.store.connections()):
             raise not_there()
-        desk.store.note(desk.caller.label, "disconnected", service)
+        settings.journal.add(DISCONNECTED, desk.caller.tenant, service=service, by=desk.caller.label)      # first where a restore of the database does not take it back
+        if not desk.store.disconnect(service, desk.caller.label):
+            raise not_there()
         return {"service": service, "connected": False}
 
     @app.get("/v1/me", tags=["setup"])
     def me(desk: Anyone) -> dict:
-        """Who this login or key is. An approver's computer needs both numbers for what it signs."""
+        """Who this login or key is, and at which server. An approver's computer needs all of it for what it signs."""
         c = desk.caller
-        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person}
+        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person, "server": settings.server[0], "environment": settings.server[1]}
 
     @app.get("/v1/connectors/capabilities", tags=["setup"])
     def connectors(desk: Viewer) -> dict:

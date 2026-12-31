@@ -1115,7 +1115,7 @@ def test_the_number_of_a_cancelled_batch_can_come_back_for_other_plans(w):
     c, target = batch(w, 2)
     plans = c.ledger().plans()
     c.world.settings.journal.add("cancelled", c.tenant, target="RB-7", by="Sam")
-    mine = Approvals(w.approvers, w.setup.journal, c.tenant, "a run", w.now)
+    mine = Approvals(w.approvers, w.setup.journal, c.tenant, "a run", w.now, w.identity)
     mine.batch("RB-7", plans)
     c.approver.approve(target)
     assert not mine.genuine(c.ledger().plans()[0])
@@ -1199,7 +1199,7 @@ def test_a_journal_that_was_put_back_and_grew_again_is_noticed(w):
     for i in range(3):
         w.settings.journal.add("sent", c.tenant, plan="%064x" % i, target=f"RP-{i + 100}", run="another")
     old, plan = w.journal.read_bytes(), c.ledger().plans()[0]
-    mine = Approvals(w.approvers, Journal(w.journal, w.now), c.tenant, "a run", w.now)
+    mine = Approvals(w.approvers, Journal(w.journal, w.now), c.tenant, "a run", w.now, w.identity)
     assert not mine.genuine(plan)
     w.journal.write_bytes(old.splitlines(True)[0])
     while w.journal.stat().st_size < len(old):

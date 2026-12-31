@@ -43,7 +43,7 @@ def the_api(folder: Path) -> None:
     from dexraflow.server.vault import Sealer
     s, login = json.loads((folder / "api.json").read_text()), (folder / "login.pub").read_bytes()
     _logs()
-    settings = Settings(s["dsn"], Sealer((folder / "worker.pub").read_bytes()), Journal(folder / "journal"), Logins(ISSUER, AUDIENCE, lambda token: login), "cli", s["schema"], True, frozenset(s["only"]))
+    settings = Settings(s["dsn"], Sealer((folder / "worker.pub").read_bytes()), Journal(folder / "journal"), Logins(ISSUER, AUDIENCE, lambda token: login), "cli", s["schema"], local=True, only=frozenset(s["only"]), server=tuple(s["server"]))
     uvicorn.run(create(settings), host="127.0.0.1", port=s["port"], access_log=False, server_header=False)
 
 
@@ -75,11 +75,13 @@ class ServerLab(BatchLab):
         c = psycopg2.connect(owner)
         with c, c.cursor() as q:
             q.execute(f"create schema {self.schema}")
-            for role in (db.API, db.WORKER):
+            for role in db.USERS:
                 q.execute("select 1 from pg_roles where rolname = %s", (role,))
                 q.execute(f"{'alter' if q.fetchone() else 'create'} role {role} login password %s", (word,))
         c.close()
         db.install(owner, self.schema)
+        about = db.about(owner, self.schema)
+        self.server = (about["server"], about["environment"])
         self.dsn = {role: psycopg2.extensions.make_dsn(owner, user=role, password=word) for role in (db.API, db.WORKER)}
         make_key(self.folder)
         (self.folder / "journal").touch()
@@ -102,7 +104,7 @@ class ServerLab(BatchLab):
             port = s.getsockname()[1]
         only = [f"hubspot:{self.portal}", "n8n:127.0.0.1", *(f"{k}:{v}" for k, v in teams.items())]
         self.only = ",".join(only)
-        (self.folder / "api.json").write_text(json.dumps({"dsn": self.dsn[db.API], "schema": self.schema, "only": only, "port": port}))
+        (self.folder / "api.json").write_text(json.dumps({"dsn": self.dsn[db.API], "schema": self.schema, "only": only, "port": port, "server": self.server}))
         (self.folder / "api.json").chmod(0o600)
         self.address = f"http://127.0.0.1:{port}"
         self.start("api")

@@ -25,7 +25,11 @@ from ..recovery.model import digest
 from ..util import parse_ts, utcnow
 
 SENT, CANCELLED, REMOVED, BATCH = "sent", "cancelled", "approver_removed", "batch"
-SERVER, SEVERAL = "server", "several"    # whose journal this is, for customer 0. And several notes that are one
+SEVERAL = "several"                      # notes that are one line
+SERVER, MARKER, RESTORED = "server", "marker", "restored"      # for customer 0: whose journal this is, how far the database had got, and that it was put back
+# What takes something away is noted before it is done. The database can be put back to a moment before it, this cannot.
+KEY_OFF, PERSON_OFF, ROLES, FORBIDDEN, RELEASED, DISCONNECTED = "key_off", "person_off", "roles", "forbidden", "released", "disconnected"
+POLICY_OFF, PAUSED, FOUR_EYES, FORGOTTEN, CUSTOMER_REMOVED, LISTED = "policy_off", "paused", "four_eyes", "forgotten", "customer_removed", "approver_listed"
 AHEAD = timedelta(minutes=2)             # the clock of the approver's computer may be ahead by this
 LOCK_WAIT = 5.0                          # seconds. One process that hangs with the journal in its hands must not hold up all customers
 
@@ -189,8 +193,10 @@ class Approvals:
 
     `run` must never come twice, also not after the database was restored: it tells the writes of this run from an earlier use."""
 
-    def __init__(self, approvers: Any, journal: Any, tenant: int, run: str, clock: Callable[[], datetime] = utcnow):
+    def __init__(self, approvers: Any, journal: Any, tenant: int, run: str, clock: Callable[[], datetime] = utcnow, server: tuple[str, str] = ("", "")):
+        """`server` is its number and environment, from the worker's own settings. Without them no approval counts."""
         self._approvers, self.journal, self.tenant, self.run, self._clock = Path(approvers) if isinstance(approvers, str) else approvers, journal, tenant, run, clock
+        self._server = server
         self._checked: dict[int, tuple[str, dict[str, str], list[str]]] = {}      # plan -> the code that was found genuine, what was signed, and the keys that counted
         self._used: set[int] = set()
         self._over_with: list[str] = []          # the codes of the plans that this run has sent something for. The last one is the one it is at
@@ -212,6 +218,8 @@ class Approvals:
             said = approval.read(text)
         except DexraflowError as e:
             return str(e)
+        if (said["server"], said["environment"]) != self._server:
+            return "it is for another server"
         if said["customer"] != str(self.tenant):
             return "it is for another customer"
         if said["target"] == f"RP-{plan['id']}":

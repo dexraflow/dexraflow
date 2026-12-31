@@ -26,7 +26,8 @@ from ..recovery.model import COMPLETE
 from ..recovery.service import APPLY as WRITE
 from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id, within
 from ..util import utcnow
-from .approvals import Approvals, Journal
+from .approvals import Approvals
+from .auth import APPROVER, OPERATOR
 from .capabilities import HOSTED, LOCAL, permitted
 from .db import Connection, clock_ahead
 from .jobs import APPLY, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, STOPPED, Jobs, Lease, me, next_jobs
@@ -52,6 +53,7 @@ MOST_SILENT = 30                         # so often in a row a job is given back
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
+NEEDS = {INSPECT: OPERATOR, PLAN: OPERATOR, APPLY: OPERATOR, CLOSE: APPROVER}      # whoever asked for the job has to have this role until its end
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
 
 
@@ -59,8 +61,8 @@ Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any
 class Setup:
     """The worker's own settings. None of it is in the database."""
     dsn: str
-    approvers: Path
-    journal: Journal
+    approvers: Any                      # a file, or one in S3 (`journal_s3.open_file`)
+    journal: Any                        # a `Journal`, or one in S3
     opener: Opener
     schema: str = "public"
     services: Services | None = None    # for tests: the same as `real_services`
@@ -69,6 +71,7 @@ class Setup:
     look_every: float = LOOK_EVERY
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
+    server: tuple[str, str] = ("", "")  # its number and environment. Only approvals that were signed for it count
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
 
 
@@ -118,7 +121,7 @@ class Run:
     def __init__(self, setup: Setup, tenant: int, job: dict, lease: Lease, store: Store):
         self.setup, self.tenant, self.job, self.lease, self.store = setup, tenant, job, lease, store
         self.ledger = NotifyingLedger(self.connect, setup.clock, (job["id"], lease.number))
-        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock)
+        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock, setup.server)
         self.ledger.before_sending = self.approvals.used      # type: ignore[method-assign]
         self.service = RecoveryService(self.engine)
         self.reach: tuple | None = None         # where it may write, as it was when the connections were made
@@ -133,7 +136,7 @@ class Run:
         self.ledger.close()
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, **self.setup.engine}
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, "start": self.store.start, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
@@ -183,7 +186,7 @@ class Run:
             return CHANGED
         if self.job["kind"] == DETECT and not self.current():
             return "the policy was changed or switched off"
-        return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"]) else "whoever started it was turned off"
+        return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"], NEEDS.get(self.job["kind"], "")) else "whoever started it was turned off, or lost the role for it"
 
     def current(self) -> bool:
         """Is the policy of this look still the one that counts?"""

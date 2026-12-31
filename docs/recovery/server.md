@@ -1,6 +1,6 @@
 # A Dexraflow server (in development)
 
-> **Status: in development.** Batches of 10 made-up leads went through a server on one computer to test accounts of HubSpot, lemlist and Slack ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)).
+> **Status: in development.** Batches of 10 made-up leads went through a server on one computer to test accounts of HubSpot, lemlist and Slack ([records 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server) and [11](validation.md#record-11-through-a-server-again-with-the-code-on-main)).
 > Everything else about it was tested with simulated services only: its proxy, a real login service, several customers and workers. Nobody runs one for customers. The command line does the same work today without it.
 
 The server runs the same recovery engine as the command line, for several people. A program asks with an API key. A person approves, by signing the plan on their own computer.

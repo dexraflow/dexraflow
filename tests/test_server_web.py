@@ -698,6 +698,29 @@ def test_a_key_that_is_turned_off_is_a_stranger_again(w, c, shared):
     assert codes[0] == 401 and codes.count(429) > 20
 
 
+@pytest.mark.parametrize("what", ["key", "session"])
+def test_what_was_turned_off_cannot_use_up_its_customers_limit(w, c, monkeypatch, what):
+    """It asks only addresses that check no login, so it is never refused. A minute after its last check it is a stranger, however often it came in between."""
+    now, w.settings.a_minute = [time.monotonic()], 30
+    for module in (auth, api):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    if what == "key":
+        mine = {"Authorization": f"Bearer {w.admin.add_key(c.tenant, c.operator.id, 'leaked', ['viewer'])}"}
+        assert w.client.get("/v1/me", headers=mine).status_code == 200
+        w.pg.sql("update api_keys set off_at = now()")
+    else:
+        b = Browser(w)
+        b.login(c.operator.subject)
+        mine = {"Cookie": f"{SESSION}={b.session}"}
+        assert b.call("GET", "/v1/me").status_code == 200 and b.call("POST", "/auth/logout").status_code == 200
+    for _ in range(3):
+        now[0] += 19
+        assert w.client.get("/v1/login", headers=mine).status_code == 200
+    now[0] += 4
+    assert [w.client.get("/v1/login", headers=mine).status_code for _ in range(60)] == [200] * 60         # as a stranger, with the limit of its address
+    assert c.admin.call("GET", "/v1/me").status_code == 200
+
+
 def test_somebody_without_a_project_is_a_stranger(w, c, shared, monkeypatch):
     """Anybody can have a login at the login service. Only a customer has a limit of their own."""
     monkeypatch.setattr(web, "time", SimpleNamespace(monotonic=lambda at=time.monotonic(): at))      # the limit fills up again while a slow computer asks

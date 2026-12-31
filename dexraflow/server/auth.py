@@ -28,7 +28,7 @@ KEYS_FRESH, KEYS_LAST, KEYS_AGAIN = 300, 3600, 30      # seconds: read the keys 
 KEYS_WAIT = 1.0                         # and wait at most so long while another request asks it: each one that waits holds a thread, which all customers share
 LONGEST = 24 * 3600                     # seconds between the beginning and the end of an access token. A stolen one must not be good for a month
 IDLE = 60                               # minutes without a request until a browser has to log in again
-KNOWN = 10_000                          # logins and keys that are remembered as let in
+KNOWN, LATELY = 10_000, 60              # logins and keys that are remembered as let in, and for how many seconds after each check
 log = logging.getLogger("dexraflow.server")
 ALGORITHMS = ["RS256", "ES256", "EdDSA"]        # never one with a shared secret, whatever a token says about itself
 
@@ -196,7 +196,7 @@ class Auth:
     def __init__(self, dsn: str, schema: str, logins: Logins | None, origin: str = ""):
         self._dsn, self._schema, self._logins, self.origin = dsn, schema, logins, origin
         self.cookie = "__Host-dexraflow" if origin.startswith("https://") else "dexraflow"      # with the first name a browser takes it only from this server, over https
-        self._lately: OrderedDict[str, int] = OrderedDict()       # the fingerprint of a login or key that was let in -> its customer
+        self._lately: OrderedDict[str, tuple[int, float]] = OrderedDict()     # the fingerprint of a login or key that was let in -> its customer, and when
         self._lock = threading.Lock()
 
     def asks(self, request: Any) -> Caller:
@@ -220,11 +220,11 @@ class Auth:
         return fingerprint(said) if said else "" if said is not None else self.session_of(request)
 
     def known(self, request: Any) -> int:
-        """The customer of a login or key that was let in lately, or 0. It opens nothing: it only says who need not wait among strangers."""
+        """The customer of a login or key that was let in within the last minute, or 0. It opens nothing: it only says who need not wait among strangers.
+        Only a new check makes the minute longer. Otherwise one that was turned off could use up its customer's limit for ever, at addresses that check none."""
         with self._lock:
-            if tenant := self._lately.get(mark := self._mark(request), 0):
-                self._lately.move_to_end(mark)
-            return tenant
+            tenant, at = self._lately.get(self._mark(request), (0, 0.0))
+            return tenant if time.monotonic() - at < LATELY else 0
 
     def _checked(self, request: Any, who: Callable[[], Any]) -> Any:
         mark = self._mark(request)
@@ -240,7 +240,7 @@ class Auth:
         request.state.session = found.session   # what belongs to one session of a browser, such as an account waiting for a yes, is bound to it
         with self._lock:
             if found.tenant:                    # whoever has no project is still a stranger: only a customer has limits of their own
-                self._lately[mark] = found.tenant
+                self._lately[mark] = found.tenant, time.monotonic()
                 self._lately.move_to_end(mark)
                 while len(self._lately) > KNOWN:
                     self._lately.popitem(last=False)

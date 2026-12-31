@@ -51,7 +51,7 @@ def api(port: int, local: bool) -> int:
     _logs()
     settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local, _only(local))
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local))
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
     uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
     return 0

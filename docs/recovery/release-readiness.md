@@ -17,7 +17,7 @@ One list for everything between today and a controlled pilot with one customer. 
 | [x] | Recovery of leads, single and in batches, at HubSpot, lemlist and Slack test accounts | [validation record](validation.md), level 3 |
 | [x] | The server with its database, signed approvals, a worker that was killed, on the same test accounts | [record 11](validation.md), level 3, on one computer, with a made-up login and without the way out |
 | [x] | Logins in the browser, projects by invite, API keys, connections, policies, plans, in a real browser | `test_server_journey.py`, `test_server_console*.py`, simulated |
-| [x] | Each of the fifteen requirements has tests that fail without it | [security record](security.md), simulated |
+| [x] | Each of the fifteen requirements has tests | [security record](security.md), simulated |
 | [x] | Nothing is written for a customer without the record of all fifteen | `test_server_lock.py`, simulated |
 | [x] | API, SDK, command line, console, worker and database agree on names, fields and states | `test_server_contract.py`, `test_server_story.py` |
 | [x] | An upgrade of the database keeps what is there, and a part of the earlier version does nothing any more | `test_server_schema.py`, and once by hand |
@@ -48,7 +48,9 @@ One list for everything between today and a controlled pilot with one customer. 
 | [ ] | A login at the real HubSpot, renewed after more than 30 minutes, and withdrawn (S8) | it was made-up until now |
 | [ ] | The numbers of senders and of requests behind the real load balancer (S10) | |
 | [ ] | No key and no marked value of a lead in any log, backup or copy (S3, S9) | |
+| [ ] | The database, its backups and the stores are encrypted, looked at in the cloud and not in a file (S12) | the encryption is the cloud's |
 | [ ] | One restore and one change to the standby, both during work, with the time they took (S12) | |
+| [ ] | A key, a login and an approval of the test do nothing in the pilot, and the other way round (S14) | needs two real environments |
 | [ ] | Ten made-up leads from start to end, and 25 while a new version is started | |
 | [ ] | Every alarm arrives once | |
 | [ ] | Stopping everything, and how long that takes | |

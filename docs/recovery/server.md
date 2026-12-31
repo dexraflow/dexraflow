@@ -29,7 +29,7 @@ Two guides beside this one: [from the invitation to the first plan](onboarding.m
 
 ## Start one on your computer
 
-You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexraflow[server]"`.
+You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexraflow[server] @ git+https://github.com/dexraflow/dexraflow.git"`. The package is not on PyPI yet.
 
 1. Make the four users of the server in PostgreSQL. `DEXRAFLOW_OWNER_DSN` is the login of whoever may make users and tables. The passwords need at least 16 characters:
 
@@ -100,7 +100,7 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
 - **API keys** belong to whoever makes them, have only roles that this person has, last 1 to 366 days (90 when nothing is said), and are shown once. When the answer got lost, a key can be there that nobody has seen: turn it off in the list.
 - **A new version of a policy closes the open plans of the old one.** The page says how many before it is stored. When a colleague stored another version while you wrote, nothing is stored: you see theirs and choose.
 - A text that is not stored is kept as long as the tab is open, also when the session ends: sign in in a new tab, come back, and go on.
-- **The overview** says what waits for an approver, what was approved and not applied, and what needs a person. What was corrected by hand leaves it after the next look at its execution.
+- **The overview** says what waits for an approver, what was approved and not applied, and what needs a person. What needed a person and was corrected by hand leaves it after the next look at its execution. A plan that waits stays until its 24 hours are over, or until an approver rejects it.
 - All tabs of a browser have one login. When somebody else signs in, a tab that still shows the first person does nothing more for them, and says so.
 - A session ends after an hour without a request, and after 12 hours at most. A page about a job asks by itself, and stops when nobody did anything there for 15 minutes. Signing out ends the session here, not at the login service.
 - A request without an answer is given up after 45 seconds. Nobody knows then whether it arrived. Press the button again: it sends the same request, not a second one.
@@ -147,6 +147,16 @@ A stored policy is looked at every 15 minutes, and within about a minute after n
 `only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
 [`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
+
+The event is a hint and never evidence: it only makes the next look come earlier. It needs a key with the role `events`, which can do nothing else. `operator` alone is not enough. In n8n it is an *HTTP Request* step in the workflow for errors, with the numbers of the execution and of the workflow as n8n shows them:
+
+```
+curl -X POST https://api.example.com/v1/executions/events \
+  -H "Authorization: Bearer $DEXRAFLOW_API_KEY" -H "Content-Type: application/json" \
+  -d '{"execution": "4711", "workflow": "aBcD1234"}'
+```
+
+`202` says that it arrived, and `404` that no policy of this project that is switched on is for this workflow.
 
 ## Stop something
 
@@ -225,7 +235,7 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 | `DEXRAFLOW_API_URL` | An address of its own for programs and the command line, for example `https://api.example.com`. Another name, and not only another port. Not with `--local` |
 | `DEXRAFLOW_PROXIES` | The networks of what stands in front and ends TLS. Only what they say about a sender is believed |
 | `DEXRAFLOW_LOGIN_HOSTS` | For the way out: the servers of your login service. Start it with `dexraflow-server egress --api-port <port>`, and the API can reach these and HubSpot through that port, and nothing else |
-| `DEXRAFLOW_KMS_KEY`, `AWS_REGION` | A key at the key service of AWS in place of the worker's key file (`pip install "dexraflow[server,aws]"`) |
+| `DEXRAFLOW_KMS_KEY`, `AWS_REGION` | A key at the key service of AWS in place of the worker's key file (needs `[server,aws]` in place of `[server]` at the installation) |
 | `DEXRAFLOW_JOURNAL`, `DEXRAFLOW_APPROVERS`, `DEXRAFLOW_AUDIT_COPY`, `DEXRAFLOW_QUALIFICATION` | `s3://...` in place of a file |
 | `DEXRAFLOW_HEARTBEAT` | A file that the worker touches between its steps. `dexraflow-server health worker` reads it |
 
@@ -252,7 +262,7 @@ A key at the key service cannot be exchanged for another one yet, and `upgrade` 
 1. Stop the API and the worker, and make a backup. There is no way back to the earlier version but this backup.
 2. Run `dexraflow-server users` with all four passwords, as [above](#start-one-on-your-computer): the first version had only two users. `upgrade` refuses while one is missing.
 3. Run `dexraflow-server upgrade`, and start the parts of the new version. A part of the earlier version that was forgotten gets no rows any more: its API answers 401, its worker writes nothing. Its `dexraflow-server` still works as the owner, so remove it.
-4. The approvers run `pip install --upgrade dexraflow` and log in again. API keys, policies, connections, the history and plans that wait stay. What was approved before the upgrade and not applied yet does not count any more: an approver takes the approval back in the console, or the worker does when somebody starts it, without a write. Then ask for the plan again, and approve the new one.
+4. The approvers run `pip install --upgrade --force-reinstall "git+https://github.com/dexraflow/dexraflow.git"` and log in again. API keys, policies, connections, the history and plans that wait stay. What was approved before the upgrade and not applied yet does not count any more: an approver takes the approval back in the console, or the worker does when somebody starts it, without a write. Then ask for the plan again, and approve the new one.
 5. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing).
 
 ## What it does not do

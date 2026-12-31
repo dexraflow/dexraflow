@@ -86,7 +86,7 @@ The proxy looks up the name, refuses what is not public and connects to exactly 
 - `test_server_run.py`, with the real programs: `test_the_doors_of_the_real_proxy`, `test_a_worker_without_its_door_reaches_nothing`, `test_a_name_that_changes_its_target_is_followed_by_nobody`
 - `test_server_connections.py`: `test_the_worker_refuses_an_address_even_when_the_database_says_so`
 
-**That the worker has no other way out is a matter of its network, and not shown by any test here.** The files for AWS describe that network. Small amounts of data could still leave through the lookup of names.
+**That the worker has no other way out is a matter of its network, and not shown by any test here.** The files that set up AWS are kept outside of this repository, describe that network, and nobody has deployed them. Small amounts of data could still leave through the lookup of names.
 
 ## S7: an n8n address belongs to one company
 
@@ -137,7 +137,7 @@ The copy is a chain: each file names the code of the one before.
 - `test_server_restore.py`, with PostgreSQL's own backup: `test_a_database_that_was_put_back_does_nothing`, `test_what_the_journal_knows_is_repeated_and_everything_is_held`, `test_after_a_restore_nothing_old_can_be_used_and_no_number_comes_twice`, `test_after_a_restore_only_what_began_later_is_repaired`, `test_restored_that_did_not_come_to_its_end_is_run_again`
 - `test_server_attacks.py`: `test_a_restored_database_does_not_bring_a_used_approval_back`
 
-**Encryption at rest, the backups of the cloud and a failover to a second database were not tried.** The files for AWS switch encryption on, and nobody has deployed them.
+**Encryption at rest, the backups of the cloud and a failover to a second database were not tried.** Those files switch encryption on too.
 
 ## S13: texts that cannot do anything
 

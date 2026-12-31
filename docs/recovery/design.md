@@ -155,7 +155,8 @@ results.
 
 ## The server, in development
 
-`dexraflow/server/` is going to put the same engine behind an API, for several customers and several workers. This is its ledger in PostgreSQL. The command line goes on using SQLite and needs none of this.
+`dexraflow/server/` puts the same engine behind an API, with a ledger in PostgreSQL, for several customers and several workers. It was tested on a real PostgreSQL 14, with simulated n8n,
+HubSpot, lemlist and Slack, and with batches of 10 leads on test accounts. The command line goes on using SQLite and needs none of this. How to start one: [server.md](server.md).
 
 ### The ledger
 
@@ -173,6 +174,21 @@ results.
   A new connection for a write may take 5 seconds for each of its three steps, so the oldest look that a request can rest on is 35 seconds old. That holds with the way out; without it, looking up the name and further addresses come on top. A worker compares its clock with the database's before each job, and takes none when they are more than 30 seconds apart.
 - **Whoever waited longest is next**, among the customers and among the jobs of one customer. A customer whose batch is running counts as just served, so their other jobs come after those of the others until it ends. One whose job could not be done lets the others go first for a minute.
 - **One job of a customer applies plans at a time, and one looks for failures.** So a batch has one stop, one limit and one pace, and a customer whose services are slow holds one worker, not all.
+
+### The API and the worker
+
+- **The API asks and decides, the worker does.** The API never talks to a customer's service and cannot open their keys. It has no rules of its own about recoveries: those are in the engine, for every caller.
+- **An approval is signed on the approver's computer**, with their SSH key, over the code of the plan that was shown there. The worker checks it right before each write: the signature, its own list of
+  approvers, the customer, the plan, the time, and a journal outside of the database that says what was cancelled or used. So whoever holds the API or the database cannot approve anything. Whoever
+  holds the worker can write: it has the keys.
+- **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. The run has a name that never comes back, so this holds after the database was restored as well. The journal is asked for a cancellation in the same moment, under one lock. After a crash the next worker looks, and never sends again.
+- **A cancellation counts whatever the database says.** It is noted in the journal first, for every plan and for the batch. The worker noted there which plans belong to the batch when it made it, so a cancelled batch covers a plan that the database leaves out. The API reads the journal too: when it does not find a note of the worker with exactly the plans that were shown, it cancels them and says that the batch is not confirmed.
+- **The last look at an approval comes after all notes**, right before the request: whether its signed time is over, whether the approver is still on the worker's list, and whether the journal has a cancellation. The end that counts is the signed one, never the one in the database.
+- **What the server shows is not trusted.** The approver's computer works out the code from the plan itself, spells out every character that does not show, and prints the server's own words apart from what is signed.
+- **An account belongs to the customer whose key has opened it**, not to the first one who writes down its name.
+- **Two lists of approvers**, one in the database and one in the worker's settings. Both have to have the key.
+- **The way out** is a proxy that opens only https connections to public addresses, to the four services and to n8n servers that a customer connected. It connects to the address that it checked.
+- **What was not chosen:** a queue of its own (the jobs table is enough), keys for programs that may approve, and an event that is believed: it only brings the next look forward.
 
 ## Security
 

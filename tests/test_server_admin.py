@@ -175,6 +175,17 @@ def test_a_job_ends_when_its_person_loses_the_role(w):
     assert states.count("approved") >= 3, states
 
 
+def test_rejecting_a_batch_is_one_note_for_the_whole_batch(w):
+    """In S3 each note is a request. A hundred of them one after the other would take longer than whoever asked waits."""
+    c = w.ready()
+    c.gtm.batch(12, fails=tuple(range(1, 13)), goes_on=True)
+    target = c.planned()
+    before = len(w.journal.read_text().splitlines())
+    assert c.approver.call("POST", f"/v1/recovery/batches/{target}/reject").status_code in (200, 202)
+    assert len(w.journal.read_text().splitlines()) == before + 1
+    assert {e["target"] for e in Journal(w.journal).entries(c.tenant) if e["what"] == "cancelled"} == {target, *(f"RP-{p['id']}" for p in c.ledger().plans())} and len(c.ledger().plans()) == 12
+
+
 # ------------------------------------------------------------ what customers share, and who may come
 def test_two_customers_of_one_company_get_one_number(w):
     a, b, other, last = (w.pg.tenant(x) for x in "ABCD")
@@ -285,6 +296,19 @@ def test_upgrade_notes_whose_the_journal_is(w, monkeypatch, tmp_path):
     j = Journal(tmp_path / "old")
     assert [e["what"] for e in j.entries(0)] == ["server"] and len(j.entries(1)) == 1
     staff("customer", "Customer A")
+
+
+def test_every_part_names_the_workers_key_the_same_way(w, monkeypatch):
+    pub, key, older = w.folder / "worker.pub", w.folder / "worker.key", w.folder / "older"
+    older.write_bytes(b"0" * 32)
+    says = A.worker_key()
+    assert says == hashlib.sha256(pub.read_bytes()).hexdigest()[:8]
+    monkeypatch.delenv("DEXRAFLOW_WORKER_PUB")
+    assert A.worker_key() == ""
+    monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", f"{key}:{older}")            # the newest first
+    assert A.worker_key() == says
+    monkeypatch.setenv("DEXRAFLOW_KMS_KEY", "alias/made-up")
+    assert A.worker_key() not in ("", says)
 
 
 # ------------------------------------------------------------ a customer who leaves

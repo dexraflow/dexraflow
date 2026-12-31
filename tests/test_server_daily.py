@@ -94,6 +94,7 @@ def test_what_is_over_is_cleaned(w):
 def test_the_command_says_what_was_not_done(w, monkeypatch, capsys, tmp_path):
     c = w.ready()
     w.environment(monkeypatch)
+    monkeypatch.delenv("DEXRAFLOW_OWNER_DSN")                   # what runs by itself each day has no right to change the tables
     said = []
     assert A.main(["daily"], said.append) == 0 and "was not copied: DEXRAFLOW_AUDIT_COPY is not set" in said[-1]
     monkeypatch.setenv("DEXRAFLOW_AUDIT_COPY", str(tmp_path / "missing"))

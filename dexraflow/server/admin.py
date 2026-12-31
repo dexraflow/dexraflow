@@ -326,6 +326,7 @@ def worker_key() -> str:
 
 
 SERVICES = ("n8n", "hubspot", "lemlist", "slack")
+WITH = {"purge": "WORKER", "forget": "WORKER", "daily": "WORKER", "audit-check": "AUDIT"}      # everything else needs the owner of the tables. What runs each day must not
 ALONE = ("init", "upgrade", "restored", "checked")         # these are for a server that is not, or not yet, as it should be
 
 
@@ -405,7 +406,7 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
         if a.what == "egress":
             return run.egress(a.port)
         return run.api(a.port, a.local) if a.what == "api" else run.worker(a.local)
-    schema, owner, staff, environment = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), _need("DEXRAFLOW_OWNER_DSN"), _staff(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local"
+    schema, owner, staff, environment = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), _need(f"DEXRAFLOW_{WITH.get(a.what, 'OWNER')}_DSN"), _staff(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local"
     if a.what == "init":
         return _init(a.folder, owner, schema, environment, staff, out)
     journal = open_journal(_need("DEXRAFLOW_JOURNAL"))

@@ -114,7 +114,7 @@ class Store:
                              fix="Look at that version first. Then store your text in its place, or leave it." if instead_of else "Open that policy and change it there, or give yours another name.", reason="other_version")
 
     def add_policy(self, body: str, by: str, instead_of: int | None = None) -> dict:
-        """A new version, and with it the job that looks for failed executions. One is never there without the other: a policy that is
+        """A new version, and with it its line in the audit log and the job that looks for failed executions. One is never there without the other: a policy that is
         switched on while nobody looks would seem to say that all is well. `instead_of`: the version that the text began from, 0 for a new policy."""
         p = policies.parse(body, "")
 
@@ -123,6 +123,7 @@ class Store:
                 return
             version = run("insert into policy_versions (name, digest, body, enabled, by_whom) values (?,?,?,true,?) returning id", (p.name, p.digest, body, by)).fetchone()[0]
             look = {"policy": p.name, "version": version}
+            run("insert into audit_log (who, what, about) values (?,'policy_stored',?)", (by, f"{p.name} version {version}"))
             run("insert into jobs (kind, request, by_whom, idempotency_key, request_digest) values ('detect',?,'Dexraflow',?,?)", (json.dumps(look), look_key(version), digest(["detect", look])))
         self._together(add)
         return self.policy(p.name) or {}

@@ -32,7 +32,7 @@ from ..errors import MIN_KEY, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery import policy as policies
 from ..recovery.engine import REASONS, RecoveryEngine
-from ..recovery.model import digest
+from ..recovery.model import NONE, digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
 from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, Journal, fits, noted, removed_lately
@@ -576,19 +576,14 @@ def create(settings: Settings) -> FastAPI:
 
     @app.post("/v1/policies", status_code=201, tags=["setup"])
     def policy_new(desk: Admin, what: NewPolicy) -> dict:
-        """A new version. It closes the open plans of the version before, and switches the look for failed executions on. With `instead_of`, the version
+        """A new version. It closes the open plans of every other version, and switches the look for failed executions on. With `instead_of`, the version
         that the text began from (0 for a new policy), it is refused when somebody stored another one or switched it off since."""
         if len(what.text.encode()) > POLICY:
             raise DexraflowError("DX602", f"A policy has at most {POLICY // 1024} KB", reason="too_large")
         if settings.too_many(desk.caller.tenant, len(what.text) / 1000):       # reading one holds up everybody on this server: about 30 ms for each KB
             raise DexraflowError("DX401", "Too many policies were sent to Dexraflow", fix="Wait a minute.", reason="too_many_requests")
-        before = desk.store.policy(policies.parse(what.text, "").name)
         found = desk.store.add_policy(what.text, desk.caller.label, what.instead_of)
-        if before and before["digest"] != found["digest"]:
-            close_open(desk, found["name"], "its policy was changed")
-        noted = (desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
-        if not desk.store.was_noted(*noted):    # the same text sent again after a lost answer is no other version
-            desk.store.note(*noted)
+        close_open(desk, found["name"], "its policy was changed", found["digest"])     # each time: whoever sends the same again may do so because this failed
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])
@@ -604,11 +599,19 @@ def create(settings: Settings) -> FastAPI:
     def open_plans(desk: Desk, name: str) -> list[dict]:
         return [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
 
-    def close_open(desk: Desk, name: str, why: str) -> None:
-        mine = open_plans(desk, name)
-        cancelled(desk.caller, mine)
+    def close_open(desk: Desk, name: str, why: str, now: str = "") -> None:
+        """With `now`, the digest of the version that counts, its own plans stay open. The others only do not fit any more: nobody decided about their leads, so the
+        next look can propose them anew. A policy that was switched off is a decision."""
+        mine = [p for p in open_plans(desk, name) if p["body"]["policy"]["digest"] != now]
+        if mine:                                # what a try before this one noted just now covers what this one would, for as long as an approval can begin ahead of its time
+            since = settings.clock() - AHEAD
+            known = {(e.get("target"), e.get("plan")) for e in settings.journal.entries(desk.caller.tenant) if e["what"] == CANCELLED and parse_ts(e["at"]) >= since}
+            cancelled(desk.caller, [p for p in mine if (f"RP-{p['id']}", digest(p["body"])) not in known])
         for p in mine:
-            end(desk, p, why, cancel=True)
+            if now:
+                desk.engine.ledger.move(p["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), why, operations=NONE, by=desk.caller.label)
+            else:
+                end(desk, p, why, cancel=True)
 
     @app.get("/v1/connections", tags=["setup"])
     def connection_list(desk: Viewer) -> dict:

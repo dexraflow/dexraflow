@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from typing_extensions import Annotated
@@ -61,6 +62,11 @@ class Settings:
     logins: Logins | None = None
     client_id: str = ""                 # of the command line, at the login service
     schema: str = "public"
+    public_url: str = ""                # where people reach this server, such as https://dexraflow.example.com
+    console: Any = None                 # the login of the console at the login service. Without it there is none (`web.py`)
+    hubspot: Any = None                 # Dexraflow's own app at HubSpot. Without it HubSpot is connected with a key (`hubspot_login.py`)
+    proxies: tuple = ()                 # the networks of what stands in front, whose word about the sender's address counts
+    ready: Callable[[], str] = lambda: ""       # why nothing may be done at the moment, such as after a restore, or ""
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
     a_minute: int = A_MINUTE
@@ -170,7 +176,8 @@ def not_there() -> DexraflowError:
 
 def status_of(e: Any) -> int:
     by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413, "not_received": 408,
-                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "read_only": 409}
+                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "read_only": 409,
+                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "login_over": 409, "other_account": 409}
     if isinstance(e, NotSignedIn):
         return 401
     if isinstance(e, policies.PolicyError):
@@ -186,6 +193,19 @@ def problem(e: Any, request: Request) -> JSONResponse:
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
     return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
+
+
+@dataclass
+class Parts:
+    """What the modules with more endpoints get from `create`: who may ask, and the few helpers that all answers share."""
+    app: FastAPI
+    settings: Settings
+    auth: Auth
+    needs: Callable[..., Any]                   # needs(ADMIN): the desk of whoever has this role. needs(): of anybody who belongs to a project
+    there: Callable[[Desk, str], dict]
+    job_view: Callable[[Desk, dict], dict]
+    needed: Callable[[str | None], str]
+    open_plans: Callable[[Desk, str], list[dict]]       # of a policy
 
 
 def target_of(word: str) -> str:
@@ -221,6 +241,8 @@ def create(settings: Settings) -> FastAPI:
             except ClientDisconnect:            # nobody is there to read an answer, and anybody can do it: no line in the log
                 raise DexraflowError("DX602", "The request ended before it was whole", reason="not_received") from None
             request._body = body
+            if request.url.path != "/healthz" and (why := await run_in_threadpool(settings.ready)):      # that one only says that the program runs
+                raise DexraflowError("DX502", why, fix="Whoever runs this server has to look at it first.", reason="held")
             answer = await call(request)
         except DexraflowError as e:
             answer = problem(e, request)
@@ -263,15 +285,17 @@ def create(settings: Settings) -> FastAPI:
             for x in opened:
                 x.close()
 
-    def allowed(role: str) -> Callable[..., Iterator[Desk]]:
-        def who(authorization: Annotated[str | None, Header(include_in_schema=False)] = None) -> Iterator[Desk]:
-            caller = auth.caller(authorization)
+    def allowed(role: str = "") -> Callable[..., Iterator[Desk]]:
+        def who(request: Request) -> Iterator[Desk]:
+            caller = auth.asks(request)
             if settings.too_many(caller.tenant):
                 raise DexraflowError("DX401", "Too many requests to Dexraflow", fix="Wait a moment.", reason="too_many_requests")
-            caller.need(role)
+            if role:
+                caller.need(role)
             with settings.turn(caller.tenant), desk_for(caller) as desk:
                 yield desk
         return who
+    Anyone = Annotated[Desk, Depends(allowed())]
     Viewer = Annotated[Desk, Depends(allowed(VIEWER))]
     Operator = Annotated[Desk, Depends(allowed(OPERATOR))]
     Approver = Annotated[Desk, Depends(allowed(APPROVER))]
@@ -524,8 +548,11 @@ def create(settings: Settings) -> FastAPI:
         desk.store.note(desk.caller.label, "policy_off", name)
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
+    def open_plans(desk: Desk, name: str) -> list[dict]:
+        return [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
+
     def close_open(desk: Desk, name: str, why: str) -> None:
-        mine = [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
+        mine = open_plans(desk, name)
         cancelled(desk.caller, mine)
         for p in mine:
             end(desk, p, why, cancel=True)
@@ -575,7 +602,7 @@ def create(settings: Settings) -> FastAPI:
         return {"service": service, "connected": False}
 
     @app.get("/v1/me", tags=["setup"])
-    def me(desk: Viewer) -> dict:
+    def me(desk: Anyone) -> dict:
         """Who this login or key is. An approver's computer needs both numbers for what it signs."""
         c = desk.caller
         return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person}
@@ -583,5 +610,10 @@ def create(settings: Settings) -> FastAPI:
     @app.get("/v1/connectors/capabilities", tags=["setup"])
     def connectors(desk: Viewer) -> dict:
         return {"connectors": [c for c in RECOVERY if settings.local or c["hosted"]]}
+
+    from . import hubspot_login, projects, reads, web
+    parts = Parts(app, settings, auth, allowed, there, job_view, needed, open_plans)
+    for module in (web, projects, hubspot_login, reads):
+        module.add(parts)
     return app
 

@@ -121,6 +121,10 @@ class Auth:
     def __init__(self, dsn: str, schema: str, logins: Logins | None):
         self._dsn, self._schema, self._logins = dsn, schema, logins
 
+    def asks(self, request: Any) -> Caller:
+        """Whoever sent this request."""
+        return self.caller(request.headers.get("authorization"))
+
     def caller(self, header: str | None) -> Caller:
         m = re.fullmatch(r"Bearer ([A-Za-z0-9._~+/=-]{20,4000})", header or "")
         if not m:

@@ -23,7 +23,7 @@ def owner_dsn():
         c = psycopg2.connect(_owner)
         c.autocommit = True
         with c.cursor() as q:
-            for role in (db.API, db.WORKER):
+            for role in db.USERS:
                 q.execute("select pg_advisory_lock(4711)")
                 q.execute("select 1 from pg_roles where rolname = %s", (role,))
                 if not q.fetchone():
@@ -60,7 +60,7 @@ class Server:
         self.schema, self.owner = "t" + uuid.uuid4().hex[:12], owner_dsn()
         self.sql(f"create schema {self.schema}")
         db.install(self.owner, self.schema)
-        self.api, self.worker = as_user(self.owner, db.API), as_user(self.owner, db.WORKER)
+        self.api, self.worker, self.egress, self.audit = (as_user(self.owner, role) for role in db.USERS)
 
     def sql(self, sql, args=None):
         c = psycopg2.connect(self.owner)

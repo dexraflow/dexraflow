@@ -32,7 +32,7 @@ class Admin:
         self._dsn, self._schema = dsn, schema
 
     def _do(self, sql: str, args: tuple) -> list:
-        with closing(psycopg2.connect(self._dsn)) as c, c, c.cursor() as q:
+        with closing(db.open_to(self._dsn)) as c, c, c.cursor() as q:
             q.execute(f"set local search_path to {db._name(self._schema)}")
             q.execute(sql, args)
             return q.fetchall() if q.description else [(q.rowcount,)]
@@ -77,7 +77,7 @@ class Admin:
             raise DexraflowError("DX602", f"A key cannot have the role {', '.join(sorted(wrong))}", "Approving is for people.", f"Use {', '.join(FOR_KEYS)}.")
         if not 1 <= days <= 366:
             raise DexraflowError("DX602", "A key lasts 1 to 366 days")
-        with closing(psycopg2.connect(self._dsn)) as c, c, c.cursor() as q:
+        with closing(db.open_to(self._dsn)) as c, c, c.cursor() as q:
             q.execute(f"set local search_path to {db._name(self._schema)}")
             q.execute("insert into api_keys (tenant, person, name, hash, roles, expires_at) select %s, id, %s, '', %s, clock_timestamp() + make_interval(days => %s) "
                       "from people where tenant=%s and id=%s and off_at is null returning id", (tenant, " ".join(name.split())[:80], roles, days, tenant, person))
@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
         return c
     c = command("init", "make the tables, the worker's key, an empty journal and an empty list of approvers")
     c.add_argument("folder", type=Path)
+    command("upgrade", "bring the tables of an earlier version to this one")
     command("customer", "add a customer").add_argument("name")
     c = command("person", "add a person of a customer", "customer")
     c.add_argument("name")
@@ -225,12 +226,15 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
         from .worker import purge
         out(f"Removed the values of {purge(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, a.days)} records that ended more than {a.days} days ago.")
         return 0
+    if a.what == "upgrade":
+        out("The database is now at this version." if db.upgrade(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local") else "The database was at this version already.")
+        return 0
     admin = Admin(_need("DEXRAFLOW_OWNER_DSN"), schema)
     if a.what == "init":
         a.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if a.folder.stat().st_mode & 0o077:
             raise DexraflowError("DX102", f"Others on this computer can open {a.folder}", "The worker's key and the list of approvers belong there.", f"Run: chmod 700 {a.folder}")
-        db.install(_need("DEXRAFLOW_OWNER_DSN"), schema)
+        db.install(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")
         make_key(a.folder)
         for name, content in (("journal", ""), ("approvers.json", "{}")):
             with open(os.open(a.folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:

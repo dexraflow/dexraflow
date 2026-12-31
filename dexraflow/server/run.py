@@ -60,7 +60,7 @@ def api(port: int, local: bool) -> int:
 def egress(port: int) -> int:
     from .egress import Proxy, connected
     _logs()
-    with Proxy(("127.0.0.1", port), connected(_need("DEXRAFLOW_WORKER_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"))) as p:
+    with Proxy(("127.0.0.1", port), connected(_need("DEXRAFLOW_EGRESS_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"))) as p:
         p.serve_forever()
     return 0
 

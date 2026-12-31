@@ -14,22 +14,26 @@ The statements come from `dexraflow/recovery/ledger.py`, which writes them for S
 """
 from __future__ import annotations
 
+import os
 import re
 import select
 import time
+import uuid
 from typing import Any, Iterator
 
 import psycopg2
 
 from ..errors import DexraflowError
 
-SCHEMA = 1
+SCHEMA = 2
 API, WORKER = "dexraflow_api", "dexraflow_worker"            # the two users that the server logs in with
+EGRESS, AUDIT = "dexraflow_egress", "dexraflow_audit"        # the way out, which may ask one question, and the daily copy, which reads the audit log
+USERS = (API, WORKER, EGRESS, AUDIT)
 LOCK_SECONDS, STATEMENT_SECONDS, IDLE_SECONDS, CONNECT_SECONDS = 10, 30, 30, 10
 ME = "nullif(current_setting('dexraflow.tenant', true), '')::bigint"
 # Times are text, as in SQLite, and compared as text: that needs plain byte order, whatever language the database has.
 T = 'text collate "C"'
-OWN = ("tenants", "people", "api_keys", "policy_versions", "connections", "allowed_targets", "audit_log", "jobs", "recovery_operations", "recovery_plans", "recovery_attempts", "recovery_claims", "recovery_batches", "recovery_events")
+OWN = ("tenants", "people", "api_keys", "policy_versions", "connections", "allowed_targets", "audit_log", "jobs", "recovery_operations", "recovery_plans", "recovery_attempts", "recovery_claims", "recovery_batches", "recovery_events", "pending_connections")
 TABLES = f"""
 create table dexraflow_meta (key text primary key, value text not null);
 create table tenants (
@@ -181,24 +185,229 @@ create policy api_is_no_worker on recovery_events as restrictive for insert to {
 """
 
 
-def install(dsn: str, schema: str = "public") -> None:
-    """Make the tables, as the user who will own them. The two users of the server have to exist: making them is the administrator's."""
-    c = psycopg2.connect(dsn)
+# What came after version 1. A new database gets both, so there is one way to each version.
+SECOND = f"""
+alter table tenants add column company bigint, add column repairs_from timestamptz;      -- company: two customers with the same number may share an n8n. repairs_from: set by a restore, nothing that began earlier is repaired
+alter table connections add column kind text not null default 'key' check (kind in ('key', 'oauth')), add column scopes text not null default '',
+  add column token_ends timestamptz, add column renewed_at timestamptz, add column broken text not null default '';      -- a renewed token does not touch created_at: it is still the same connection
+create table pending_connections (                                                       -- an account that somebody opened in the browser, until they looked at it and said yes
+  service text not null check (service in ('hubspot')), account text not null, shown text not null, scopes text not null, sealed text not null,
+  person bigint not null, session text not null, created_at timestamptz not null default clock_timestamp(), ends_at timestamptz not null,
+  tenant bigint not null default {ME} references tenants (id), primary key (tenant, service), foreign key (tenant, person) references people (tenant, id));
+
+-- What nobody's user can read or write, only ask through a function: whoever holds a session is that person.
+create table browser_sessions (
+  hash text primary key, issuer text not null, subject text not null, label text not null,
+  created_at timestamptz not null default clock_timestamp(), seen_at timestamptz not null default clock_timestamp(), ends_at timestamptz not null);
+create index sessions_of on browser_sessions (issuer, subject);
+create table flows (
+  state text primary key, kind text not null check (kind in ('login', 'hubspot')), browser text not null, nonce text not null default '', verifier text not null default '', back text not null default '',
+  tenant bigint, person bigint, session text not null default '', created_at timestamptz not null default clock_timestamp(), ends_at timestamptz not null);
+create table invites (
+  hash text primary key, note text not null, created_at timestamptz not null default clock_timestamp(), ends_at timestamptz not null, used_at timestamptz, tenant bigint);
+
+create function held() returns boolean language sql stable security definer set search_path = {{schema}}, pg_temp as $$
+  select exists (select 1 from dexraflow_meta where key = 'hold' and value <> '') $$;
+
+-- One account belongs to one customer. An n8n server may also be used by other projects of the same company, after staff said that it is one.
+drop index one_owner;
+create index owners on connections (service, account) where confirmed_at is not null;
+create function one_owner() returns trigger language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+begin
+  if new.confirmed_at is not null then
+    perform pg_advisory_xact_lock(hashtextextended('one owner ' || new.service || ' ' || new.account, 0));      -- two at the same moment: the second one sees the first
+    if exists (select 1 from connections c where c.service = new.service and c.account = new.account and c.confirmed_at is not null and c.tenant <> new.tenant
+        and not (c.service = 'n8n' and exists (select 1 from tenants a join tenants b on a.company = b.company where a.id = c.tenant and b.id = new.tenant))) then
+      raise unique_violation using message = 'this account belongs to another customer';
+    end if;
+  end if;
+  return new;
+end $$;
+create trigger one_owner after insert or update on connections for each row execute function one_owner();
+-- Before anything is sent to an n8n server: does it belong to somebody else? Yes or no, and not to whom.
+create function taken(which text, whose text) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
+  select exists (select 1 from connections c where c.service = which and c.account = whose and c.confirmed_at is not null and c.tenant <> {ME}
+    and not (which = 'n8n' and exists (select 1 from tenants a join tenants b on a.company = b.company where a.id = c.tenant and b.id = {ME}))) $$;
+
+create or replace function next_jobs() returns table (tenant bigint, job bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$
+  select x.tenant, x.id from (select distinct on (j.tenant) j.tenant, j.id from jobs j join tenants t on t.id = j.tenant
+  where not t.paused and not held() and (j.status in ('queued', 'waiting') and j.not_before <= clock_timestamp() or j.status = 'running' and j.lease_until < clock_timestamp())
+    and not (j.kind in ('apply', 'close') and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind in ('apply', 'close') and o.status = 'running'))
+    and not (j.kind = 'detect' and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind = 'detect' and o.status = 'running'))
+  order by j.tenant, j.not_before, j.id) x order by (select max(o.renewed_at) from jobs o where o.tenant = x.tenant) nulls first, x.id limit 20 $$;
+create or replace function login(whose_issuer text, whose_subject text) returns table (tenant bigint, person bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$
+  select p.tenant, p.id from people p where p.issuer = whose_issuer and p.subject = whose_subject and p.off_at is null and not held() $$;
+
+-- Sessions of the browser. Stored is only a hash, and nobody can list them.
+create function session_open(new_hash text, whose_issuer text, whose_subject text, whose_label text, hours integer) returns void language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+begin
+  if held() then raise exception using message = 'held'; end if;
+  insert into browser_sessions (hash, issuer, subject, label, ends_at) values (new_hash, whose_issuer, whose_subject, whose_label, clock_timestamp() + make_interval(hours => least(greatest(hours, 1), 24)));
+end $$;
+create function session_look(which text, idle_minutes integer) returns table (issuer text, subject text, label text, tenant bigint, person bigint) language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+begin
+  if held() then return; end if;
+  update browser_sessions s set seen_at = clock_timestamp() where s.hash = which and s.ends_at > clock_timestamp() and s.seen_at > clock_timestamp() - make_interval(mins => idle_minutes)
+    and s.seen_at < clock_timestamp() - interval '30 seconds';
+  return query select s.issuer, s.subject, s.label, p.tenant, p.id from browser_sessions s left join people p on p.issuer = s.issuer and p.subject = s.subject and p.off_at is null
+    where s.hash = which and s.ends_at > clock_timestamp() and s.seen_at > clock_timestamp() - make_interval(mins => idle_minutes);
+end $$;
+create function session_close(which text) returns void language sql security definer set search_path = {{schema}}, pg_temp as $$ delete from browser_sessions where hash = which $$;
+create function sessions_close(whose_issuer text, whose_subject text) returns void language sql security definer set search_path = {{schema}}, pg_temp as $$
+  delete from browser_sessions where issuer = whose_issuer and subject = whose_subject $$;
+
+-- A login that was begun, here or at HubSpot. It is given out once, and only to the browser that began it.
+create function flow_start(new_state text, new_kind text, new_browser text, new_nonce text, new_verifier text, new_back text, new_tenant bigint, new_person bigint, new_session text, minutes integer)
+  returns void language sql security definer set search_path = {{schema}}, pg_temp as $$
+  insert into flows (state, kind, browser, nonce, verifier, back, tenant, person, session, ends_at)
+  values (new_state, new_kind, new_browser, new_nonce, new_verifier, new_back, new_tenant, new_person, new_session, clock_timestamp() + make_interval(mins => least(greatest(minutes, 1), 30))) $$;
+create function flow_take(which text, of_kind text, of_browser text) returns table (nonce text, verifier text, back text, tenant bigint, person bigint, session text)
+  language sql security definer set search_path = {{schema}}, pg_temp as $$
+  with one as (delete from flows f where f.state = which returning f.*)
+  select one.nonce, one.verifier, one.back, one.tenant, one.person, one.session from one where one.kind = of_kind and one.browser = of_browser and one.ends_at > clock_timestamp() $$;
+
+-- A project of one's own. Whether that is possible is set by the operator alone. Whoever makes one can look, plan and set up, and never approve:
+-- approving, and what may be written to, stay with the operator.
+create function project_new(whose_issuer text, whose_subject text, person_name text, project_name text, invite text) returns table (tenant bigint, person bigint)
+  language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+declare
+  how text := (select value from dexraflow_meta where key = 'signup');
+  most integer := (select value::integer from dexraflow_meta where key = 'signup_a_day');
+  t bigint; p bigint;
+begin
+  if held() then raise exception using message = 'held'; end if;
+  if how not in ('invite', 'open') then raise exception using message = 'signup_off'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('project_new', 0));
+  if exists (select 1 from people x where x.issuer = whose_issuer and x.subject = whose_subject and x.off_at is null) then raise exception using message = 'has_project'; end if;
+  if exists (select 1 from people x where x.issuer = whose_issuer and x.subject = whose_subject) then raise exception using message = 'signup_off'; end if;      -- somebody who was turned off does not come back by oneself
+  if how = 'invite' and not exists (select 1 from invites i where i.hash = invite and i.used_at is null and i.ends_at > clock_timestamp()) then raise exception using message = 'invite_needed'; end if;
+  if (select count(*) from tenants x where x.created_at > clock_timestamp() - interval '1 day') >= most then raise exception using message = 'too_many_projects'; end if;
+  insert into tenants (name) values (project_name) returning id into t;
+  insert into people (tenant, issuer, subject, name, roles) values (t, whose_issuer, whose_subject, person_name, '{{viewer,operator,admin}}') returning id into p;
+  if how = 'invite' then update invites set used_at = clock_timestamp(), tenant = t where hash = invite; end if;
+  insert into audit_log (tenant, who, what, about) values (t, person_name || ' [p' || p || ']', 'project_new', '');
+  return query select t, p;
+end $$;
+
+-- API keys, for the customer of the transaction. The API can make one for a person who has the roles, and turn one off. It can neither turn one on again nor make it last longer.
+create function key_new(whose bigint, key_name text, key_roles text[], days integer) returns bigint language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+declare n bigint;
+begin
+  if cardinality(key_roles) = 0 or not key_roles <@ '{{viewer,operator,events}}' or days not between 1 and 366 then raise exception using message = 'not_readable'; end if;
+  if not exists (select 1 from people p where p.tenant = {ME} and p.id = whose and p.off_at is null and key_roles <@ (p.roles || '{{events}}'::text[])) then raise exception using message = 'role_missing'; end if;
+  if (select count(*) from api_keys k where k.tenant = {ME} and k.off_at is null and k.expires_at > clock_timestamp()) >= 20 then raise exception using message = 'too_many_keys'; end if;
+  insert into api_keys (tenant, person, name, hash, roles, expires_at) values ({ME}, whose, key_name, '', key_roles, clock_timestamp() + make_interval(days => days)) returning id into n;
+  return n;
+end $$;
+create function key_seal(which bigint, new_hash text) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
+  with one as (update api_keys set hash = new_hash where tenant = {ME} and id = which and hash = '' and off_at is null and new_hash ~ '^[0-9a-f]{{64}}$' returning 1) select exists (select 1 from one) $$;
+create function key_off(which bigint) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
+  with one as (update api_keys set off_at = coalesce(off_at, clock_timestamp()) where tenant = {ME} and id = which returning 1) select exists (select 1 from one) $$;
+
+-- What was opened in the browser becomes the connection, for whoever opened it and in the same session. The worker still has to open the account with it.
+create function connection_take(which text, whose bigint, in_session text, name_of text) returns text language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+declare w pending_connections;
+begin
+  delete from pending_connections p where p.tenant = {ME} and p.service = which and p.person = whose and p.session = in_session and p.ends_at > clock_timestamp() returning * into w;
+  if w.account is null then return null; end if;
+  delete from connections c where c.tenant = {ME} and c.service = which;
+  insert into connections (tenant, service, address, account, sealed, by_whom, kind, scopes) values (w.tenant, w.service, w.account, w.account, w.sealed, name_of, 'oauth', w.scopes);
+  return w.account;
+end $$;
+
+create function customers() returns table (tenant bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$ select id from tenants order by id $$;
+create function mark(n bigint) returns void language sql security definer set search_path = {{schema}}, pg_temp as $$
+  update dexraflow_meta set value = greatest(value::bigint, n)::text where key = 'marker' $$;
+create function clean() returns void language sql security definer set search_path = {{schema}}, pg_temp as $$
+  delete from browser_sessions where ends_at < clock_timestamp() or seen_at < clock_timestamp() - interval '1 day';
+  delete from flows where ends_at < clock_timestamp();
+  delete from pending_connections where ends_at < clock_timestamp();
+  delete from invites where ends_at < clock_timestamp() - interval '30 days' $$;
+"""
+SECOND_GRANTS = f"""
+revoke create on schema {{schema}} from {EGRESS}, {AUDIT};
+grant usage on schema {{schema}} to {EGRESS}, {AUDIT};
+revoke all on all functions in schema {{schema}} from public;
+revoke execute on function known_n8n(text) from {WORKER};
+grant execute on function known_n8n(text) to {EGRESS};
+grant execute on function held() to {API}, {WORKER};
+grant execute on function taken(text, text), customers(), mark(bigint), clean() to {WORKER};
+grant execute on function session_open(text, text, text, text, integer), session_look(text, integer), session_close(text), sessions_close(text, text),
+  flow_start(text, text, text, text, text, text, bigint, bigint, text, integer), flow_take(text, text, text), project_new(text, text, text, text, text),
+  key_new(bigint, text, text[], integer), key_seal(bigint, text), key_off(bigint), connection_take(text, bigint, text, text) to {API};
+grant select (kind, scopes, token_ends, renewed_at, broken), insert (kind, scopes), update (kind, scopes, token_ends, renewed_at, broken) on connections to {API};
+grant update (sealed, token_ends, renewed_at, broken) on connections to {WORKER};
+grant select (tenant, service, account, shown, scopes, person, session, created_at, ends_at), insert (service, account, shown, scopes, sealed, person, session, ends_at), delete on pending_connections to {API};
+grant select on audit_log, dexraflow_meta to {AUDIT};
+grant execute on function customers() to {AUDIT};
+"""
+
+
+def install(dsn: str, schema: str = "public", environment: str = "local") -> None:
+    """Make the tables, as the user who will own them. The users of the server have to exist: making them is the administrator's."""
+    c = open_to(dsn)
     try:
         with c, c.cursor() as q:
             q.execute(f"set local search_path to {_name(schema)}")
             q.execute("select to_regclass('dexraflow_meta')")
             if q.fetchone()[0]:
-                q.execute("select value from dexraflow_meta where key = 'schema'")
-                if int(q.fetchone()[0]) != SCHEMA:
-                    raise DexraflowError("DX502", "The server's database was made by another version of Dexraflow")
-                return
+                return _usable(q)
             q.execute(TABLES.replace("{schema}", _name(schema)))
-            for table in OWN:
-                column = "id" if table == "tenants" else "tenant"
-                q.execute(f"alter table {table} enable row level security; create policy own on {table} using ({column} = {ME}) with check ({column} = {ME})")
+            _own(q, [t for t in OWN if t != "pending_connections"])
             q.execute(GRANTS.replace("{schema}", _name(schema)))
-            q.execute("insert into dexraflow_meta values ('schema', %s)", (str(SCHEMA),))
+            q.execute("insert into dexraflow_meta values ('schema', '1')")
+            _second(q, schema, environment)
+    finally:
+        c.close()
+
+
+def upgrade(dsn: str, schema: str = "public", environment: str = "local") -> bool:
+    """Bring the tables of an earlier version to this one, as their owner. All of it or nothing. False when there was nothing to do."""
+    c = open_to(dsn)
+    try:
+        with c, c.cursor() as q:
+            q.execute(f"set local search_path to {_name(schema)}")
+            q.execute("select value from dexraflow_meta where key = 'schema' for update")
+            if (now := int(q.fetchone()[0])) == 1:
+                _second(q, schema, environment)
+            else:
+                _usable(q)
+            return now == 1
+    finally:
+        c.close()
+
+
+def _own(q: Any, tables: list[str]) -> None:
+    for table in tables:
+        column = "id" if table == "tenants" else "tenant"
+        q.execute(f"alter table {table} enable row level security; create policy own on {table} using ({column} = {ME}) with check ({column} = {ME})")
+
+
+def _second(q: Any, schema: str, environment: str) -> None:
+    if environment not in ("local", "test", "production"):
+        raise DexraflowError("DX102", "The environment must be local, test or production")
+    q.execute(SECOND.replace("{schema}", _name(schema)))
+    _own(q, ["pending_connections"])
+    q.execute(SECOND_GRANTS.replace("{schema}", _name(schema)))
+    q.execute("update dexraflow_meta set value = '2' where key = 'schema'")
+    q.execute("insert into dexraflow_meta values ('environment', %s), ('server', %s), ('signup', 'off'), ('signup_a_day', '20'), ('marker', '0'), ('hold', '')", (environment, str(uuid.uuid4())))
+
+
+def _usable(q: Any) -> None:
+    q.execute("select value from dexraflow_meta where key = 'schema'")
+    if int(q.fetchone()[0]) != SCHEMA:
+        raise DexraflowError("DX502", "The server's database was made by another version of Dexraflow", fix="Stop the server, make a backup, and run: dexraflow-server upgrade")
+
+
+def about(dsn: str, schema: str = "public") -> dict[str, str]:
+    """What the database says about itself: its version, environment, number, and whether everything is held."""
+    c = open_to(dsn)
+    try:
+        with c, c.cursor() as q:
+            q.execute(f"set local search_path to {_name(schema)}")
+            _usable(q)
+            q.execute("select key, value from dexraflow_meta")
+            return dict(q.fetchall())
     finally:
         c.close()
 
@@ -211,7 +420,7 @@ def _name(schema: str) -> str:
 
 def add_tenant(dsn: str, name: str, schema: str = "public") -> int:
     """Only the owner of the tables can: nobody who reaches the server."""
-    c = psycopg2.connect(dsn)
+    c = open_to(dsn)
     try:
         with c, c.cursor() as q:
             q.execute(f"insert into {_name(schema)}.tenants (name) values (%s) returning id", (name,))
@@ -240,11 +449,21 @@ def patient(c: Any) -> None:
 psycopg2.extensions.set_wait_callback(patient)
 
 
+def _safe(where: dict[str, str]) -> bool:
+    """On this computer, or encrypted to a server whose name and certificate are checked. libpq would also take what stands in its own variables."""
+    places = [str(x) for x in (where.get("host") or os.environ.get("PGHOST"), where.get("hostaddr") or os.environ.get("PGHOSTADDR")) if x]
+    here = all(p.startswith("/") or p in ("localhost", "127.0.0.1", "::1") for p in places) and not where.get("service") and not os.environ.get("PGSERVICE")
+    return here or where.get("sslmode") == "verify-full"
+
+
 def open_to(dsn: str) -> Any:
     """A connection that does not wait for ever. To one server: with several, one that hangs would never give way to the next."""
     where = psycopg2.extensions.parse_dsn(dsn)
     if any("," in str(where.get(k) or "") for k in ("host", "hostaddr")):
         raise DexraflowError("DX502", "The address of the server's database names several hosts", fix="Name one host. A managed database moves its name to the new server by itself.")
+    if not _safe(where):
+        raise DexraflowError("DX502", "The connection to the server's database is not safe", "It is on another computer, and nobody would check whether it is the right one.",
+                             "Add sslmode=verify-full and sslrootcert=... to its address.")
     return psycopg2.connect(dsn, connect_timeout=CONNECT_SECONDS, application_name="dexraflow", keepalives=1, keepalives_idle=20, keepalives_interval=5, keepalives_count=3,
                             tcp_user_timeout=30000)
 

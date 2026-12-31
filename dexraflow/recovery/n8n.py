@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,7 +28,7 @@ import requests
 from .. import http
 from ..errors import DexraflowError, hide, mask
 from .classify import CRASHED
-from .model import FAILED, REPORTED_SUCCESS, UNKNOWN, Execution, Step, StepError, digest, when
+from .model import CREATES, ENROLL, FAILED, MESSAGE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, Step, StepError, digest, when
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 PAGE = 100              # n8n allows up to 250
@@ -58,6 +58,9 @@ MAX_PAGES = 1000
 _CODES = ("ECONNABORTED", "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH")
 
 
+MOST_WORDS = 20_000
+
+
 def _error(raw: Any) -> StepError:
     """An n8n error, cut down to what classification needs. Its text is data from outside."""
     if isinstance(raw, str):
@@ -65,7 +68,7 @@ def _error(raw: Any) -> StepError:
     if not isinstance(raw, dict):
         return StepError("the step failed without a readable error")
     cause = raw.get("cause") if isinstance(raw.get("cause"), dict) else {}
-    text = " ".join(str(x) for x in (raw.get("message"), raw.get("description")) if x)
+    text = " ".join(str(x)[:MOST_WORDS] for x in (raw.get("message"), raw.get("description")) if x)      # cut before it is searched for keys, which takes long
     # The HTTP Request node, set to continue on fail, puts the status next to the message.
     plain = next((str(x) for x in (raw.get("status"), raw.get("statusCode")) if re.fullmatch(r"[45]\d\d", str(x))), None)
     status = raw.get("httpCode") or plain or cause.get("status") or cause.get("statusCode")
@@ -183,6 +186,216 @@ def _looped(links: dict[str, list[list[str]]]) -> set[str]:
     return {n for n in after if n in reach(n)}
 
 
+def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]:
+    seen, queue = set(), list(start)
+    while queue:
+        n = queue.pop()
+        if n not in seen:
+            seen.add(n)
+            queue += [x for nexts in links.get(n, []) for x in nexts]
+    return seen
+
+
+# Where a request can make it, and what its path then has. A path with an expression in it can be any.
+_MADE_AT = ((TASK, "hubapi.com", "task|0-27|engagement|automation|webhook"), (TASK, "hubspot.com", "task|engagement|automation|webhook"), (MESSAGE, "slack.com", "chat|services|triggers|workflows|files"), (ENROLL, "lemlist.com", "lead"))
+
+
+# HubSpot's own records, where only the number of one is an expression, and who is on a list.
+_NO_TASK = re.compile(r"/crm/v\d+/(objects/(contacts|companies|deals|tickets)(/[\w\0-]+)?|lists/[\w\0-]+/memberships(/[a-z-]+)*)/?")
+_ONLY_TEXT = ("chainllm", "chainsummarization", "chainretrievalqa", "informationextractor", "textclassifier", "sentimentanalysis")        # a model without tools
+
+
+def _makes(node: dict) -> frozenset[str]:
+    """Which of the things that are never made twice this node can make. Where that cannot be read: all of them."""
+    kind, p, every = _kind(node), _parameters(node), frozenset(CREATES)
+    what, how = str(p.get("resource") or ""), str(p.get("operation") or "")
+    if kind == "hubspot":
+        sort = str(p.get("type") or "")                 # of an engagement: a call, an email and a meeting are no task
+        return frozenset({TASK}) if what == "task" or what == "engagement" and (sort in ("", "task") or sort.startswith("=")) or what.startswith("=") else frozenset()
+    if kind == "slack":
+        return frozenset({MESSAGE}) if what in ("", "message") and how not in ("search", "getPermalink", "delete") or what.startswith("=") else frozenset()
+    if kind == "lemlist":
+        return frozenset({ENROLL}) if what == "lead" or what.startswith("=") else frozenset()
+    if kind == "httpRequest":
+        if _fetches(node):
+            return frozenset()
+        url = re.match(r"=?\s*https?://([^/{}\s?#]+)([/?#].*|$)", str(p.get("url") or ""), re.I | re.S)
+        if not url:
+            return every
+        name, path = url[1].rpartition("@")[2].partition(":")[0].lower(), url[2]
+        plain = re.split(r"[?#]", re.sub(r"\{\{.*?\}\}", "\0", path, flags=re.S))[0]      # without what is behind it, and each expression as one sign
+        any_ = "\0" in plain or "{{" in plain
+        return frozenset(made for made, of, words in _MADE_AT if (name == of or name.endswith("." + of)) and (re.search(words, plain, re.I) or any_ and not _NO_TASK.fullmatch(plain)))
+    if kind in ("executeWorkflow", "executeCommand", "ssh"):
+        return every
+    own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
+    if own.rpartition(".")[2] in _ONLY_TEXT and "langchain" in own:
+        return frozenset()
+    return every if "langchain" in own else frozenset(made for made, of in ((TASK, "hubspot"), (MESSAGE, "slack"), (ENROLL, "lemlist")) if of in own) if not kind else frozenset()
+
+
+def _error_way(node: dict, ways: list[list[str]]) -> int | None:
+    """The output for what failed. It is the last one."""
+    own = node.get("onError") == "continueErrorOutput" or _kind(node) in ("httpRequest", *_WRITERS, "lemlist", *_OPAQUE)       # these have one output of their own
+    return len(ways) - 1 if len(ways) > 1 and own else None
+
+
+def _chooses(node: dict, ways: list[list[str]]) -> bool:
+    """Does it hand an item on over one of its outputs only? `ways` without that for errors."""
+    return _kind(node) in ("if", "switch", "filter") or sum(bool(w) for w in ways) > 1 and _kind(node) != "splitInBatches"
+
+
+def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]], quiet: Collection[str] = ()) -> dict[str, set[str]]:
+    """node -> what follows it when nothing fails, whichever way an item takes there. Behind one of `quiet` nothing does for sure."""
+    names = sorted({*normal, *(x for ways in normal.values() for w in ways for x in w)})
+    bit = {n: 1 << i for i, n in enumerate(names)}
+    after, changed = dict.fromkeys(names, 0), True
+    while changed:
+        changed = False
+        for n in reversed(names):
+            each = [0] * sum(bool(w) for w in normal.get(n, ()))
+            for i, w in enumerate(w for w in normal.get(n, ()) if w):
+                for x in w:
+                    each[i] |= bit[x] | after[x]
+            new = 0
+            if n in quiet or _chooses(nodes.get(n, {}), normal.get(n, [])):
+                new = each[0] if len(each) > 1 else 0
+                for e in each[1:]:
+                    new &= e
+            else:
+                for e in each:
+                    new |= e
+            if new != after[n]:
+                after[n], changed = new, True
+    return {n: {m for m in names if after[n] & bit[m]} for n in names}
+
+
+def _taken(links: dict[str, list[list[str]]], runs: dict) -> dict[tuple[str, int], list[tuple[int, tuple[str, int]]]]:
+    """run -> the runs that got something from it, and over which output, as n8n noted it."""
+    out: dict[tuple[str, int], list[tuple[int, tuple[str, int]]]] = {}
+    feeds: dict[str, list[tuple[str, int]]] = {}
+    for a, ways in links.items():
+        for o, w in enumerate(ways):
+            for b in w:
+                feeds.setdefault(b, []).append((a, o))
+    for b, rows in runs.items():
+        for r, run in enumerate(rows or []):
+            named = [(str(s["previousNode"]), int(s.get("previousNodeOutput") or 0), s.get("previousNodeRun")) for s in run.get("source") or [] if isinstance(s, dict) and s.get("previousNode")]
+            for a, o, n in named or [(a, o, None) for a, o in feeds.get(b, [])]:                 # after a crash n8n does not name it: any that leads there
+                before = runs.get(a) or []
+                for k in [n] if isinstance(n, int) and 0 <= n < len(before) else range(len(before)):
+                    if _put_out({a: [before[k]]}, a, o) != 0:
+                        out.setdefault((a, k), []).append((o, (b, r)))
+    return out
+
+
+Ways = dict[str, dict[str, frozenset[str]]]
+
+
+def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: dict, steps: dict[str, Step], stopped: bool = False) -> tuple[Ways, Ways]:
+    """step -> the steps that the workflow went to instead of it, because something failed. Such a way can have made the task, or sent the
+    message, in other words than the policy says. It begins at an error output, or at one output of an IF behind a failure.
+
+    By the way that n8n noted, and not by the drawing alone: in a loop, and with one handler for several steps, everything leads everywhere.
+
+    And step -> the steps of which that is not known, for a person to look at: beside it, or behind a node that may have let only failures through."""
+    failed = [n for n, s in steps.items() if n in nodes and s.state != REPORTED_SUCCESS]
+    if not failed and not stopped:                  # `stopped`: it did not end well, perhaps because of another lead
+        return {}, {}
+    taken = _taken(links, runs)
+    for loop in [n for n, node in nodes.items() if _kind(node) == "splitInBatches" and len(runs.get(n) or ()) == 1]:
+        # Of one lead, the rounds of a loop and its end are one run. Whoever went round once and came back went on over the end only.
+        done = 0 if (nodes[loop].get("typeVersion") or 3) >= 3 else 1
+        rounds = [o for o in range(len(links.get(loop, []))) if o != done]
+        inside = _behind({**links, loop: []}, [x for o in rounds for x in links[loop][o]])
+        back = [x for x, to in taken.items() if x[0] in inside and any(y == (loop, 0) for _, y in to)]
+        if back and sum(_put_out(runs, loop, o) or 0 for o in rounds) <= 1:
+            for x in back:
+                taken[x] = [(o, (loop, -1) if y == (loop, 0) else y) for o, y in taken[x]]
+            both = taken.get((loop, 0), [])
+            taken[loop, 0], taken[loop, -1] = [t for t in both if t[0] != done], [t for t in both if t[0] == done]
+    normal = {n: [w for i, w in enumerate(ways) if i != _error_way(nodes.get(n, {}), ways)] for n, ways in links.items()}
+    may_drop = {n for n in nodes if _may_drop(nodes[n])}
+
+    gave = {x: [y for _, y in to] for x, to in taken.items()}
+    got: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for x, to in gave.items():
+        for y in to:
+            got.setdefault(y, []).append(x)
+
+    def reached(start: Iterable[tuple[str, int]], along: dict[tuple[str, int], list[tuple[str, int]]]) -> set[str]:
+        seen, queue = set(), list(start)
+        while queue:
+            x = queue.pop()
+            if x not in seen:
+                seen.add(x)
+                queue += along.get(x, ())
+        return {n for n, _ in seen}
+
+    def way(at: str, output: int) -> set[str]:
+        return reached([y for r in range(len(runs.get(at) or ())) for o, y in taken.get((at, r), ()) if o == output], gave)
+
+    def next_to(n: str, along: dict[tuple[str, int], list[tuple[str, int]]]) -> list[tuple[str, int]]:
+        return [y for r in range(len(runs.get(n) or ())) for y in along.get((n, r), ())]
+
+    behind = {n: reached(next_to(n, gave), gave) for n in failed}
+
+    def other_ways(always: dict[str, set[str]]) -> dict[str, set[str]]:
+        """Where such a way begins -> the steps on it that this did not go to anyway."""
+        begins: dict[str, set[str]] = {}
+        for n in failed:
+            error = _error_way(nodes[n], links.get(n, []))
+            if error is not None:
+                begins[n] = way(n, error) - {x for w in normal[n] for y in w for x in (y, *always[y])} - {n}
+        for b in set().union(*behind.values()) & set(nodes):
+            if _chooses(nodes[b], normal.get(b, [])):
+                begins[b] = begins.get(b, set()) | set().union(*(way(b, o) for o in range(len(links.get(b, []))))) - always.get(b, set()) - {b}
+        return begins
+    begins = other_ways(_always(nodes, normal))
+    doubtful = other_ways(_always(nodes, normal, may_drop)) if may_drop else begins         # those that come anyway only if nothing is dropped on the way
+    can = {n: made for n in steps if n in nodes and (made := _makes(nodes[n]))}
+    makes = {n: _makes(nodes[n]) for on in begins.values() for n in on if n in nodes}
+    later: dict[str, set[str]] = {}                 # a way that would have come to a step later stands in front of it, and is not instead of it
+    for n in makes:
+        led = reached(next_to(n, got), got) - {n}   # not once more through what led here: that is the next round of a loop
+        later[n] = _behind({a: w for a, w in normal.items() if a not in led}, [x for w in normal.get(n, []) for x in w])
+    out: dict[str, dict[str, frozenset[str]]] = {}
+    for f in failed:
+        others = {n for b, on in begins.items() if b == f or b in behind[f] for n in on if n in makes and n != f}
+        if others:
+            out.setdefault(f, {}).update({n: makes[n] for n in others})
+        missed = _behind(links, [x for w in links.get(f, []) for x in w]) - set(steps) if others else set()
+        for n in others:
+            for s in missed - later[n]:
+                out.setdefault(s, {})[n] = makes[n]
+    beside: Ways = {}
+    for f in failed:
+        led = reached(next_to(f, got), got)
+        surely = reached(next_to(f, gave), {x: to for x, to in gave.items() if x[0] not in may_drop}) if may_drop & behind[f] else behind[f]
+        surely = surely - {n for b, on in doubtful.items() if b == f or b in behind[f] for n in on}
+        beside[f] = {n: made for n, made in can.items() if n != f and n not in led and n not in surely and n not in out.get(f, {})}
+    ends = {n: 0 if (node.get("typeVersion") or 3) >= 3 else 1 for n, node in nodes.items() if _kind(node) == "splitInBatches"}
+    leads = {}                                      # what each stands in front of. What led to it comes again in the next round only, but a loop also ends
+    for n in can:
+        led = reached(got.get((n, 0), []), got)
+        leads[n] = _behind({a: [w for o, w in enumerate(ways) if a not in led or o == ends.get(a)] for a, ways in links.items()}, [x for w in links.get(n, []) for x in w])
+    for s in nodes.keys() - steps.keys():
+        beside[s] = {n: made for n, made in can.items() if s not in leads[n] and n not in out.get(s, {})}
+    return out, {s: ways for s, ways in beside.items() if ways}
+
+
+def _may_drop(node: dict) -> bool:
+    """Can it hand on some of its items only, without being drawn as a branch? n8n's record of one lead does not tell."""
+    kind, own = _kind(node), str(node.get("type", "")).lower()
+    if not kind:
+        last = own.rpartition(".")[2]
+        return "langchain" not in own or last in ("code", "textclassifier", "sentimentanalysis", "guardrails") or last.startswith("vectorstore") and _parameters(node).get("mode") == "load"
+    if kind in ("if", "filter", "splitInBatches", "stopAndError"):      # drawn as a branch, so the record tells
+        return False
+    # n8n adds the empty item of "always output data" only when no lead at all had a result.
+    return kind in _BRANCHES or not _passes_on({**node, "onError": "", "alwaysOutputData": False})     # a Switch hands on nothing when no rule fits, a lookup when it finds nothing
+
+
 def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
     seen, queue = set(), [start]
     while queue:
@@ -240,10 +453,12 @@ def _several(workflow: dict, runs: dict, one: bool = False) -> set[str]:
     inside = _looped(links)
     entries = [_handed(runs, r, feeds.get(n, [])) for n in inside for r in (runs.get(n) or [])[:1]
                if not any(isinstance(s, dict) and s.get("previousNode") in inside for s in r.get("source") or [])]
+    loops = {str(n.get("name")) for n in workflow.get("nodes") or [] if isinstance(n, dict) and _kind(n) == "splitInBatches"}
     out = set() if one or entries and all(n == 1 for n in entries) else set(inside)      # a loop over one record is one record
     for name, rows in runs.items():
         for r in rows:
-            n = _handed(runs, r, feeds.get(name, []))
+            outside = [s for s in r.get("source") or [] if isinstance(s, dict) and s.get("previousNode") not in inside] if one and name in loops else []
+            n = _handed(runs, {**r, "source": outside} if outside else r, feeds.get(name, []))       # what one lead brought back into a loop is no second lead
             if n is None and feeds.get(name) and not r.get("data") or (n or 0) > 1:      # unknown, and it left nothing to count
                 out.add(str(name))
     out |= {n for n, before in feeds.items() if n not in runs and any((_put_out(runs, a, i) or 0) > 1 for a, i in before)}
@@ -397,6 +612,9 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.several = _several(workflow, runs, one)
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
+        ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
+        ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
+        ex.on_error = status in ("error", "crashed") and bool(settings.get("errorWorkflow"))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True
         for n in nodes:
@@ -407,6 +625,9 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
             if (n.get("disabled") or _ASKS.search(str(_parameters(n).get("operation") or ""))) and str(n.get("name")) in ex.steps \
                     and not any(r.get("error") or r.get("redactedError") for r in runs[str(n.get("name"))]):
                 ex.steps[str(n.get("name"))].opaque = True
+            s = ex.steps.get(str(n.get("name")))
+            if s and s.by_item and (not _kind(n) or len(ex.makes.get(s.name, ())) == len(CREATES)):       # it may hand back what it was given, and an older error in it
+                s.passes = any(x is not s and x.error == s.error and x.started_at and s.started_at and x.started_at <= s.started_at for x in ex.steps.values())
             if n.get("retryOnFail") and str(n.get("name")) in ex.steps:
                 ex.steps[str(n.get("name"))].retried = True
     if raw.get("dataTooLargeToDisplay"):
@@ -481,7 +702,7 @@ class N8nEvidence(EvidenceSource):
         if r.status_code != 200:
             raise EvidenceUnavailable(f"n8n answered HTTP {r.status_code}", "DX501" if r.status_code >= 500 else "DX603")
         try:
-            body = r.json()
+            body = http.answer(r)
         except ValueError:
             body = None
         except RecursionError as e:                     # Python 3.10 and 3.11 stop at about 1,000 levels
@@ -489,6 +710,11 @@ class N8nEvidence(EvidenceSource):
         if not isinstance(body, dict):
             raise EvidenceUnavailable("n8n sent an answer that is not the documented JSON. Check that N8N_API_URL ends in /api/v1")
         return body
+
+    def check(self) -> None:
+        """Raises when this key does not open this n8n."""
+        if not isinstance(self._get("/executions", {"limit": 1, "includeData": "false"}).get("data"), list):
+            raise EvidenceUnavailable("n8n sent a list of executions without its rows")
 
     def execution(self, execution_id: str) -> Execution:
         if not str(execution_id).isdigit():

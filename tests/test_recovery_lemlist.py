@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from recovery_world import ERROR_401, ERROR_429, ERROR_503, NODES, T0, TIMEOUT, World
+from recovery_world import ERROR_401, ERROR_429, ERROR_503, NODES, T0, TIMEOUT, World, stored
 
 from dexraflow.cli import _parser
 from dexraflow.errors import DexraflowError
@@ -1014,7 +1014,7 @@ def test_lemlists_words_are_shown_without_addresses_and_never_stored(w):
     w.lemlist.answer = lambda method, path, kw: FakeResponse(403, text="colleague@example.org lacks the permission Create contacts") if method == "POST" else real(method, path, kw)
     out = w.engine().apply(plan["id"])
     assert "Create contacts" in out["results"][1]["detail"] and "colleague@" not in json.dumps(out)
-    assert b"Create contacts" not in w.db.read_bytes() and b"made-up-key" not in w.db.read_bytes()
+    assert "Create contacts" not in stored(w) and "made-up-key" not in stored(w)
 
 
 # ---------------------------------------------------------------- the policy

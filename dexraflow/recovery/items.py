@@ -660,6 +660,7 @@ def _split(execution: Execution, x: _Splitter) -> Split:
     first: dict[str, set[int]] = {}                              # loop -> the leads it was given when it began. It hands on no other, unless it is reset
     placed: dict[str, set[int]] = {}                             # step -> the leads that have an item there
     loose: dict[str, list[dict]] = {}                            # step -> its items of which it is not known whose they are
+    came: dict[tuple[str, int], list[Any]] = {}                  # loop, lead -> where the loop was given it from, over all rounds
     for node in after:
         loop = _kind(x.nodes.get(node, {})) == "splitInBatches"
         for r, run in enumerate(x.runs.get(node) or []):
@@ -680,9 +681,11 @@ def _split(execution: Execution, x: _Splitter) -> Split:
                 if there or not sure:
                     (seen if there else doubt).setdefault(n, set()).add(node)
                 mine = [[it for it, w in zip(items, ws) if w == {n}] for items, ws in zip(outs, whom)]
+                source = [{k: v for k, v in src.items() if k != "previousNodeRun"} if isinstance(src, dict) else src for src in run.get("source") or []]
+                if loop:
+                    came.setdefault((node, n), []).extend(src for src in source if src not in came.get((node, n), ()))
                 if loop and sure and not (failed or lost or any(mine)):
                     continue                                     # it holds this lead for a later round
-                source = [{k: v for k, v in src.items() if k != "previousNodeRun"} if isinstance(src, dict) else src for src in run.get("source") or []]
                 row = {**{k: v for k, v in run.items() if k not in ("data", "error", "redactedError")}, "source": source}
                 if failed and (blamed != {n} or not sure or sum(n in w for w in given) > 1):
                     row["executionStatus"] = "unknown"           # it failed at another lead, or n8n does not say at which, or another request was, or may be, this lead's too
@@ -698,7 +701,7 @@ def _split(execution: Execution, x: _Splitter) -> Split:
     for node, by in rows.items():
         if _kind(x.nodes.get(node, {})) == "splitInBatches":       # its rounds and its end are one step for a lead
             for n, runs in by.items():
-                by[n] = [_merged(runs)]
+                by[n] = [{**_merged(runs), "source": came[node, n]}]          # the way back into it as well, which its end goes on from
     shared = {node: runs for node, runs in x.runs.items() if node not in after}
     many = {node for node, runs in shared.items() if len(runs) > 1 or not x.one(node, 0)}
     data = x.raw["data"]

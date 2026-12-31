@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from recovery_world import ERROR_401, ERROR_429, ERROR_503, NODES, T0, World
+from recovery_world import ERROR_401, ERROR_429, ERROR_503, NODES, T0, World, sqlite_only, stored
 
 from dexraflow import cli as main_cli
 from dexraflow.recovery import classify as c
@@ -517,7 +517,8 @@ def test_a_task_from_before_the_upgrade_is_found_for_a_retry(full):
     plan = full.approved("7002")
     full.engine().apply(plan["id"])
     full.hubspot.tasks.clear()
-    full.ledger._c.execute("update recovery_operations set data=json_remove(data, '$.root_id')")       # as 0.4 stored it
+    for key, data in full.ledger._c.execute("select key, data from recovery_operations").fetchall():       # as 0.4 stored it
+        full.ledger._c.execute("update recovery_operations set data=? where key=?", (json.dumps({k: v for k, v in json.loads(data).items() if k != "root_id"}), key))
     full.edit("policy: recover_lead_handoff", "policy: another_name")
     assert not full.look("7002")[2].recoverable
 
@@ -681,11 +682,12 @@ def test_a_task_that_only_the_last_look_before_the_write_saw_is_not_made_later(f
     assert not full.look()[2].recoverable
 
 
+@sqlite_only
 def test_a_ledger_of_an_older_version_remembers_a_task_too(full):
     full.ran()
     full.hubspot.add_task("555", "Follow up with the new lead")
     full.look()
-    sqlite3.connect(full.db, isolation_level=None).execute("delete from recovery_events where event='task_seen'")
+    full.ledger._c.execute("delete from recovery_events where event='task_seen'")
     full.hubspot.tasks.clear()
     assert not full.look()[2].recoverable and not full.look()[2].recoverable      # the second look must not forget it
 
@@ -742,7 +744,7 @@ def test_the_words_of_a_failed_read_are_shown_and_not_stored(w):
     e = w.engine(writes=False)
     e._account_ok = True
     (f,) = e.inspect(w.policy, "7001").findings
-    assert "Ada Example" in f.detail and "Ada Example" not in "\n".join(sqlite3.connect(w.db).iterdump())
+    assert "Ada Example" in f.detail and "Ada Example" not in stored(w)
 
 
 def test_the_words_of_a_failed_read_are_in_every_output(w):
@@ -755,7 +757,7 @@ def test_the_words_of_a_failed_read_are_in_every_output(w):
         w.engine().apply(plan["id"])
     cli.cmd_apply(RecoveryService(lambda use: w.engine()), plan["id"], True, False, out.append)
     assert "lead_score was archived" in "\n".join(out)
-    assert "was archived" not in "\n".join(sqlite3.connect(w.db).iterdump())
+    assert "was archived" not in stored(w)
 
 
 def test_a_worker_that_was_replaced_does_not_use_up_the_approval(w):
@@ -765,7 +767,7 @@ def test_a_worker_that_was_replaced_does_not_use_up_the_approval(w):
     def sleepy(method, path, kw):
         if not asleep and "/contacts/" in path:                                 # suspended while it looked; another command took the claim, then stopped
             asleep.append(1)
-            sqlite3.connect(w.db, isolation_level=None).execute("update recovery_claims set token='another'")
+            w.ledger._c.execute("update recovery_claims set token='another'")
         return answer(method, path, kw)
     w.hubspot.answer = sleepy
     with pytest.raises(Refused, match="taken over"):
@@ -773,6 +775,7 @@ def test_a_worker_that_was_replaced_does_not_use_up_the_approval(w):
     assert w.ledger.plan(plan["id"])["status"] == L.APPROVED and not w.hubspot.writes
 
 
+@sqlite_only
 def test_a_worker_that_was_replaced_changes_nothing_any_more(w):
     w.ran()
     plan, tried, other = w.approved(), [], []
@@ -857,11 +860,12 @@ def test_the_reason_hubspot_gives_is_shown_without_addresses(w):
     cli.run(main_cli._parser().parse_args(["recovery", "apply", f"RP-{plan['id']}"]), out=out.append, engine=w.engine())
     text = "\n".join(out)
     assert "not one of the allowed options" in text and "ada@example.com" not in text
-    stored = "\n".join(sqlite3.connect(w.db).iterdump())                      # it can name a contact's values: shown, never stored
-    assert "allowed options" not in stored and "HTTP 400" in stored
+    kept = stored(w)                      # it can name a contact's values: shown, never stored
+    assert "allowed options" not in kept and "HTTP 400" in kept
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no such file modes")
+@sqlite_only
 def test_a_new_ledger_can_only_be_read_by_its_user(tmp_path):
     L.Ledger(tmp_path / "new.db").close()
     assert (tmp_path / "new.db").stat().st_mode & 0o077 == 0

@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable
 from .. import ui
 from ..config import db_path
 from ..errors import DexraflowError
-from ..util import parse_ts
+from ..util import parse_ts, spelled
 from . import alerts
 from . import classify as c
 from . import ledger as L
@@ -27,6 +27,7 @@ from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, pro
 from .engine import NOT_KNOWN
 from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
+from .service import as_json as _as_json
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -61,7 +62,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 def shown(value: str) -> str:
     """A value that will be written, whole and unambiguous: quoted, with every character that
     does not print spelled out."""
-    return "".join(x if x.isprintable() else x.encode("unicode_escape").decode() for x in json.dumps(value, ensure_ascii=False))
+    return spelled(json.dumps(value, ensure_ascii=False))
 
 
 def _need(a: argparse.Namespace, *names: str) -> None:
@@ -214,15 +215,6 @@ def _which(result: Any) -> str:
     return (f", lead {ex.position} of {ex.of}" if ex.of else "") + (f", contact {result.object_id}" if result.object_id else "")
 
 
-def _as_json(result: Any) -> dict:
-    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
-    ex = result.execution
-    return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
-            **({"refused_before_the_list": ex.refused} if ex.refused else {}),
-            "contact": result.object_id, "not_covered": result.not_covered,
-            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
-
-
 def _code(results: list) -> int:
     states = {f.verification for r in results for f in r.findings}
     return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {COMPLETE} else 0
@@ -360,12 +352,16 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
     if a.notify and after > a.limit:
         raise DexraflowError("DX602", f"--limit {a.limit} is less than the {after} failed runs an alert needs, so no alert could come")
     policy, first = policies.load(a.policy), True
+    start, confirmed = policy.digest, set()
     channel = _channel(a.json) if a.notify else None
     while True:
         try:
             if a.plan and not first:                # edited in the meantime: a plan of the old one could not be approved
                 policy = policies.load(a.policy)
-            seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success)
+            if policy.digest != start:
+                start, confirmed = policy.digest, set()
+            seen = service.detect(policy, a.lookback_hours, a.limit, a.include_success, confirmed)
+            confirmed = seen.confirmed
             found, complete = seen.results, seen.complete
             planned = service.propose_found(policy, seen, by, timedelta(minutes=a.every or 60)) if a.plan else []
         except (DexraflowError, policies.PolicyError) as e:
@@ -402,7 +398,7 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
             if not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
-            if not a.include_success:
+            if not (a.include_success or policy.check_successful):
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
             if a.plan:
                 _say_planned(seen, policy, a.policy, out)
@@ -479,7 +475,7 @@ def _safe(b: dict) -> list[str]:
                 "  lemlist refuses a second enrollment by itself, and Dexraflow sends the request once."]
     if slack:
         out += ["  The Slack channel was read from the start of the execution, and has no such message. n8n's record shows",
-                "  that it was never sent. If the answer to our own request is lost, it is looked for, not sent again."]
+                "  that this step did not send it. If the answer to our own request is lost, it is looked for, not sent again."]
     out += ["  No later execution is about this contact. All of it is checked again right before writing,"]
     out += (["  and any difference stops the plan. HubSpot has no conditional write, so a change in the",
              "  moment between that last check and the write would not be seen."] if crm else

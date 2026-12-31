@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -36,7 +36,7 @@ import requests
 
 import dexraflow
 from dexraflow.crm.hubspot import API
-from lab import COMPANY, STEPS, SUBJECT, TITLE, only_a_test_account
+from lab import COMPANY, STEPS, SUBJECT, TITLE, Listening, only_a_test_account
 from lemlist_lab import ADD, LIST, LemlistLab, must, only_an_allowed_campaign
 from slack_lab import TELL, TEXT, SlackLab, only_an_allowed_channel
 from three_lab import EVERYTHING
@@ -116,7 +116,7 @@ class Front:
                 self.end_headers()
                 self.wfile.write(body)
             do_GET = do_POST = do_PATCH = answer
-        self.server = ThreadingHTTPServer(("127.0.0.1", FRONT), Handler)
+        self.server = Listening(("127.0.0.1", FRONT), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -206,7 +206,8 @@ class BatchLab(SlackLab, LemlistLab):
         env = {**{k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}, **keys, "PYTHONPATH": str(Path(dexraflow.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1",
                "N8N_API_URL": self.n8n, "N8N_API_KEY": self.reader, "HUBSPOT_PORTAL_ID": self.portal, "DEXRAFLOW_DB": str(self.db),
                "ALLOWED_WRITE_PORTALS": self.portal, "ALLOWED_WRITE_CAMPAIGNS": self.campaign, "ALLOWED_WRITE_CHANNELS": self.channel,
-               "DXLAB_LOG": str(self.log), "DXLAB_ONLY": json.dumps(only), "DXLAB_HOLD": hold, "DXLAB_SIMULATED": "" if self.real else f"http://127.0.0.1:{FRONT}"}
+               "DXLAB_LOG": str(self.log), "DXLAB_ONLY": json.dumps(only), "DXLAB_HOLD": hold, "DXLAB_SIMULATED": "" if self.real else f"http://127.0.0.1:{FRONT}",
+               "DEXRAFLOW_READ_TOGETHER": os.environ.get("DEXRAFLOW_READ_TOGETHER", "")}
         began, start = time.time(), self.log.stat().st_size if self.log.exists() else 0
         p = subprocess.Popen([sys.executable, str(HERE / "counted.py"), "recovery", *words, "--json"], cwd=self.path.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         killed: dict = {}
@@ -258,14 +259,25 @@ def repeated(rows: list[dict]) -> dict:
     return {"writes accepted": len(writes), "the same kind twice for one lead": sum(n - 1 for n in each.values())}
 
 
+def find(lab: BatchLab) -> dict:
+    """Nobody says which execution it is. Dexraflow gets the policy only, finds the run and proposes the plans. It writes nothing."""
+    code, got = lab.command("detect", "--policy", str(lab.path), "--plan", "--lookback-hours", "1")
+    must(isinstance(got, dict), got)
+    must(not measured(lab.noted())["writes accepted"], "the search wrote something")
+    mine = [x for x in got["planned"] if str(x["execution"]) == str(lab.execution)]
+    must(len(mine) == 1 and mine[0]["new"], f"it proposed {len(mine)} batches for the execution, and not one")
+    return {"n8n called the execution": lab.ended(1, "batch")["batch"][0]["status"], "proposed": str(mine[0]["id"]), "exit code": code}
+
+
 def rounds(lab: BatchLab) -> dict:
     """Plan, approve, apply with interruptions, and again for what an interruption left. Then once more, when nothing is left."""
-    facts: dict[str, Any] = {}
+    facts: dict[str, Any] = {"found by itself": find(lab)} if lab.a.find else {}
     for turn in range(1, 6):
         code, got = lab.command("plan", "--execution-id", str(lab.execution), "--policy", str(lab.path))
         must(isinstance(got, dict), got)
         must(sorted(r["lead"] for r in got["records"]) == [x["lead"] for x in lab.batch], f"the answer is about {len(got['records'])} leads, and not about each of the {len(lab.batch)} once")
         if turn == 1:
+            must(not lab.a.find or got["batch"] and f"RB-{got['batch']['id']}" == facts["found by itself"]["proposed"], "asked about the execution, it proposed another batch than before")
             facts["found at first"] = got["counts"]
             facts["of each kind"] = states(lab, got)
         if not got["batch"]:
@@ -321,6 +333,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--size", type=int, choices=sorted(SIZES), default=10, help="leads in the one execution")
     p.add_argument("--real", action="store_true", help="use the real HubSpot, lemlist and Slack; needs the four options below")
+    p.add_argument("--find", action="store_true", help="let Dexraflow find the run by itself, also when n8n calls it successful")
     p.add_argument("--account", default="", help="the HubSpot test account to write to")
     p.add_argument("--owner", default="", help="the HubSpot owner id the test contacts get. That person can be notified")
     p.add_argument("--channel", default="", help="the id of a private Slack test channel")
@@ -352,6 +365,7 @@ def main() -> int:
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True, check=False).stdout.strip()
     report: dict[str, Any] = {"date": lab.began.isoformat(timespec="seconds"), "commit": commit, "n8n": {"real": True, "version": a.n8n_version},
                               "environment": "one test account of each service" if a.real else "the three services simulated in the lab's process", "real services": a.real, "leads": a.size,
+                              "reads together": os.environ.get("DEXRAFLOW_READ_TOGETHER", "") == "1",
                               "after a failed request the workflow": lab.shape,
                               "kinds of lead": dict(collections.Counter(x["kind"] for x in lab.batch)), "result": "fail"}
     server, clock = lab.serve(), time.monotonic()
@@ -361,7 +375,8 @@ def main() -> int:
         text = EVERYTHING.format(workflow=lab.workflows["batch"], owner=lab.owner, company=COMPANY, add=ADD, campaign=lab.campaign, tell=TELL, channel=lab.channel, text=TEXT)
         lab.path.write_text(text.replace("lead: Webhook", "lead: Score lead").replace("lead.body.email", "lead.email").replace("expiry_minutes: 10", "expiry_minutes: 240")
                             .replace(f'emea: "{lab.owner}"', ", ".join(f'{x["region"]}: "{lab.owner}"' for x in lab.batch))
-                            .replace("max_attempts", f"max_batch_size: {a.size}\n  max_attempts"), encoding="utf-8")
+                            .replace("max_attempts", f"max_batch_size: {a.size}\n  max_attempts")
+                            .replace("connector: n8n,", "connector: n8n, check_successful: true," if a.find else "connector: n8n,"), encoding="utf-8")
         for x in lab.of("opted out"):
             lab.opt_out(x["email"])
         lab.fire({"leads": [{k: x[k] for k in ("email", "title", "company", "region")} for x in lab.batch]}, "batch")

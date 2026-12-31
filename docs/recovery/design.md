@@ -131,8 +131,27 @@ What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.jso
 - **One lead at a time.** The claim on the contact keeps several workers apart. Reads that are the same for all leads are
   shared while looking. Before a write only the list of later executions is shared, for at most 10 seconds.
 - **When to stop** is decided by whose fault it is: a failure the next lead would meet too stops the batch.
-- **Not chosen:** one approval over a changing set of leads, parallel requests, and a queue with workers of its own. None is
+- **Not chosen:** one approval over a changing set of leads, working on several leads at once, and a queue with workers of its own. None is
   needed to repair a few hundred records, and each makes it harder to say what was approved and what was sent.
+
+### Reading together
+
+Nearly all the time of a recovery is waiting for answers. With `DEXRAFLOW_READ_TOGETHER=1` (experimental, off by default; [`together.py`](../../dexraflow/recovery/together.py)):
+
+- the questions of one look at one lead are sent at the same time, and none is sent twice within that look
+- there is still one lead at a time, and one write at a time. Every look asks anew. The look before a write and the one after it stay two looks, and nothing is kept
+  for the next look or the next lead: a list of owners or a campaign's settings that was kept for the whole batch led to wrong writes when it changed in between
+- the tasks are read in every look. What decides about the next write is read last, right before it: the tasks and owners before a task, lemlist before an enrollment, the Slack channel before a message
+- a write is still checked for as long as before: because each look is shorter, it is read back once more, after 5 seconds
+- after an answer "too many requests" (HTTP 429) from any service, questions go out one at a time for a minute
+
+Sending several leads at once would be faster still. It is not done, because two leads can share a company, a campaign or a channel, and the stop after three
+failures in a row would come too late.
+
+Measured in the simulation, with the answer times that were recorded on the test accounts on 2026-12-30, for 100 leads with five corrections: looking took about 125 seconds
+instead of 315, and applying about 430 instead of 1,220. The plans, the writes, their order for each lead and what was in the three services at the end were the same, also
+when people changed the leads during it, and when the process died in the middle of a write. On the test accounts, batches of 10, 25 and 100 leads took about half the time, with the same
+results.
 
 ## Security
 

@@ -13,18 +13,21 @@ One object is for one run in one thread: the engine keeps notes about what it is
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 from ..errors import DexraflowError, mask
 from . import ledger as L
-from .batch import Batches
+from ..util import visible
+from .batch import Batches, state_of
 from .engine import RecoveryEngine
-from .model import Execution
+from .model import COMPLETE, Execution
 from .policy import Policy
 from .reconcile import Reconciliation
+from .together import at_once
 
 STORED, LOOK, APPLY = "stored", "look", "apply"          # what a connection is for: only the ledger, only reading, or writing
 LIMITS = {"lookback_hours": (1, 336), "limit": (1, 200), "days": (1, 3650)}
@@ -32,8 +35,8 @@ Connect = Callable[[str], RecoveryEngine]
 
 
 def text(value: Any, limit: int = 160) -> str:
-    """Text from outside, safe to print: no control characters, no secrets, one line."""
-    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+", " ", mask(value)).strip()
+    """Text from outside, safe to print: no control characters or invisible ones, no secrets, one line."""
+    s = re.sub("\0+", " ", "".join(c if visible(c) else "\0" for c in mask(value))).strip()
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 
@@ -92,6 +95,12 @@ class Detected:
     lookback_hours: int = 24
     planned: list[Planned] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
+    confirmed: set[str] = field(default_factory=set)                # successful executions of which every outcome is there, also from earlier looks
+
+    @property
+    def refused(self) -> dict[str, dict[str, int]]:
+        """For each execution, how many items were refused at which step in front of the one that lists the leads. Nobody knows more about them."""
+        return {ex.id: (ex.whole or ex).refused for r in self.results if ((ex := r.execution).whole or ex).refused}
 
 
 DECIDED, UNSETTLED, IN_USE = "decided", "unsettled", "in_use"
@@ -140,14 +149,19 @@ class RecoveryService:
             out.plan, _, out.new = self.engine(LOOK).propose(policy, results[0], by, looked_at)
         return out
 
-    def detect(self, policy: Policy, lookback_hours: int = 24, limit: int = 50, include_success: bool = False) -> Detected:
-        """Every outcome among recent executions that is not confirmed."""
+    def detect(self, policy: Policy, lookback_hours: int = 24, limit: int = 50, include_success: bool = False, confirmed: Collection[str] = ()) -> Detected:
+        """Every outcome among recent executions that is not confirmed. Successful ones count when the policy says so, or `include_success`.
+        `confirmed` is what `Detected.confirmed` said at an earlier look with the same policy."""
         engine = self.engine(LOOK)
         at = engine.clock()
-        results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success)
-        return Detected(results, complete, engine.unfinished, at, lookback_hours)
+        results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success or policy.check_successful, confirmed)
+        fine = {rows[0].execution.id for rows in _by_execution(results) if rows[0].execution.status == "success"
+                and not (rows[0].execution.whole or rows[0].execution).refused          # a lead that never got to the list is in no finding
+                and all(r.findings and all(f.verification == COMPLETE for f in r.findings) for r in rows)}
+        fine -= set(self.ledger.unclear()) if fine else set()
+        return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})
 
-    def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE) -> list[Planned]:
+    def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE, made: Callable[[Planned], None] = lambda p: None) -> list[Planned]:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.
 
         - What a person decided stays decided: an execution of which any plan was approved, rejected, cancelled or applied is left alone.
@@ -156,7 +170,7 @@ class RecoveryService:
           for good. Without such a plan, what can be read is proposed an hour after the execution began, or now when the next look, after
           `next_look`, would not list it any more.
 
-        `found.left` says which executions got no plan, and why."""
+        `found.left` says which executions got no plan, and why. `made` is told of each plan at once: the next execution may end this with an error."""
         found.planned, found.left, decided, waits = [], [], None, None
         for results in _by_execution(found.results):
             every, ex = [f for r in results for f in r.findings], results[0].execution
@@ -179,6 +193,7 @@ class RecoveryService:
                         raise
                     p = Planned(results)
                 if p.id:
+                    made(p)
                     found.planned.append(p)
                 else:
                     found.left.append((ex.id, IN_USE))
@@ -214,10 +229,10 @@ class RecoveryService:
         return next((e.get("replaces", []) for e in self.ledger.events(p.plan["id"]) if e["event"] == "plan_created"), []) if p.plan else []
 
     # ------------------------------------------------------------ deciding. Touches the ledger only
-    def approve(self, target: str, by: str, code: str) -> dict:
+    def approve(self, target: str, by: str, code: str, proof: dict | None = None, until: datetime | None = None) -> dict:
         """Approve exactly the plans that `code` belongs to: the plan, or {approved, refused} for a batch."""
         rb, code, by = batch_id(target), code.strip().lower(), name(by)
-        return self.engine().approve(plan_id(target), by, code) if rb is None else self.batches().approve(rb, by, code)
+        return self.engine().approve(plan_id(target), by, code, proof, until) if rb is None else self.batches().approve(rb, by, code, proof, until)
 
     def close(self, target: str, by: str, why: str = "", cancel: bool = False) -> dict | list[int]:
         """Reject a proposal, or cancel what was approved: the plan, or for a batch the numbers of the plans that were closed."""
@@ -253,6 +268,16 @@ class RecoveryService:
         return [e for e in self.ledger.events() if e["plan"] in theirs or e.get("batch") == rb]
 
 
+def as_json(result: Reconciliation) -> dict[str, Any]:
+    """What was found for one lead, for a program."""
+    keep = ("key", "kind", "label", "step", "execution_state", "verification", "recovery", "reason", "detail", "failure_class", "recoverable", "human_required", "expected", "evidence")
+    ex = result.execution
+    return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
+            **({"refused_before_the_list": ex.refused} if ex.refused else {}),
+            "contact": result.object_id, "not_covered": result.not_covered,
+            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
+
+
 def _chain(ex: Execution) -> set[str]:
     """An execution and those it retries."""
     return {x for x in (ex.id, ex.root_id, ex.retry_of, *(e.id for e in ex.earlier)) if x}
@@ -277,6 +302,7 @@ def from_env(use: str) -> RecoveryEngine:
     if use == STORED:
         return RecoveryEngine(nothing, nothing, L.Ledger(db_path()))
     writes = use == APPLY
+    together = at_once if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else None        # off, because it was tried with made-up leads on test accounts only
     # The settings first: without them no database is made.
     return RecoveryEngine(N8nEvidence.from_env(), HubSpotDestination.from_env(for_apply=writes), L.Ledger(db_path()),
-                          channel=SlackChannels.from_env(for_apply=writes), outreach=LemlistCampaigns.from_env(for_apply=writes))
+                          channel=SlackChannels.from_env(for_apply=writes), outreach=LemlistCampaigns.from_env(for_apply=writes), together=together)

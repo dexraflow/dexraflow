@@ -254,15 +254,19 @@ def create(settings: Settings) -> FastAPI:
         try:
             if why := await run_in_threadpool(settings.ready):
                 raise DexraflowError("DX502", why, fix="Whoever runs this server has to look at it first.", reason="held")
-            return await call(request)
+            return await call(request)          # it comes back when the answer begins, and the endpoint is through then
         finally:
-            if wait:
-                wait.done()
+            try:
+                if desk := request.state.desk:  # not when the answer is out: whoever reads it slowly must not hold a connection to the database, and a turn of the customer
+                    await run_in_threadpool(desk.close)
+            finally:
+                if wait:
+                    wait.done()
 
     @app.middleware("http")
     async def around(request: Request, call: Any) -> Any:
         request.state.id, request.state.refused, request.state.counted, who = f"req_{uuid.uuid4().hex[:16]}", False, False, sender(request, settings.proxies)
-        request.state.sender = who
+        request.state.sender, request.state.desk = who, None
         sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
         here = request.scope.get(UNTIL_SENT) or ExitStack()          # left when the answer is out, which `run.Named` sees. The answer of `call` only begins then
         try:
@@ -323,15 +327,17 @@ def create(settings: Settings) -> FastAPI:
             for x in opened:
                 x.close()
 
-    def allowed(role: str = "") -> Callable[..., Iterator[Desk]]:
-        def who(request: Request) -> Iterator[Desk]:
+    def allowed(role: str = "") -> Callable[..., Desk]:
+        """The desk is left in `ready`. As a dependency with `yield` it would stay open until the answer is out with some versions of FastAPI, and not with others."""
+        def who(request: Request) -> Desk:
             caller = auth.asks(request)
             if not request.state.counted and settings.too_many(caller.tenant):
                 raise too_often()
             if role:
                 caller.need(role)
-            with settings.turn(caller.tenant), desk_for(caller) as desk:
-                yield desk
+            request.state.desk = desk = ExitStack()
+            desk.enter_context(settings.turn(caller.tenant))
+            return desk.enter_context(desk_for(caller))
         return who
     Anyone = Annotated[Desk, Depends(allowed())]
     Viewer = Annotated[Desk, Depends(allowed(VIEWER))]
@@ -387,10 +393,10 @@ def create(settings: Settings) -> FastAPI:
     def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200, alone: bool = False, approved: bool = False) -> dict:
         """The newest plans, or those with this status, such as `awaiting_approval`, and with `approved` only those that somebody approved at some time. `next` is the value of `before` for the page after this one.
         With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same.
-        `settled`: all that this plan was for is done by now, by a later plan or by hand, as far as the last look at it knows. Of one whose time ran out also: a newer open plan is there for the same. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
+        `settled`: all that this plan was for is done by now, by a later plan or by hand, as far as the last look at it knows. Of one whose time ran out also: a newer plan for the same says how it stands, because it can still be approved, was tried, or was rejected. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
         rows = desk.engine.ledger.plans(status, before, limit + 1, approved)
         more, rows = len(rows) > limit, rows[:limit]
-        in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.store._rows, rows)
+        in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.engine, desk.store._rows, rows)
         return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"]),
                            "policy": p["body"]["policy"]["name"], "mode": p["body"]["policy"].get("mode"), "settled": p["id"] in done, **ends_at(desk.engine, p["status"], p["created_at"], p["approval"])} for p in rows if not (alone and p["id"] in in_batch)],
                 "next": rows[-1]["id"] if more else None}

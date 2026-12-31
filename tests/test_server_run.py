@@ -336,14 +336,97 @@ def test_who_does_not_read_an_answer_is_cut_off(monkeypatch, tmp_path, many_file
                 c.connect(("127.0.0.1", live.port))
                 live.held.append(c)
                 one = "GET /v1/openapi.json HTTP/1.1\r\nHost: dexraflow.example.com\r\nX-Forwarded-For: 198.51.100.7\r\n" + (f"Authorization: Bearer {keys[0]}\r\n" if known else "")
-                c.sendall(f"{one}\r\n".encode() * 20)
+                c.sendall(f"{one}\r\n".encode() * 20)      # each answer that waits counts, so those above HERE are refused, and their connection ends
             assert until(lambda: front._here >= web.HERE // 2)
-            assert live.open() >= web.HERE // 2 and [live.ask("/v1/me", keys[1]), live.ask("/healthz")] == ["200", "200"]
+            assert live.open() and [live.ask("/v1/me", keys[1]), live.ask("/healthz")] == ["200", "200"]
             assert until(lambda: front._here == 0 and live.open() == 0, 30), (front._here, live.open())      # nobody closed them on the other side
         finally:
             live.close()
     finally:
         pg.drop()
+
+
+@pytest.fixture
+def begun(monkeypatch, tmp_path, many_files):
+    """The real program with two customers. Gives what stands in front, the server, a key of each, and the database."""
+    pg = Server()
+    try:
+        a = admin.Admin(pg.owner, pg.schema)
+        keys = [a.add_key(t, a.add_person(t, ISSUER, f"al-{t}", "Al Invented", ["viewer"]), "a program", ["viewer"]) for t in (pg.tenant(), pg.tenant("Another customer"))]
+        began = settings_of_the_api(monkeypatch, tmp_path, pg.api, pg.schema)
+        given(monkeypatch, public_url=PUBLIC, proxies="127.0.0.1/32")
+        assert run.api(8710, False) == 0
+        live = Live(*began[0])
+        try:
+            assert [live.ask("/v1/me", k) for k in keys] == ["200", "200"]
+            yield began[0][0], live, keys, pg
+        finally:
+            live.close()
+    finally:
+        pg.drop()
+
+
+def deaf(live, path, times, key="", last=""):
+    """Whole requests in one go, and nobody reads what comes back."""
+    c = socket.socket()
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+    c.connect(("127.0.0.1", live.port))
+    live.held.append(c)
+    one = f"GET {path} HTTP/1.1\r\nHost: dexraflow.example.com\r\nX-Forwarded-For: 198.51.100.7\r\n" + (f"Authorization: Bearer {key}\r\n" if key else "")
+    c.settimeout(3)
+    try:
+        c.sendall(f"{one}\r\n".encode() * times)
+    except OSError:                                          # it was closed before it had taken all
+        pass
+
+
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+def test_answers_that_nobody_reads_do_not_hold_the_customers_turns_or_the_database(begun, monkeypatch):
+    """With the versions of the image a dependency of FastAPI lasts until the answer is out. Five answers were enough to lock out the whole customer."""
+    front, live, keys, pg = begun
+    monkeypatch.setattr(run, "SENDING", 6)
+    pg.sql("insert into policy_versions (id, name, digest, body, enabled, by_whom, tenant) values (999, 'long', 'd', repeat('\u00e9', 64000), true, 'Al', (select min(id) from tenants))")
+    connected = lambda: pg.sql("select count(*) from pg_stat_activity where pid <> pg_backend_pid() and usename is not null")[0][0]      # noqa: E731
+    before = connected()
+    for n in range(1, 7):                                   # one more than a customer has turns
+        deaf(live, "/v1/policies/long", 3, keys[0])
+        assert until(lambda: front._here >= n)
+        time.sleep(0.2)                                     # its answer has begun
+    assert [live.ask("/v1/me", keys[0]) for _ in range(5)] == ["200"] * 5 and front._here >= 6
+    assert until(lambda: connected() <= before)
+
+
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+@pytest.mark.parametrize("path", ["/healthz", "/nowhere"])
+def test_requests_that_count_for_nobody_do_not_fill_the_server(begun, monkeypatch, path):
+    """For the health check, or refused over a limit. The connection ends with them, so there is no second one behind."""
+    front, live, keys, _ = begun
+    if path != "/healthz":
+        monkeypatch.setattr("dexraflow.server.web.Door.guest", lambda *a: (_ for _ in ()).throw(DexraflowError("DX401", "made up", reason="too_many_requests")))
+    for _ in range(40):
+        deaf(live, path, 1500)
+    assert front._here <= 40 and live.ask("/v1/me", keys[1]) == "200"
+    assert until(lambda: live.open() == 0)
+
+
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+@pytest.mark.parametrize("times", [10, 13, 15, 17])
+def test_the_rest_of_an_answer_that_nobody_reads_is_cut_off_too(begun, monkeypatch, times):
+    """uvicorn calls it sent when less than 64 KB wait here, and then waits for the reader for ever."""
+    front, live, keys, _ = begun
+    monkeypatch.setattr(run, "SENDING", 3)
+    for _ in range(3):
+        deaf(live, "/v1/openapi.json", times)
+    waits = lambda: [x.transport.get_write_buffer_size() for x in list(live.server.server_state.connections)]      # noqa: E731
+    time.sleep(1)
+    assert front._here >= sum(1 for n in waits() if n)       # it counts for as long as something waits
+    assert until(lambda: not any(waits()) and front._here == 0, 15), (waits(), front._here)
+
+
+def test_a_secret_from_a_file_has_no_line_break(monkeypatch):
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_ID", "1234\n")
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "a-made-up-secret\n")
+    assert "\\n" not in repr(vars(run.hubspot()))
 
 
 def test_the_limits_fit_into_each_other():

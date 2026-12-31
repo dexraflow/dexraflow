@@ -636,8 +636,9 @@ def test_a_customer_is_served_while_strangers_flood(w, c, connections, shared):
         end.set()
         t.join()
     assert set(codes) == {200} and len(codes) > 5 and max(took) < 3, (codes, max(took))
-    # Each login that is refused counts as WRONG requests, and with each second there is room for a few more: on a busy computer this takes longer
-    assert one.count(429) > 200 and new == 200 and many.count(401) <= web.SENDERS / web.WRONG * (1 + (seconds + 1) / 60) + web.AT_ONCE, (one.count(401), many.count(401), seconds)
+    # Each login that is refused counts as WRONG requests, but only when it was refused: as many as may be here at the same time can be let in before that.
+    # And with each second there is room for a few more: on a busy computer this takes longer
+    assert one.count(429) > 200 and new == 200 and many.count(401) <= web.SENDERS / web.WRONG * (1 + (seconds + 1) / 60) + web.ALL_HERE, (one.count(401), many.count(401), seconds)
     assert many.count(429) + many.count(401) == 900
     assert connections[0] <= web.AT_ONCE + 1            # those of strangers, and the one of the customer
 

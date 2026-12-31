@@ -102,7 +102,7 @@ def hubspot(**more: Any) -> Any:
     if bool(number) != bool(secret):
         raise DexraflowError("DX102", "DEXRAFLOW_HUBSPOT_CLIENT_ID and DEXRAFLOW_HUBSPOT_CLIENT_SECRET belong together", fix="Set both, or none.")
     from .tokens import App
-    return App(number, hide(secret), **more) if number else None
+    return App(number.strip(), hide(secret.strip()), **more) if number else None
 
 
 def _listen() -> Any:
@@ -159,7 +159,8 @@ class Named:
     an address that is made from the Host header would lead to them. A load balancer asks for /healthz by number.
 
     And nobody can fill the connections, which all customers share. Above MOST_REQUESTS a request is refused, except /healthz. An answer closes its
-    connection when the request did not arrive whole, because nobody would end that one, and when MOST_RESTING others wait for their next request.
+    connection when the request did not arrive whole, because nobody would end that one, when MOST_RESTING others wait for their next request, and when it
+    is a refusal or for /healthz: these count for nobody, so there must not be a second one behind it.
     And whoever does not read an answer within SENDING is cut off. Until it is out, the request counts for its sender (`web.UNTIL_SENT`)."""
 
     def __init__(self, app: Any, hosts: frozenset[str] | None):
@@ -178,6 +179,7 @@ class Named:
                 return await self._refuse(send, 421, b'{"title":"Not found","status":421,"code":"DX602","reason":"other_host","detail":"This server has another name","fix":"Use the address that you were given.","retryable":false}')
             if self._here >= MOST_REQUESTS:
                 return await self._refuse(send, 503, b'{"title":"Service unavailable","status":503,"code":"DX401","reason":"too_many_requests","detail":"Too many requests to Dexraflow at the moment","fix":"Wait a moment.","retryable":true}')
+        health = scope["path"] == "/healthz"
         whole, sender = not any(k == b"transfer-encoding" or k == b"content-length" and v != b"0" for k, v in scope["headers"]), tuple(scope.get("client") or ())
         self._resting.pop(sender, None)
 
@@ -192,17 +194,17 @@ class Named:
                 now = time.monotonic()
                 while self._resting and next(iter(self._resting.values())) < now - KEEP_ALIVE:
                     self._resting.popitem(last=False)
-                if whole and len(self._resting) < MOST_RESTING:
+                if whole and not health and message["status"] not in (429, 503) and len(self._resting) < MOST_RESTING:
                     self._resting[sender] = now
                 else:
                     message = {**message, "headers": [*message.get("headers", ()), (b"connection", b"close")]}
             await send(message)
-        self._here += 1
+        self._here += not health
         try:
             with ExitStack() as here:
                 await self.app({**scope, self.until_sent: here}, read, answer)
         finally:
-            self._here -= 1
+            self._here -= not health
 
     @staticmethod
     async def _refuse(send: Any, status: int, body: bytes) -> None:
@@ -212,8 +214,18 @@ class Named:
 
 
 def _in_time(send: Any) -> Any:
-    """The whole answer has SENDING seconds. After that the connection is cut: to close it would wait for whoever does not read."""
+    """The whole answer has SENDING seconds. After that the connection is cut: to close it would wait for whoever does not read. It is out when nothing of it
+    waits here any more: uvicorn itself waits only when more than 64 KB do."""
     end, gone = 0.0, False
+    way = getattr(getattr(send, "__self__", None), "transport", None)
+
+    async def out(message: Any) -> None:
+        await send(message)
+        if message["type"] == "http.response.body" and not message.get("more_body") and way is not None:
+            pause = 0.005
+            while way.get_write_buffer_size():
+                await asyncio.sleep(pause)
+                pause = min(pause * 2, 0.2)
 
     async def one(message: Any) -> None:
         nonlocal end, gone
@@ -221,11 +233,11 @@ def _in_time(send: Any) -> Any:
             return
         end = end or time.monotonic() + SENDING
         try:
-            await asyncio.wait_for(send(message), max(0.0, end - time.monotonic()) or 0.001)
+            await asyncio.wait_for(out(message), max(0.0, end - time.monotonic()) or 0.001)
         except asyncio.TimeoutError:
             gone = True
-            if cut := getattr(getattr(getattr(send, "__self__", None), "transport", None), "abort", None):      # uvicorn has no other way to say this. Without it the answer ends here, and uvicorn closes
-                cut()
+            if way is not None:                 # uvicorn has no other way to say this. Without it the answer ends here, and uvicorn closes
+                way.abort()
     return one
 
 

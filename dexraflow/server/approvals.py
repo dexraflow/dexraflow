@@ -39,6 +39,13 @@ def _unusable(what: str) -> DexraflowError:
     return DexraflowError("DX502", what, fix="Nothing was written. Approvals cannot be checked until this is repaired.")
 
 
+def _not_noted(what: str) -> DexraflowError:
+    """The same, when it is certain that the note is not there."""
+    e = _unusable(what)
+    e.nothing_noted = True      # type: ignore[attr-defined]
+    return e
+
+
 class Journal:
     """A file to which lines are only added. In a cloud it is a store in which nothing can be deleted or changed."""
 
@@ -117,7 +124,7 @@ class Journal:
                     raise
             return ""
         except OSError as e:
-            raise _unusable(f"The journal of approvals cannot be written ({type(e).__name__})") from e
+            raise (_not_noted if isinstance(e, (PermissionError, FileNotFoundError, BlockingIOError)) else _unusable)(f"The journal of approvals cannot be written ({type(e).__name__})") from e
 
     def entries(self, tenant: int) -> list[dict]:
         try:

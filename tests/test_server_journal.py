@@ -401,7 +401,7 @@ def test_a_command_reads_a_long_journal_to_its_end(monkeypatch):
     steps = []
     j = S3Journal(s3, "made-up-bucket", "journal", step=lambda *n: steps.append(n))
     assert [e["n"] for e in j.entries(1)] == list(range(20)) and now[0] > 3 * S.WAIT
-    assert steps[0] == (0, 0) and (0, 14) in steps and (21, 21) in steps and steps[-1] == (20, 20)
+    assert steps[0] == (0, 0) and (0, 14) in steps and (21, 21) in steps and [n for n in steps if n[1] > 0][-1] == (20, 20) and steps[-1] == (0, -1)
     fresh = S3Journal(s3, "made-up-bucket", "journal", step=lambda *n: None)
     s3.trouble["put"] = [S3Error(412, "PreconditionFailed")]                 # the time for the note begins after the reading
     assert fresh.add("made up", 1, n=20) == "" and fresh.tenants() == {1}
@@ -457,6 +457,32 @@ def test_many_short_journals_one_after_the_other_are_one_long_reading(monkeypatc
         now[0] += 0.5
         step(3, 3)
     assert len(said) == 2 and said[0].startswith("The journal of approvals is still being read")
+
+
+def a_clock(monkeypatch):
+    now, said = [0.0], []
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))
+    made_up = MadeUpS3()
+    S.S3Journal(made_up, "made-up-bucket", "j").add("server", 0)
+    return now, said, made_up
+
+
+def test_customers_without_notes_are_read_too_and_slowly(monkeypatch):
+    now, said, made_up = a_clock(monkeypatch)
+    made_up.before = lambda *a: now.__setitem__(0, now[0] + 0.6)
+    j = S.S3Journal(made_up, "made-up-bucket", "j", step=S.slowly(said.append))
+    for t in range(100, 130):
+        j.entries(t)
+    assert len(said) >= now[0] // 15 > 1, (now, said)
+
+
+def test_one_new_note_after_other_work_is_not_a_long_reading(monkeypatch):
+    now, said, made_up = a_clock(monkeypatch)
+    mine = S.S3Journal(made_up, "made-up-bucket", "j", step=S.slowly(said.append))
+    mine.entries(0)
+    now[0] += 40
+    S.S3Journal(made_up, "made-up-bucket", "j").add("marker", 0, n=1)
+    assert len(mine.entries(0)) == 2 and said == []
 
 
 def test_one_that_waits_for_s3_holds_up_no_other_customer(s3):

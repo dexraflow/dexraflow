@@ -359,6 +359,34 @@ def test_a_job_of_a_paused_customer_waits_until_somebody_resumes_them(w, monkeyp
     assert A.main(["forget", str(c.tenant), "1002"], said.append) == 1 and "because the customer is paused" in said[-1] and "soon" not in said[-1], said
 
 
+def test_a_plan_of_a_paused_customer_whose_worker_died_waits_until_somebody_resumes_them(w, monkeypatch):
+    w.environment(monkeypatch)
+    c, said = w.ready(), []
+    c.gtm.batch(1, fails=(1,))
+    n = int(c.planned()[3:])
+    contact = str(c.ledger().plan(n)["body"]["record"]["id"])
+    w.pg.sql("update recovery_plans set status='applying' where id=%s", (n,))
+    w.pg.sql("insert into jobs (tenant, kind, status, request, by_whom, lease_no, lease_until) values (%s, 'apply', 'running', %s, 'x', 1, now() - interval '1 hour')", (c.tenant, json.dumps({"target": f"RP-{n}"})))
+    A.main(["pause", str(c.tenant)], print)
+    for _ in range(3):
+        w.work()
+        assert A.main(["forget", str(c.tenant), contact], said.append) == 1 and f"RP-{n}" in said[-1] and "because the customer is paused" in said[-1], said
+    assert w.pg.sql("select count(*) from jobs where kind='close'") == [(1,)]        # and not one more each time
+    A.main(["resume", str(c.tenant)], print)
+    w.work()
+    assert A.main(["forget", str(c.tenant), contact], said.append) == 0, said
+
+
+@pytest.mark.parametrize("stored, gone", [('"1002"', True), ("1002", True), ('[{"contact": "1002"}]', True), ('{"leads": 1002}', True), ('{"leads": [null, 1002, {"contact": 1002}]}', True),
+                                          ('{"leads": null, "x": "1002"}', False), ('{"leads": [{"contact": "11002"}]}', False)])
+def test_whatever_a_job_stored_does_not_stop_forgetting(w, monkeypatch, stored, gone):
+    w.environment(monkeypatch)
+    for t in (one := w.pg.tenant("One"), w.pg.tenant("Another")):
+        w.pg.sql("insert into jobs (tenant, kind, status, request, by_whom, result) values (%s, 'inspect', 'finished', '{\"execution\": \"1\"}', 'x', %s)", (t, stored))
+    assert A.main(["forget", str(one), "1002"], print) == 0
+    assert w.pg.sql("select result is null from jobs order by tenant") == [(gone,), (False,)]
+
+
 def test_a_value_that_the_database_cannot_open_does_not_stop_forgetting(w, monkeypatch):
     """A NUL in what somebody typed into a form, for another lead of the same execution. Without this the server would stay held after a restore, too."""
     w.environment(monkeypatch)

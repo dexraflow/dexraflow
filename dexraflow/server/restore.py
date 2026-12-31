@@ -44,8 +44,8 @@ def fingerprint(public: bytes) -> str:
     return hashlib.sha256(public).hexdigest()[:8]
 
 
-def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged: bool = False) -> None:
-    """Note whose journal this is. Once: a journal that belongs to another server is refused. `exchanged`: the worker has another key from now on."""
+def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged: bool = False) -> bool:
+    """Note whose journal this is, or give False when that is there. A journal that belongs to another server is refused. `exchanged`: the worker has another key from now on."""
     mine = {"id": about["server"], "environment": about["environment"], "key": key}
 
     def why(known: list[dict]) -> str:
@@ -55,6 +55,7 @@ def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged:
         return "there" if was == mine else "This journal belongs to another server, or to another key of the worker"
     if (said := journal.add(SERVER, 0, why, **mine, by=by)) not in ("", "there"):
         raise DexraflowError("DX102", said, fix="Look at DEXRAFLOW_JOURNAL, DEXRAFLOW_WORKER_PUB and the address of the database: one of them is for another server.")
+    return not said
 
 
 def _marker(notes: list[dict]) -> int:

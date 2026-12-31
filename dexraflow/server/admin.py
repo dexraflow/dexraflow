@@ -229,6 +229,9 @@ class Admin:
     def remove_customer(self, tenant: int, name: str) -> bool:
         """Every row of theirs, for ever. `name` has to be theirs, letter by letter: a number is mistyped quickly. Did they have a login at HubSpot? It is not
         withdrawn there: only the worker can open it."""
+        if not self._do("select 1 from tenants where id=%s", (tenant,)) and self._journal:         # the answer to the last try can have been lost
+            if gone := next((e for e in reversed(self._journal.entries(tenant)) if e["what"] == CUSTOMER_REMOVED), None):
+                return bool(gone.get("login"))
         if self._there("select name from tenants where id=%s", (tenant,), "customer") != name:
             raise DexraflowError("DX602", f"Customer {tenant} has another name", "Nothing was deleted.")
         self._read(tenant)
@@ -245,13 +248,13 @@ class Admin:
                 login = q.fetchone() is not None
                 remove(do, tenant)
                 noting = True                   # last: a deletion that failed would leave the note, and `restored` would do it
-                self._note(tenant, CUSTOMER_REMOVED)
+                self._note(tenant, CUSTOMER_REMOVED, **({"login": True} if login else {}))
             return login
         except (DexraflowError, psycopg2.Error) as e:
-            if not noting:
+            if not noting or getattr(e, "nothing_noted", False):
                 raise
             raise DexraflowError("DX502", f"The removal of customer {tenant} did not come to its end: {type(e).__name__ if isinstance(e, psycopg2.Error) else mask(e)}",
-                                 fix="Run this again, until it ends without an error. The customer is probably still there, but the removal can be in the journal already, and then the next `restored` deletes them.") from e
+                                 fix="Run this again, until it ends without an error. The removal can be in the journal already, and then the next `restored` deletes a customer who is still there.") from e
 
     def listed(self, file: Path | S3File, tenant: int, person: int, key: str | None) -> None:
         """The worker's own list, with a line in the audit log. When the list cannot be changed there is no such line."""
@@ -535,7 +538,8 @@ def _alone(a: argparse.Namespace, out: Callable[[str], None], owner: str, schema
         new = db.upgrade(owner, schema, environment)
         if a.new_worker_key:
             admin.other_kms_key(key)
-        introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key)
+        if not introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key) and a.new_worker_key:
+            raise DexraflowError("DX102", "The journal names this key of the worker already", fix="Set DEXRAFLOW_WORKER_PUB to the new worker.pub, and run this again. If that is the new one, this was done before: go on.")
         out("The database is now at this version." if new else "The database was at this version already.")
     elif a.what == "restored":
         said = restored(owner, _need("DEXRAFLOW_WORKER_DSN"), schema, journal, _listed(open_file(_need("DEXRAFLOW_APPROVERS"))), admin.who, _copied())
@@ -582,7 +586,7 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
             said = one.forget(a.contact)
         out(f"Removed everything about contact {a.contact} from {said['rows']} records. Remove them from HubSpot and from the executions of n8n too: what is there can be read again.")
         if said["left"]:
-            out(f"Not from {', '.join(said['left'])}: " + ("it waits, because the customer is paused. Resume them, or have the job stopped, and run this again. If it runs, wait some minutes."
+            out(f"Not from {', '.join(said['left'])}: " + ("that waits, because the customer is paused. Resume them, and run this again after some minutes. A job can also be stopped."
                                                             if said["paused"] else "a worker is at it, or soon will be. Run this again in some minutes."))
             return 1
     elif a.what == "daily":

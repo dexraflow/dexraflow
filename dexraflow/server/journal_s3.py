@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 
 from ..errors import DexraflowError
 from ..util import utcnow
-from .approvals import SERVER, Journal, _each, _unusable
+from .approvals import SERVER, Journal, _each, _not_noted, _unusable
 
 WAIT = 8.0                               # seconds for one note or one look, with every try. A request may leave 20 s after the last look at the services
 SAY_EVERY = 10.0                         # seconds between two words that a long journal is still being read
@@ -29,7 +29,7 @@ TOGETHER = 32                            # notes that are read at the same time
 BEING_READ = "being_read"
 PORTION = 500                            # of so many at a time something is kept, when there is not enough time for all
 TAKEN = (409, 412)                       # somebody has the number, or is taking it now
-Step = Callable[[int, int], None]        # told how many notes of how many were read. (0, 0) when it begins
+Step = Callable[[int, int], None]        # told how many notes of how many were read. (0, 0) when it begins, (0, -1) when it is through
 
 
 def client() -> Any:
@@ -63,11 +63,11 @@ def slowly(say: Callable[[str], None]) -> Step:
     def step(n: int, of: int) -> None:
         nonlocal said, last
         now, before, last = time.monotonic(), last, time.monotonic()
-        if not of and now - before > 1:         # there was other work in between
+        if of == 0 and now - before > 1:        # there was other work in between
             said = now
         if now - said < SAY_EVERY:
             return
-        say("The journal of approvals is still being read" + (f": {n} of {of} notes" if of else ""))
+        say("The journal of approvals is still being read" + (f": {n} of {of} notes" if of > 0 else ""))
         said = now
     return step
 
@@ -129,7 +129,7 @@ class S3Journal:
         if not (tenant == 0 and notes[0]["what"] == SERVER):
             self._check()
         self._first(tenant)                     # before the time for the note itself begins
-        mine, end, pause = uuid.uuid4().hex, time.monotonic() + WAIT, 0.02
+        mine, end, pause, sent = uuid.uuid4().hex, time.monotonic() + WAIT, 0.02, False
         body = json.dumps({"id": mine, "at": self._clock().isoformat(), "tenant": tenant, "notes": notes}).encode("ascii")
         while True:
             n, known = self._look(tenant, end)
@@ -140,8 +140,10 @@ class S3Journal:
             try:
                 said = self._s3.put_object(Bucket=self._bucket, Key=self._key(tenant, n + 1), Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", ContentType="application/json")
             except Exception as e:              # noqa: BLE001  boto3 has many kinds, and only what S3 answered counts
-                if _status(e) not in TAKEN and not _unclear(e) or time.monotonic() > end:
-                    raise _unusable(f"The journal of approvals cannot be written ({_status(e) or type(e).__name__})") from e
+                no = _status(e) not in TAKEN and not _unclear(e)
+                sent = sent or _unclear(e)      # it can have been done all the same
+                if no or time.monotonic() > end:
+                    raise (_unusable if sent else _not_noted)(f"The journal of approvals cannot be written ({_status(e) or type(e).__name__})") from e
                 if _status(e) != 412:           # then the number is read. When nobody has it, the same note is sent again for the same number
                     time.sleep(pause)
                     pause = min(pause * 2, 0.5)
@@ -186,7 +188,6 @@ class S3Journal:
         with self._lock:
             known = tenant in self._seen and self._seen[tenant].whole > float("-inf")
         if self.step and not known:
-            self.step(0, 0)
             self._look(tenant, None)
 
     def _ask(self, call: Callable[..., Any], end: float | None, **kw: Any) -> Any:
@@ -203,6 +204,14 @@ class S3Journal:
 
     def _look(self, tenant: int, end: float | None) -> tuple[int, list[dict]]:
         """How many objects there are now, and their notes. Without `end` it goes on for as long as each question is answered."""
+        if self.step:
+            self.step(0, 0)
+        out = self._looked(tenant, end)
+        if self.step:
+            self.step(0, -1)
+        return out
+
+    def _looked(self, tenant: int, end: float | None) -> tuple[int, list[dict]]:
         with self._lock:
             seen = self._seen.setdefault(tenant, _Seen())
             n, started = len(seen.versions), time.monotonic()
@@ -212,7 +221,7 @@ class S3Journal:
         if len(rows) < n - first + 1 or [x for x, _ in rows] != list(range(first, first + len(rows))):
             raise _unusable("The journal of approvals became shorter, or has a hole")
         if not rows and tenant:                 # nothing was ever noted, or the whole folder is gone
-            self._look(0, end)
+            self._looked(0, end)
         new = [(x, v) for x, v in rows if x > n]
         out = self._merge(tenant, {x: (v, None) for x, v in rows if x <= n})
         for i in range(0, len(new), PORTION):
@@ -225,7 +234,7 @@ class S3Journal:
             else:
                 bodies = [self._read(tenant, *some[0], end)]
             out = self._merge(tenant, {x: (v, b) for (x, v), b in zip(some, bodies)})
-            if self.step:
+            if self.step and end is None:       # what is asked later is short
                 self.step(n + i + len(some), n + len(new))
         if whole:
             with self._lock:
@@ -262,7 +271,7 @@ class S3Journal:
                 out.append((int(name), self._version(v)))
             if not page.get("IsTruncated"):
                 return out
-            if self.step:                       # only their names yet
+            if self.step and end is None:       # only their names yet
                 self.step(0, len(out))
             more = {"KeyMarker": page["NextKeyMarker"], **({"VersionIdMarker": page["NextVersionIdMarker"]} if page.get("NextVersionIdMarker") else {})}
 

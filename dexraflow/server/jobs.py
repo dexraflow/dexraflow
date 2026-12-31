@@ -90,6 +90,11 @@ class Jobs:
         """Does a worker apply something for this customer now, or close it?"""
         return bool(self._one("select 1 from jobs where kind in (?,?) and status=? and lease_until > clock_timestamp()", (APPLY, CLOSE, RUNNING)))
 
+    def waits(self, kind: str, request: dict) -> int | None:
+        """The job that was asked for the same and that nobody took yet."""
+        r = self._one("select id from jobs where kind=? and status=? and request=? order by id limit 1", (kind, QUEUED, json.dumps(request)))
+        return r[0] if r else None
+
     def known(self, key: str) -> bool:
         return bool(self._one("select 1 from jobs where idempotency_key=?", (key,)))
 
@@ -179,7 +184,13 @@ class Jobs:
             # The database only chooses which results can name them. It cannot open one that holds a NUL, which any form in front of n8n lets through.
             rows = [(json.loads(r[1]), r[0], r[2]) for r in self._c.execute("select id, request, case when strpos(result, ?) > 0 then result end "
                     "from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)", (contact,)).fetchall()]
-        named = lambda result: any(isinstance(x, dict) and str(x.get("contact")) == contact for x in json.loads(result).get("leads") or [])      # noqa: E731
+
+        def named(result: str) -> bool:
+            said = json.loads(result)
+            leads = said.get("leads") or [] if isinstance(said, dict) else None
+            if not isinstance(leads, list):     # nothing here stores such a thing. The digits are in it, so it goes too
+                return True
+            return any(isinstance(x, dict) and str(x.get("contact")) == contact for x in leads)
         rows = [(request, job) for request, job, result in rows if request.get("execution") in executions or request.get("target") in targets or result and named(result)]
         for request, job in rows:
             request.pop("why", None)

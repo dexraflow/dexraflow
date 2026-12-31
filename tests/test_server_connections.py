@@ -331,7 +331,8 @@ def test_one_key_of_the_key_service_is_not_exchanged_for_another(w, key_service,
     monkeypatch.delenv("DEXRAFLOW_KMS_KEY")                  # and back to a file: that opens nothing of it either
     assert command("upgrade", "--new-worker-key")[0] == 2 and w.journal.read_text() == before
     monkeypatch.setenv("DEXRAFLOW_KMS_KEY", FIRST)
-    assert command("upgrade", "--new-worker-key")[0] == 0 and command("reseal", c.tenant) == (0, "Locked 0 connections with the key that counts now.")
+    assert command("upgrade", "--new-worker-key")[0] == 2     # that one counts already
+    assert command("upgrade")[0] == 0 and command("reseal", c.tenant) == (0, "Locked 0 connections with the key that counts now.")
 
 
 def test_a_login_that_waits_for_a_yes_counts_as_locked_with_the_old_key(w, key_service, monkeypatch):

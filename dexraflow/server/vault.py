@@ -90,6 +90,7 @@ def public_half(private: bytes) -> bytes:
 
 def make_key(folder: Path) -> None:
     """`worker.key` for the worker alone, and `worker.pub` for the API."""
+    folder.mkdir(mode=0o700, exist_ok=True)
     private = X25519PrivateKey.generate()
     fd = os.open(folder / "worker.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:

@@ -62,9 +62,9 @@ class Upkeep:
         request = {"target": f"RP-{plan}", "why": why}
         if self.jobs.applying():
             return False
-        job = self.jobs.add(CLOSE, request, self.who)[0]["id"]
+        job = self.jobs.waits(CLOSE, request) or self.jobs.add(CLOSE, request, self.who)[0]["id"]
         if (number := self.jobs.take(job, me())) is None:
-            return False                         # a worker was faster, and does the same
+            return False                         # a worker was faster and does the same, or one that died applied something. Then this job waits for the next worker
         with closing(Jobs(self.connect)) as mine, Lease(mine, job, number), closing(PostgresLedger(self.connect, self.clock, (job, number))) as ledger:
             nothing: Any = None
             RecoveryEngine(nothing, nothing, ledger, clock=self.clock).reject(plan, self.who, why, cancel=True)
@@ -96,7 +96,7 @@ class Upkeep:
         rows, executions, targets = self.ledger.forget(contact)
         rows += self.jobs.forget(contact, executions, targets)
         self.store.note(self.who, "forgot", f"contact {contact}")
-        return {"rows": rows, "closed": done, "left": left + [f"job {n}" for n in looking], "paused": bool(looking) and self.store.paused()}
+        return {"rows": rows, "closed": done, "left": left + [f"job {n}" for n in looking], "paused": bool(left or looking) and self.store.paused()}
 
 
 def customers(dsn: str, schema: str) -> list[int]:

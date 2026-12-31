@@ -8,7 +8,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
 from batch_world import lead  # noqa: E402
-from made_up_s3 import MadeUpS3  # noqa: E402
+from made_up_s3 import MadeUpS3, S3Error  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld, ssh_key  # noqa: E402
 
@@ -443,7 +443,6 @@ def test_a_removal_that_failed_is_not_repeated_after_a_restore(w, monkeypatch):
 
 def test_a_removal_that_was_noted_and_not_done_says_so(w, monkeypatch, capsys):
     """S3 takes the note, its answer is lost, and S3 is away for the next seconds."""
-    from made_up_s3 import S3Error
     w.environment(monkeypatch)
     c, s3 = w.ready(), in_s3(w, monkeypatch)
     monkeypatch.setattr(S, "WAIT", 0.3)
@@ -456,8 +455,61 @@ def test_a_removal_that_was_noted_and_not_done_says_so(w, monkeypatch, capsys):
     monkeypatch.setattr(s3, "put_object", lost)
     assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
     said = capsys.readouterr().err
-    assert "Nothing was written" not in said and "the next `restored` deletes them" in said and "Run this again" in said
+    assert "Nothing was written" not in said and "the next `restored` deletes a customer who is still there" in said and "Run this again" in said
     assert c.admin.call("GET", "/v1/me").status_code == 200
     s3.trouble["list"] = []
     monkeypatch.setattr(s3, "put_object", put)
     assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 0 and w.pg.sql("select 1 from tenants") == []
+
+
+class NoAnswer(psycopg2.extensions.connection):
+    """The commit is done, or not, and its answer is lost."""
+    done = True
+
+    def __exit__(self, kind, value, trace):
+        if kind is None:
+            self.commit() if NoAnswer.done else self.rollback()
+            raise psycopg2.OperationalError("made up: no answer to the commit")
+        return super().__exit__(kind, value, trace)
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_a_removal_whose_answer_was_lost_can_be_run_again(w, monkeypatch, capsys, done):
+    w.environment(monkeypatch)
+    c, said, read = w.ready(), [], A.Admin._read
+    w.pg.sql("update connections set kind='oauth' where service='hubspot'")
+    monkeypatch.setattr(NoAnswer, "done", done)
+    with monkeypatch.context() as m:
+        m.setattr(A.Admin, "_read", lambda self, t: (read(self, t), m.setattr(db, "open_to", lambda dsn: psycopg2.connect(dsn, connection_factory=NoAnswer))))
+        assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], said.append) == 2 and said == []
+    assert "Run this again" in capsys.readouterr().err and (w.pg.sql("select 1 from tenants") == []) == done
+    for _ in range(2):                                      # and once more does no harm
+        said.clear()
+        assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], said.append) == 0
+        assert A.LOGIN_LEFT in said[-1] and w.pg.sql("select 1 from tenants") == []
+    assert A.main(["remove-customer", str(c.tenant + 1), "--yes-delete", "Made-up customer"], print) == 2      # somebody who never was
+
+
+@pytest.mark.parametrize("where", ["S3", "a file"])
+def test_a_clear_no_of_the_journal_leaves_nothing_open(w, monkeypatch, capsys, where):
+    w.environment(monkeypatch)
+    c = w.ready()
+    if where == "S3":
+        in_s3(w, monkeypatch).trouble["put"] = [S3Error(403, "AccessDenied")]
+    else:
+        w.journal.chmod(0o400)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
+    w.journal.chmod(0o600)
+    said = capsys.readouterr().err
+    assert "Nothing was written" in said and "can be in the journal" not in said and c.admin.call("GET", "/v1/me").status_code == 200
+
+
+def test_the_workers_key_is_not_exchanged_for_itself(w, monkeypatch, capsys, tmp_path):
+    """The setting still names the old one: that must not look as if it were done."""
+    from dexraflow.server.vault import make_key
+    w.environment(monkeypatch)
+    w.ready()
+    assert A.main(["upgrade", "--new-worker-key"], print) == 2 and "names this key of the worker already" in capsys.readouterr().err
+    make_key(tmp_path / "new")                              # it makes the folder
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(tmp_path / "new" / "worker.pub"))
+    assert A.main(["upgrade", "--new-worker-key"], print) == 0

@@ -9,7 +9,7 @@ pytest.importorskip("fastapi")
 import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
-from server_world import ISSUER, ServerWorld  # noqa: E402
+from server_world import ISSUER, ServerWorld, ssh_key  # noqa: E402
 
 from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
@@ -66,6 +66,31 @@ def waits(w, job, **more):
         return job.wait(timeout=60, **more)
     finally:
         t.join()
+
+
+def test_the_command_that_the_console_shows_finds_the_key_of_the_guide(w, monkeypatch, tmp_path):
+    """docs/recovery/onboarding.md makes ~/.ssh/dexraflow_approver, and the approver can have a key for other things too."""
+    c = w.ready(edit=("approval_expiry_minutes: 30", "approval_expiry_minutes: 120"))
+    w.work()
+    c.gtm.batch(2, fails=(2,))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ssh = tmp_path / "home" / ".ssh"
+    ssh.mkdir(parents=True)
+    ssh_key(ssh, "id_ed25519").rename(ssh / "id_ed25519")
+    (ssh / "id_ed25519.key.pub").rename(ssh / "id_ed25519.pub")
+    said = []
+
+    def approve(**more):
+        return remote.approve(target, out=said.append, ask=lambda q: (said.append(q), target)[1], client=person(w, c.approver), now=w.now, **more)
+    with pytest.raises(DexraflowError, match="not one of the key"):
+        approve()
+    (ssh / "dexraflow_approver").write_bytes(c.approver.key.read_bytes())
+    (ssh / "dexraflow_approver").chmod(0o600)
+    (ssh / "dexraflow_approver.pub").write_bytes(c.approver.key.with_name(c.approver.key.name + ".pub").read_bytes())
+    said.clear()
+    assert approve() == 0 and sum("for 120 minutes" in x for x in said) == 2                 # as long as the policy says, and not 30 for everybody
+    assert w.pg.sql("select count(*) from recovery_plans where status = 'approved'")[0][0] == 2                 # one for each lead
 
 
 def test_the_example_of_the_proposal(w, c, capsys):

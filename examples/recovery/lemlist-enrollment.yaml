@@ -2,7 +2,7 @@
 # Check it with:  dexraflow recovery validate examples/recovery/lemlist-enrollment.yaml
 policy: recover_lead_enrollment
 version: 1
-mode: approval_required            # every write needs a person's yes; read_only only proposes
+mode: approval_required            # every write needs a person's yes; read_only never writes
 
 workflow:
   connector: n8n

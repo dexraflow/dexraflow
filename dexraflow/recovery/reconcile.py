@@ -59,7 +59,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
     if step.state != REPORTED_SUCCESS:
         raise Unresolved(f"the step {name!r}, which holds {ref.text()}, did not finish", c.UNSUPPORTED)
     if step.batch:
-        raise Unresolved(f"the step {name!r} handled several items, so Dexraflow cannot tell which belongs to which record", c.UNSUPPORTED)
+        raise Unresolved(f"the step {name!r} handled several items, so Dexraflow cannot tell which belongs to which record" + (". The policy takes one lead in each execution (`max_batch_size: 1`)" if policy.max_batch_size == 1 else ""), c.UNSUPPORTED)
     if not step.items:
         raise Unresolved(f"the step {name!r} produced nothing")
     here = step.items[0]
@@ -231,7 +231,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             continue
         if step.batch:
             again = step.runs > 1 and not step.several and len(step.items) <= step.runs         # one item each time: whether it was the same lead is not known
-            why = f"the step {step.name!r} ran {step.runs} times, for one lead again or for several. A person has to look" if again else f"the step {step.name!r} handled several items. A partly finished batch needs a person"
+            why = f"the step {step.name!r} ran {step.runs} times, for one lead again or for several. A person has to look" if again else f"the step {step.name!r} handled several items. A partly finished batch needs a person" + (". The policy takes one lead in each execution (`max_batch_size: 1`)" if policy.max_batch_size == 1 else "")
             out.findings.append(finding(kind, UNKNOWN, why, c.UNSUPPORTED))
             continue
         try:

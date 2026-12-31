@@ -160,10 +160,10 @@ Nobody can approve in the browser. The page shows the command. The approver runs
 ```
 pip install "git+https://github.com/dexraflow/dexraflow.git"
 dexraflow login --server https://api.example.com
-dexraflow recovery approve RB-7 --remote --signing-key ~/.ssh/dexraflow_approver
+dexraflow recovery approve RB-7 --remote
 ```
 
-It shows the same changes again and asks. The key of the approver signs exactly this plan, for this server and this customer. An approval ends after the minutes that the policy names under `approval_expiry_minutes`, 30 when it names none. When anything changed since, the plan is not applied, and a new one is needed.
+It shows the same changes again and asks. It signs with `~/.ssh/dexraflow_approver` from step 3. When your key is somewhere else, add `--signing-key` and its place. The key signs exactly this plan, for this server and this customer. An approval ends after the minutes that the policy names under `approval_expiry_minutes`, 30 when it names none. When anything changed since, the plan is not applied, and a new one is needed.
 
 Then an operator presses **Apply what was approved**. Right before each lead everything is read again. **A finished job does not mean that every lead is recovered**: look at *How the leads stand*.
 

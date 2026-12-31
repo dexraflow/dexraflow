@@ -442,7 +442,7 @@ function editPolicy(text, before) {
     const mine = read(), said = await check();
     if (!said.ok) return;
     const other = !before || said.name !== before.name;
-    if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow, and proposes plans. It writes nothing without an approval."),
+    if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow. With ", code("mode: read_only"), " it only says what it finds, and otherwise it proposes plans. It writes nothing without an approval."),
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
       said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
     storing.add(key);
@@ -616,7 +616,7 @@ const FOUND = {NOT_EXECUTED: "did not run", EXECUTION_REPORTED_SUCCESS: "says it
 // -- people and keys
 const ROLES = {viewer: "Read everything in this project", operator: "Look at executions, make plans, and apply what a person approved", events: "Only say that an execution ended"};
 async function keys() {
-  const people = rows(await ask("/v1/people"), "people"), mine = [section("People", table("People", ["Name", "Roles"], people.map((x) => [[val(x.name), x.off_at && [" ", badge(["turned off", ""])]], [(x.roles || []).join(", ") || "none", x.signing_key === false && !x.off_at && (x.roles || []).includes("approver") && [" ", badge(["no signing key yet, so cannot approve", "look"])]]])), note("Whoever runs this server adds people and changes their roles."))];
+  const people = rows(await ask("/v1/people"), "people"), mine = [section("People", table("People", ["Name", "Roles"], people.map((x) => [[val(x.name), x.off_at && [" ", badge(["turned off", ""])]], [(x.roles || []).join(", ") || "none", x.signing_key === false && !x.off_at && (x.roles || []).includes("approver") && [" ", badge(["no signing key yet, so cannot approve", "look"])]]])), note("Whoever runs this server adds people and changes their roles. This project has the number ", code(String(me.project.customer)), " there."))];
   if (!may("admin")) return [...mine, section("API keys", only("admin", "see and make API keys"))];
   const said = await ask("/v1/keys"), once = h("div"), own = (r) => h("label", {class: "check"}, h("input", {type: "checkbox", name: "role", value: r, checked: r === "viewer"}), h("span", null, h("b", null, r), " ", ROLES[r]));
   return [...mine, section("API keys", p("A program uses a key. It never can approve, and never can do more than you."), me.api && p("Programs use the address ", code(me.api), " and not that of this page."), once,

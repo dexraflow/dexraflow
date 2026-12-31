@@ -70,17 +70,17 @@ class App:
     client_id: str
     secret: str = field(repr=False)
     session: Callable[[], Any] = http.Session       # for tests: a made-up HubSpot
+    wait: float = http.MAX_WAIT                     # seconds before it is asked again, at most, whatever HubSpot says. In the API somebody waits for the answer
 
     def _post(self, where: str, form: dict[str, str]) -> dict:
         hide(self.secret)
         s = self.session()
         return self._answer(lambda: s.post(TOKEN + where, data={**form, "client_id": self.client_id, "client_secret": self.secret}, timeout=(http.CONNECT, 10), allow_redirects=False))
 
-    @staticmethod
-    def _answer(ask: Callable[[], Any]) -> dict:
+    def _answer(self, ask: Callable[[], Any]) -> dict:
         """Asked again only when HubSpot clearly did nothing. What it said is not told: the text of an error can repeat what was sent."""
         try:
-            r = http.send(ask, repeatable=False, attempts=3)
+            r = http.send(ask, repeatable=False, attempts=3, most=self.wait)
         except http.Unreachable as e:
             raise DexraflowError("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
         except OSError as e:                    # what `requests` raises, when an answer breaks off

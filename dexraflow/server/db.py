@@ -101,7 +101,9 @@ create table recovery_events (
 create index events_of on recovery_events (tenant, plan_id);
 create index events_named on recovery_events (tenant, event);
 
--- Numbers that a customer sees are counted for that customer alone. Otherwise they would tell how much the others do.
+-- The numbers of policies, jobs, attempts and events are counted for each customer alone. Otherwise they would tell how much the others do.
+-- Those of customers, people and API keys are counted over the whole server, so they tell how many of these there are in all, and nothing else.
+-- They stay that way: a number of somebody who was turned off, or that a journal names, is never given to somebody else.
 -- Whoever adds a row holds the customer's turn, so no number is given twice.
 create function own_number() returns trigger language plpgsql set search_path = {{schema}}, pg_temp as $$
 begin

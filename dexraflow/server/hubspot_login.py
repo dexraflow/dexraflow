@@ -8,8 +8,9 @@ is shown is that admin, in that session. Until then it waits in `pending_connect
 import hashlib
 import re
 import secrets
-from contextlib import closing
-from typing import Annotated, Any
+import threading
+from contextlib import closing, contextmanager
+from typing import Annotated, Any, Iterator
 from urllib.parse import urlencode
 
 from fastapi import Depends, Request
@@ -25,6 +26,7 @@ from .tokens import AUTHORIZE, SCOPES
 
 BACK, AFTER = "/connect/hubspot/callback", "/console/#connections"
 MINUTES, WAITS = 10, 30                 # for the login at HubSpot, and then for saying yes
+AT_ONCE = 2                             # so many that come back may wait for HubSpot. With those that wait for the login service (`web.EXCHANGES`) there is still a place for others (`web.AT_ONCE`)
 
 
 class Yes(BaseModel):
@@ -44,6 +46,7 @@ def add(p: Any) -> None:
     """The endpoints of this module. `p` is `api.Parts`."""
     from .api import not_there
     s, app = p.settings, p.app
+    places = threading.BoundedSemaphore(AT_ONCE)
     cookie = "dexraflow-hubspot" if s.local else "__Host-dexraflow-hubspot"
 
     def session_of(request: Request) -> str:
@@ -74,7 +77,18 @@ def add(p: Any) -> None:
                     return int(found[0]), int(found[1]), str(found[2])
         raise _over()
 
+    @contextmanager
+    def place() -> Iterator[None]:
+        """Taken before the login is looked up, which uses it up: so whoever finds no place can load the same page again."""
+        if not places.acquire(blocking=False):
+            raise DexraflowError("DX401", "Too many people are connecting HubSpot at the moment", fix="Wait a few seconds, and load this page again.", reason="too_many_requests")
+        try:
+            yield
+        finally:
+            places.release()
+
     @app.get(BACK, include_in_schema=False)
+    @place()
     def back(request: Request) -> RedirectResponse:
         """HubSpot sends the browser here. Whoever opens this address proves nothing by it, so what counts is what was stored when the login was begun."""
         asked = request.query_params

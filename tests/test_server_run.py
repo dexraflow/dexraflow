@@ -93,7 +93,7 @@ def test_uvicorn_gets_its_limits_and_believes_nobody(monkeypatch, tmp_path):
     assert run.api(8710, False) == 0
     app, kw = seen[0]
     assert kw["proxy_headers"] is False and kw["access_log"] is False and kw["server_header"] is False and kw["ws"] == "none" and kw["host"] == "0.0.0.0"
-    assert kw["limit_concurrency"] == 300 and 60 < kw["timeout_keep_alive"] < 120 and 20 < kw["timeout_graceful_shutdown"] < 100
+    assert kw["limit_concurrency"] == 900 and 60 < kw["timeout_keep_alive"] < 120 and 20 < kw["timeout_graceful_shutdown"] < 100
     assert isinstance(app, run.Named) and app.hosts == {"dexraflow.example.com", "dexraflow.example.com:443"}
     assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:8712"
     given(monkeypatch, worker_key=str(tmp_path / "worker.key"))
@@ -121,6 +121,202 @@ def test_only_the_public_name_is_answered():
     for hosts in ((), (b"evil.example.com", b"dexraflow.example.com"), (b"dexraflow.example.com", b"evil.example.com")):        # two names: whoever stands in front may have read the other one
         assert _status(run.Named(app, frozenset({"dexraflow.example.com"})), hosts) == 421
     assert _status(run.Named(app, frozenset({"dexraflow.example.com"})), (b"dexraflow.example.com",)) == 200
+
+
+def test_an_api_for_others_does_not_start_without_its_way_out(monkeypatch, tmp_path):
+    """Otherwise it would ask the login service and HubSpot directly, and nobody would notice. One that has neither asks nobody."""
+    began = settings_of_the_api(monkeypatch, tmp_path)
+    for more in ({"login_issuer": ISSUER, "login_audience": AUDIENCE}, {"hubspot_client_id": "made-up", "hubspot_client_secret": "made-up-secret-of-the-app"}):
+        with monkeypatch.context() as m:
+            given(m, **more)
+            with pytest.raises(DexraflowError, match="DEXRAFLOW_EGRESS is not set"):
+                run.api(8710, False)
+            assert not began
+            given(m, environment="local")
+            assert run.api(8710, True) == 0 and began.pop()         # on one's own computer there is none
+            given(m, environment="production", egress="http://127.0.0.1:8712")
+            assert run.api(8710, False) == 0 and began.pop() and os.environ["HTTPS_PROXY"] == "http://127.0.0.1:8712"
+    for name in ("HTTPS_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name)
+    assert run.api(8710, False) == 0 and began.pop() and "HTTPS_PROXY" not in os.environ
+
+
+def settings_of_the_api(monkeypatch, folder, dsn="host=/nowhere", schema="public"):
+    """`run.api` can be called after this. What it would start is in the list that this gives back."""
+    import uvicorn
+    make_key(folder)
+    (folder / "journal").touch()
+    for name in ("TEST_ACCOUNTS", "LOGIN_ISSUER", "HUBSPOT_CLIENT_ID", "HUBSPOT_CLIENT_SECRET", "CONSOLE_CLIENT_ID", "CONSOLE_CLIENT_SECRET"):
+        monkeypatch.delenv(f"DEXRAFLOW_{name}", raising=False)
+    given(monkeypatch, environment="production", api_dsn=dsn, server_schema=schema, worker_pub=str(folder / "worker.pub"), journal=str(folder / "journal"))
+    began = []
+    monkeypatch.setattr(run, "_logs", lambda: None)
+    monkeypatch.setattr(run.Guard, "start", lambda self: ("made-up", "production"))
+    monkeypatch.setattr(run.Guard, "__call__", lambda self: "")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: began.append((app, kw)))
+    return began
+
+
+# ---------------------------------------------------------------- nobody can fill the connections
+def asked(app, at=None, body=(), headers=()):
+    """The status and the headers of one answer, asked without a server. `at`: the other end of the connection."""
+    import asyncio
+    said, parts = [], list(body)
+
+    async def receive():
+        return {"type": "http.request", "body": b"x", "more_body": parts.pop(0)}
+
+    async def send(message):
+        said.append(message)
+    asyncio.run(app({"type": "http", "path": "/x", "method": "GET", "headers": list(headers), "client": at}, receive, send))
+    return said[0]["status"], (b"connection", b"close") in said[0]["headers"]
+
+
+def test_a_connection_is_closed_when_the_request_did_not_arrive_or_too_many_rest(monkeypatch):
+    reads, now = [0], [1000.0]
+    monkeypatch.setattr(run, "time", type("Time", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    async def app(scope, receive, send):
+        for _ in range(reads[0]):
+            await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+    front, sends = run.Named(app, None), [(b"content-length", b"2")]
+    for headers, read, closes in (([], 0, False), ([(b"content-length", b"0")], 0, False), (sends, 0, True), (sends, 1, True), (sends, 2, False), ([(b"transfer-encoding", b"chunked")], 1, True)):
+        reads[0] = read
+        assert asked(front, ("192.0.2.1", 1), [True, False], headers) == (200, closes), (headers, read)
+    reads[0] = 0
+    assert [asked(front, ("192.0.2.2", i))[1] for i in range(run.MOST_RESTING + 5)] == [False] * run.MOST_RESTING + [True] * 5
+    assert asked(front, ("192.0.2.2", 0)) == (200, False)           # it does not rest any more when it is used again
+    now[0] += run.KEEP_ALIVE + 1
+    assert asked(front, ("192.0.2.3", 1)) == (200, False) and len(front._resting) == 1
+
+
+class Live:
+    """What `run.api` would start, with the same settings, at another port."""
+
+    def __init__(self, app, kw):
+        import uvicorn
+        self.socket = socket.create_server(("127.0.0.1", 0), backlog=1000)
+        self.port, self.server, self.held = self.socket.getsockname()[1], uvicorn.Server(uvicorn.Config(app, **{**kw, "port": 0})), []
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
+        self.thread.start()
+
+    def send(self, head, wait=10):
+        """Open a connection, and send what comes before the end of a request's headers."""
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=wait)
+        self.held.append(c)
+        c.sendall(f"{head}\r\nHost: dexraflow.example.com\r\n".encode() + b"\r\n")
+        return c
+
+    def ask(self, path, key=""):
+        """The status. The connection is closed afterwards."""
+        with self.send(f"GET {path} HTTP/1.1\r\nConnection: close" + (f"\r\nAuthorization: Bearer {key}" if key else "")) as c:
+            return c.recv(100)[9:12].decode()
+
+    def open(self):
+        return len(self.server.server_state.connections)
+
+    def release(self):
+        while self.held:
+            self.held.pop().close()
+
+    def close(self):
+        self.release()
+        self.server.should_exit = self.server.force_exit = True
+        self.thread.join(10)
+        self.socket.close()
+
+
+def until(done, seconds=10):
+    end = time.monotonic() + seconds
+    while not done() and time.monotonic() < end:
+        time.sleep(0.02)
+    return done()
+
+
+@pytest.fixture
+def many_files():
+    """Both ends of each connection are in this process."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    most = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+    if soft != resource.RLIM_INFINITY and soft < most:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (most, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+BEHIND = pytest.mark.parametrize("proxies, rests", [("", run.KEEP_ALIVE_HERE), ("127.0.0.1/32", run.KEEP_ALIVE)])
+
+
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+@BEHIND
+def test_neither_a_customer_nor_a_stranger_can_fill_the_connections(monkeypatch, tmp_path, many_files, proxies, rests):
+    """Requests whose end never comes, more than the API takes at all: with one key, and without any. Another customer and the load balancer notice nothing."""
+    from dexraflow.server import web
+    pg = Server()
+    try:
+        a = admin.Admin(pg.owner, pg.schema)
+        keys = [a.add_key(t, a.add_person(t, ISSUER, f"al-{t}", "Al Invented", ["viewer"]), "a program", ["viewer"]) for t in (pg.tenant(), pg.tenant("Another customer"))]
+        began = settings_of_the_api(monkeypatch, tmp_path, pg.api, pg.schema)
+        given(monkeypatch, public_url=PUBLIC, proxies=proxies)
+        assert run.api(8710, False) == 0 and began[0][1]["timeout_keep_alive"] == rests
+        live = Live(*began[0])
+        try:
+            assert [live.ask("/v1/me", k) for k in keys] == ["200", "200"]
+            for path, key in (("/v1/recovery/inspect", keys[0]), ("/healthz", ""), ("/nowhere", "")):
+                for _ in range(run.MOST_REQUESTS + 30):
+                    live.send(f"POST {path} HTTP/1.1\r\nContent-Length: 1000" + (f"\r\nAuthorization: Bearer {key}" if key else ""))
+                assert until(lambda: live.open() <= web.HERE), (path, live.open())
+                assert [live.ask("/v1/me", keys[1]), live.ask("/healthz")] == ["200", "200"], path
+                live.release()
+                assert until(lambda: live.open() == 0)
+        finally:
+            live.close()
+    finally:
+        pg.drop()
+
+
+@BEHIND
+def test_in_a_flood_the_health_check_still_gets_its_answer(monkeypatch, tmp_path, many_files, proxies, rests):
+    """Otherwise the load balancer would have the API replaced, together with every request on its way."""
+    import asyncio
+    began = settings_of_the_api(monkeypatch, tmp_path)
+    given(monkeypatch, public_url=PUBLIC, proxies=proxies)
+    assert run.api(8710, False) == 0
+    front, kw = began[0]
+    inside, end = [], threading.Event()
+
+    async def slow(scope, receive, send):
+        assert scope["type"] == "http"
+        inside.append(1)
+        while scope["path"] != "/healthz" and not end.is_set():
+            await asyncio.sleep(0.02)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"0")]})
+        await send({"type": "http.response.body", "body": b""})
+    live = Live(run.Named(slow, front.hosts), kw)
+    try:
+        taken = [live.send("GET /x HTTP/1.1") for _ in range(run.MOST_REQUESTS)]
+        assert until(lambda: len(inside) == run.MOST_REQUESTS)
+        for _ in range(30):
+            with live.send("GET /x HTTP/1.1") as c, c.makefile("rb") as f:
+                said = f.read()                 # to its end: the connection is closed
+            assert said.startswith(b"HTTP/1.1 503 ") and b"\r\nretry-after: " in said and json.loads(said.split(b"\r\n\r\n")[1])["retryable"]
+        assert [live.ask("/healthz") for _ in range(5)] == ["200"] * 5
+        monkeypatch.setattr(health, "WAIT", 5)
+        assert health.check("api", live.port) == ""
+        end.set()
+        assert {c.recv(100)[9:12] for c in taken} == {b"200"}
+        assert live.ask("/x") == "200"
+    finally:
+        end.set()
+        live.close()
+
+
+def test_the_limits_fit_into_each_other():
+    from dexraflow.server import web
+    assert web.ALL_HERE + web.ALL_READS < run.MOST_REQUESTS and run.MOST_REQUESTS + run.MOST_RESTING < run.MOST_CONNECTIONS
 
 
 def _status(app, hosts):

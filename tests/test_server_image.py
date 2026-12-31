@@ -1,5 +1,9 @@
 """The server's image as it is written down. GitHub builds it and runs it (`server image` in ci.yml); what is here can be seen without Docker."""
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -64,3 +68,17 @@ def test_github_builds_it_and_pushes_nothing():
     text = " ".join(s.get("run", "") for s in mine["steps"])
     assert mine["if"] == "github.event_name == 'pull_request'" and "permissions" not in mine and "docker build" in text and "--read-only" in text and "--cap-drop ALL" in text
     assert not re.search(r"docker (push|login)|secrets\.", str(mine))
+
+
+def test_without_settings_the_api_says_what_is_missing(tmp_path):
+    """What the job looks for in the words of the program, without Docker: the same command, in an environment that holds only what the image and the job set."""
+    for name in ("fastapi", "psycopg2", "uvicorn"):
+        pytest.importorskip(name)
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]["server-image"]
+    line, = re.findall(r'^code=0; run ((?:-e \S+ )*)dexraflow-server (.+?) > out\.txt 2>&1 \|\| code=\$\?; cat out\.txt; test "\$code" -eq (\d+); grep -q "([^"]+)" out\.txt$', "\n".join(s.get("run", "") for s in job["steps"]), re.M)
+    given, command, code, words = line
+    python, *start = json.loads(re.findall(r"^ENTRYPOINT (.+)$", FILE, re.M)[-1])
+    assert python == "python"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1", "DEXRAFLOW_LOG": "off", **dict(x.split("=", 1) for x in given.replace("-e ", "").split())}
+    done = subprocess.run([sys.executable, *start, *command.split()], env=env, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    assert done.returncode == int(code) and re.search(words, done.stdout), done.stdout

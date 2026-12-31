@@ -2,6 +2,7 @@
 import logging
 import re
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -10,7 +11,9 @@ from hubspot_world import ALL, ID, SECRET, Browser, HubSpotWorld  # noqa: E402
 from server_world import Person  # noqa: E402
 
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
+from dexraflow.server import hubspot_login as H  # noqa: E402
 from dexraflow.server import tokens as T  # noqa: E402
+from dexraflow.server import web  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
 from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
@@ -187,6 +190,42 @@ def test_an_answer_that_is_not_the_documented_one_connects_nothing(w, c, b, answ
     refused(r, 503, "service_silent")
     assert SECRET not in r.text + caplog.text
     nothing_waits(w)
+
+
+def test_a_slow_hubspot_holds_only_a_few_places(w, c):
+    """Whoever comes back from there stands among those who log in. The one who finds no place has not used up the login: the same page works a moment later."""
+    come = [Browser(w, c.admin) for _ in range(H.AT_ONCE + 1)]
+    links = [w.hs.login(b.begin(), account(c)) for b in come]
+    hangs, inside = threading.Event(), threading.Semaphore(0)
+    w.hook = lambda method, url: hangs.is_set() or (inside.release(), hangs.wait(20))
+    codes, threads = [], [threading.Thread(target=lambda b=b, link=link: codes.append(b.open(link).status_code)) for b, link in zip(come[:-1], links)]
+    for t in threads:
+        t.start()
+    try:
+        assert all(inside.acquire(timeout=10) for _ in threads)
+        assert "load this page again" in refused(come[-1].open(links[-1]), 429, "too_many_requests")["fix"]
+    finally:
+        hangs.set()
+        for t in threads:
+            t.join()
+    assert codes == [303] * H.AT_ONCE and come[-1].open(links[-1]).status_code == 303
+    assert H.AT_ONCE + web.EXCHANGES < web.AT_ONCE       # when the login service is slow too
+
+
+def test_only_the_worker_waits_as_long_as_hubspot_says(w, monkeypatch):
+    """In the API somebody waits at their browser, and holds a place."""
+    from dexraflow.server import run
+    slept = []
+    monkeypatch.setattr(T.http.time, "sleep", slept.append)
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_ID", ID)
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", SECRET)
+    for app, seconds in ((run.hubspot(), [60, 60]), (run.hubspot(wait=run.HUBSPOT_WAIT), [3, 3])):
+        w.hs.faults += [("/oauth/", lambda: FakeResponse(429, {}, headers={"Retry-After": "600"}))] * 3
+        app = replace(app, session=w.app.session)      # the made-up HubSpot, with the settings of the real one
+        with pytest.raises(DexraflowError, match="limiting"):
+            app.renew("made-up-refresh-00000001")
+        assert slept == seconds
+        slept.clear()
 
 
 def test_the_account_is_asked_when_the_answer_does_not_name_it_and_never_assumed(w, c, b):

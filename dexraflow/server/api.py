@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterator, Literal
@@ -234,14 +234,16 @@ async def whole(request: Request) -> bytes:
 
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
-                  default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
+                  default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json",
+                  redirect_slashes=False)       # it would send a client to http://, together with the key in its request: this program does not see that TLS ended in front of it
     auth, door = Auth(settings.dsn, settings.schema, settings.logins, origin_of(settings.public_url, settings.local) if settings.console else ""), Door(settings.sender_a_minute, settings.senders_a_minute)
     flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
 
-    async def ready(request: Request, call: Any, wait: Door | None = None) -> Any:
+    async def ready(request: Request, call: Any, wait: Door | None = None, reading: Any = None) -> Any:
         """Read the request, and answer it. A stranger waits for a turn in between, when nothing has to be read any more."""
         try:                                    # counted while it is read: the length that is announced can be a lie
-            request._body = await asyncio.wait_for(whole(request), settings.slowest)
+            with reading or nullcontext():
+                request._body = await asyncio.wait_for(whole(request), settings.slowest)
         except asyncio.TimeoutError:
             raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
         except ClientDisconnect:                # nobody is there to read an answer, and anybody can do it: no line in the log
@@ -268,7 +270,8 @@ def create(settings: Settings) -> FastAPI:
                 if settings.too_many(tenant):
                     raise too_often()
                 request.state.counted = True
-                answer = await ready(request, call)
+                sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
+                answer = await ready(request, call, reading=door.reading(tenant) if sends else None)
             else:
                 with door.guest(who):
                     answer = await ready(request, call, door)
@@ -617,7 +620,7 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX102", "The address of n8n has characters that do not belong there", "A name with other letters has to be written in its xn-- form.", reason="not_readable") if what.service == "n8n" else \
                 DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
         if not settings.local and not for_others(what.service, address):
-            raise DexraflowError("DX102", "n8n has to be at an https:// address on the internet, at the usual port", reason="not_readable")
+            raise DexraflowError("DX102", "n8n has to be at an https:// address on the internet, at the usual port, with a name and not an IPv6 number", reason="not_readable")
         secrets = {"key": key, **({"write_key": write_key} if write_key else {})}
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")

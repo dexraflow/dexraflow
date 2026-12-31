@@ -161,7 +161,7 @@ jobs:
           run --entrypoint grep dexraflow-server -c "BEGIN CERTIFICATE" /etc/ssl/rds-global-bundle.pem
           if run --entrypoint touch dexraflow-server /opt/dexraflow/x /tmp/x; then echo "it can write into itself"; exit 1; fi
           # without settings it says what is missing, and does not start
-          code=0; run dexraflow-server api > out.txt 2>&1 || code=$?; cat out.txt; test "$code" -eq 2; grep -q "is not set" out.txt
+          code=0; run -e DEXRAFLOW_ENVIRONMENT=production dexraflow-server api > out.txt 2>&1 || code=$?; cat out.txt; test "$code" -eq 2; grep -q "is not set" out.txt
       - name: Nothing is in it that does not belong there
         run: |
           docker create --name look dexraflow-server > /dev/null && docker export look | tar -t > files.txt && docker rm look > /dev/null

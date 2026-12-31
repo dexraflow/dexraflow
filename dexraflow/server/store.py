@@ -41,7 +41,7 @@ class Store:
             return out
         except BaseException as e:
             self._c.execute("rollback")
-            if isinstance(e, psycopg2.Error) and not isinstance(e, psycopg2.errors.UniqueViolation):
+            if isinstance(e, psycopg2.Error) and not isinstance(e, (psycopg2.errors.UniqueViolation, psycopg2.errors.RaiseException)):
                 raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from e
             raise
 

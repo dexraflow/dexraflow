@@ -32,7 +32,7 @@ from ..errors import MIN_KEY, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery import policy as policies
 from ..recovery.engine import REASONS, RecoveryEngine
-from ..recovery.model import digest
+from ..recovery.model import NONE, digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
 from . import qualification
@@ -173,10 +173,7 @@ class Desk:
         return RecoveryService(lambda use: self.engine)
 
     def job(self, kind: str, request: dict, key: str | None, after: float = 0) -> dict:
-        job, new = self.jobs.add(kind, request, self.caller.label, key, self.caller.person, self.caller.key, after)
-        if new:
-            self.store.note(self.caller.label, f"job_{kind}", f"job {job['id']}")
-        return job
+        return self.jobs.add(kind, request, self.caller.label, key, self.caller.person, self.caller.key, after, audit=True)[0]
 
 
 def too_often() -> DexraflowError:
@@ -205,7 +202,7 @@ def problem(e: Any, request: Request) -> Response:
                            "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (408, 429, 503), "request_id": request.state.id}
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
-    if request.url.path in FOR_PEOPLE and "text/html" in request.headers.get("accept", ""):
+    if request.scope["path"] in FOR_PEOPLE and "text/html" in request.headers.get("accept", ""):
         return page(out, status)
     return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
 
@@ -454,6 +451,8 @@ def create(settings: Settings) -> FastAPI:
         if not waiting or target.startswith("RP-") and found["status"] == L.APPROVED:
             before = [p for p in ([found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]) if p["approval"]]
             if before and not any(p["status"] in (L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED) for p in before) and all((p["approval"].get("proof") or {}).get("statement") == what.statement for p in before):
+                if not desk.store.was_noted(who.label, "approved", target):
+                    desk.store.note(who.label, "approved", target)
                 return show(desk, target)
         out = desk.service.approve(target, who.label, said["code"], proof, until)
         desk.store.note(who.label, "approved", target)
@@ -482,11 +481,10 @@ def create(settings: Settings) -> FastAPI:
             if key is not None and desk.store.was_noted(who.label, "rejected_by_request", this):       # the answer to this very request was lost
                 return show(desk, target)
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
+        if key is None or not desk.store.was_noted(who.label, "rejected_by_request", this):        # before the plans are closed: the same request again finds nothing open, and would leave it out
+            desk.store.note(who.label, "rejected", target, *([("rejected_by_request", this)] if key is not None else []))
         for p in mine:
             end(desk, p, why, cancel=False)
-        desk.store.note(who.label, "rejected", target)
-        if key is not None:
-            desk.store.note(who.label, "rejected_by_request", this)
         job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
         confirmed(who, target, every)
         return Plain(job_view(desk, job), 202) if job else show(desk, target)
@@ -562,7 +560,9 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX602", "The look for failed executions belongs to its policy", fix="Switch the policy off to end it.", reason="belongs_to_policy")
         if found["status"] not in OVER:
             found = desk.jobs.stop(number, desk.caller.label)
-            desk.store.note(desk.caller.label, "job_cancelled", f"job {number}")
+        said = (desk.caller.label, "job_cancelled", f"job {number}")
+        if found["stop_asked"] == desk.caller.label and not desk.store.was_noted(*said):        # also when it is over by now: the line can have failed the first time
+            desk.store.note(*said)
         return job_view(desk, found)
 
     @app.post("/v1/executions/events", status_code=202, tags=["jobs"])
@@ -590,19 +590,14 @@ def create(settings: Settings) -> FastAPI:
 
     @app.post("/v1/policies", status_code=201, tags=["setup"])
     def policy_new(desk: Admin, what: NewPolicy) -> dict:
-        """A new version. It closes the open plans of the version before, and switches the look for failed executions on. With `instead_of`, the version
+        """A new version. It closes the open plans of every other version, and switches the look for failed executions on. With `instead_of`, the version
         that the text began from (0 for a new policy), it is refused when somebody stored another one or switched it off since."""
         if len(what.text.encode()) > POLICY:
             raise DexraflowError("DX602", f"A policy has at most {POLICY // 1024} KB", reason="too_large")
         if settings.too_many(desk.caller.tenant, len(what.text) / 1000):       # reading one holds up everybody on this server: about 30 ms for each KB
             raise DexraflowError("DX401", "Too many policies were sent to Dexraflow", fix="Wait a minute.", reason="too_many_requests")
-        before = desk.store.policy(policies.parse(what.text, "").name)
         found = desk.store.add_policy(what.text, desk.caller.label, what.instead_of)
-        if before and before["digest"] != found["digest"]:
-            close_open(desk, found["name"], "its policy was changed")
-        noted = (desk.caller.label, "policy_stored", f"{found['name']} version {found['version']}")
-        if not desk.store.was_noted(*noted):    # the same text sent again after a lost answer is no other version
-            desk.store.note(*noted)
+        close_open(desk, found["name"], "its policy was changed", found["digest"])     # each time: whoever sends the same again may do so because this failed
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])
@@ -618,11 +613,19 @@ def create(settings: Settings) -> FastAPI:
     def open_plans(desk: Desk, name: str) -> list[dict]:
         return [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
 
-    def close_open(desk: Desk, name: str, why: str) -> None:
-        mine = open_plans(desk, name)
-        cancelled(desk.caller, mine)
+    def close_open(desk: Desk, name: str, why: str, now: str = "") -> None:
+        """With `now`, the digest of the version that counts, its own plans stay open. The others only do not fit any more: nobody decided about their leads, so the
+        next look can propose them anew. A policy that was switched off is a decision."""
+        mine = [p for p in open_plans(desk, name) if p["body"]["policy"]["digest"] != now]
+        if mine:                                # what a try before this one noted just now covers what this one would, for as long as an approval can begin ahead of its time
+            since = settings.clock() - AHEAD
+            known = {(e.get("target"), e.get("plan")) for e in settings.journal.entries(desk.caller.tenant) if e["what"] == CANCELLED and parse_ts(e["at"]) >= since}
+            cancelled(desk.caller, [p for p in mine if (f"RP-{p['id']}", digest(p["body"])) not in known])
         for p in mine:
-            end(desk, p, why, cancel=True)
+            if now:
+                desk.engine.ledger.move(p["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), why, operations=NONE, by=desk.caller.label)
+            else:
+                end(desk, p, why, cancel=True)
 
     @app.get("/v1/connections", tags=["setup"])
     def connection_list(desk: Viewer) -> dict:
@@ -654,7 +657,6 @@ def create(settings: Settings) -> FastAPI:
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")
         desk.store.connect_service(what.service, address, account, settings.sealer.seal(desk.caller.tenant, what.service, address, secrets), desk.caller.label)
-        desk.store.note(desk.caller.label, "connected", what.service)
         return {"service": what.service, "address": address}
 
     @app.post("/v1/connections/{service}/check", status_code=202, tags=["setup"])

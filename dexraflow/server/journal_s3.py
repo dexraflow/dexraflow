@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 
 from ..errors import DexraflowError
 from ..util import utcnow
-from .approvals import SERVER, Journal, _each, _not_noted, _unknown, _unusable
+from .approvals import SERVER, Journal, _each, _not_noted, _noted, _unknown, _unusable
 
 WAIT = 8.0                               # seconds for one note or one look, with every try. A request may leave 20 s after the last look at the services
 SAY_EVERY = 10.0                         # seconds between two words that a long journal is still being read
@@ -153,7 +153,10 @@ class S3Journal:
                     time.sleep(pause)
                     pause = min(pause * 2, 0.5)
                 continue
-            self._merge(tenant, {n + 1: (self._version(said), json.loads(body))})
+            try:
+                self._merge(tenant, {n + 1: (self._version(said), json.loads(body))})
+            except DexraflowError as e:         # the bucket took it all the same
+                raise _noted(str(e)) from e
             return ""
 
     def entries(self, tenant: int) -> list[dict]:

@@ -1,6 +1,7 @@
 """What the worker checks about a connection before it sends anything there, the job that opens one, a second key for writing, and how the stored keys get a new lock."""
 import re
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -292,6 +293,25 @@ def test_one_connection_that_does_not_open_does_not_keep_the_others_on_the_old_k
     assert command("reseal", c.tenant)[0] == 1               # as long as it is there
 
 
+@pytest.mark.parametrize("files", ["the old one alone", "the old one first"])
+def test_reseal_never_locks_with_another_key_than_the_one_that_counts(w, monkeypatch, capsys, files):
+    """The staff name the new worker.pub, so the first look of the command is content. It said that everything is locked with the key that counts, and the old key was thrown away."""
+    c = w.ready()
+    folder, _ = exchanged(w)
+    old, new = str(w.folder / "worker.key"), str(folder / "worker.key")
+    w.environment(monkeypatch, WORKER_KEY=old if files == "the old one alone" else f"{old}:{new}", WORKER_PUB=folder / "worker.pub")
+    assert command("upgrade", "--new-worker-key")[0] == 0
+    if files == "the old one first":                         # one of them has the new lock already: it would have got the old one back
+        w.pg.sql("update connections set sealed=%s where service='n8n'", (Opener(Path(new).read_bytes()).seal(c.tenant, "n8n", f"https://n8n{c.tenant}.example.com/api/v1", {"key": f"made-up-n8n-key-{c.tenant}"}),))
+    before = w.pg.sql("select service, sealed from connections order by service")
+    assert command("reseal", c.tenant) == (2, "")
+    said = capsys.readouterr().err
+    assert "not the one that the journal names" in said and "Nothing was changed. DEXRAFLOW_WORKER_KEY has to name the new key's file first" in said
+    assert before == w.pg.sql("select service, sealed from connections order by service") and not w.pg.sql("select 1 from audit_log where what='resealed'")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", f"{new}:{old}")
+    assert command("reseal", c.tenant)[0] == 0
+
+
 def test_a_lock_that_is_busy_is_no_reason_to_connect_again(w, monkeypatch):
     c = w.with_login()
     both = exchanged(w)[1]
@@ -328,6 +348,10 @@ def test_one_key_of_the_key_service_is_not_exchanged_for_another(w, key_service,
     said = capsys.readouterr().err
     assert "cannot be exchanged for another key yet" in said and "no other opens them" in said and "do not delete the old key" in said
     assert command("reseal", c.tenant)[0] == 2                # it is not the one that the journal names
+    capsys.readouterr()
+    with monkeypatch.context() as m:
+        m.setattr(A, "worker_key", lambda: "")               # nor when the first look does not know which one is set here
+        assert command("reseal", c.tenant) == (2, "") and "Nothing was changed. Look at DEXRAFLOW_KMS_KEY." in capsys.readouterr().err
     monkeypatch.delenv("DEXRAFLOW_KMS_KEY")                  # and back to a file: that opens nothing of it either
     assert command("upgrade", "--new-worker-key")[0] == 2 and w.journal.read_text() == before
     monkeypatch.setenv("DEXRAFLOW_KMS_KEY", FIRST)

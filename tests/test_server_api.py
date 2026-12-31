@@ -1,12 +1,18 @@
 """The API and the worker together: from a failed execution to a verified correction."""
 import json
+from datetime import timedelta
 
 import pytest
 
 pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
+import psycopg2  # noqa: E402
+from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import ServerWorld  # noqa: E402
+
+from dexraflow.server import db  # noqa: E402
+from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 
@@ -115,7 +121,7 @@ def test_a_policy_that_is_switched_off_or_replaced_ends_its_plans_and_its_look(w
     c.approver.approve(target)
     text = c.gtm.path.read_text().replace("Follow up with the new lead", "Call the new lead")
     assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
-    assert {p["status"] for p in c.ledger().plans()} == {"cancelled"}
+    assert {p["status"] for p in c.ledger().plans()} == {"invalidated"}
     r = c.operator.call("POST", f"/v1/recovery/batches/{target}/apply")
     assert r.status_code == 409 and not c.gtm.hubspot.writes
     w.pg.sql("update jobs set not_before = clock_timestamp()")
@@ -240,3 +246,130 @@ def test_the_faster_reading_is_a_setting_of_the_worker(tmp_path, monkeypatch, va
     monkeypatch.setattr(run.signal, "signal", lambda *a: None)
     assert run.worker(local=True) == 0
     assert started[0].engine == ({"together": at_once} if together else {})
+
+
+# ------------------------------------------------------------ the same request again, after the first one ended half-way
+def other(c, n=1):
+    """The policy's text, with other words in it."""
+    return c.gtm.path.read_text().replace("Follow up with the new lead", f"Call the new lead {n}")
+
+
+def cancellations(c):
+    return [(e["target"], e["plan"]) for e in Journal(c.world.journal).entries(c.tenant) if e["what"] == CANCELLED]
+
+
+def lines(w, what):
+    return [r[0] for r in w.pg.sql("select about from audit_log where what=%s order by id", (what,))]
+
+
+@pytest.fixture
+def fails(monkeypatch):
+    """fails("words"): the database refuses the next statement that has these words, once."""
+    run = db.Connection._run
+
+    def once(words):
+        left = [words]
+
+        def broken(self, sql, args=()):
+            if left and left[0] in sql:
+                left.pop()
+                raise psycopg2.OperationalError("made up")
+            return run(self, sql, args)
+        monkeypatch.setattr(db.Connection, "_run", broken)
+        return left
+    return once
+
+
+@pytest.mark.parametrize("instead", [True, False])
+@pytest.mark.parametrize("where", ["the journal", "the journal, after it was written", "the plans", "the audit log"])
+def test_storing_a_policy_again_finishes_what_the_first_try_left(w, monkeypatch, fails, where, instead):
+    """It was stored, and then the journal or the database failed. The second try found it stored, and left the plans of the old one open and approved."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    assert c.approver.approve(c.planned()).status_code == 200
+    body = {"text": other(c), **({"instead_of": 1} if instead else {})}
+    if where.startswith("the journal"):
+        add_all, tries = w.settings.journal.add_all, []
+
+        def lost(*a, **k):
+            tries.append(1)
+            if where != "the journal" or len(tries) > 1:
+                add_all(*a, **k)
+            if len(tries) == 1:
+                raise _unknown("made up")
+        monkeypatch.setattr(w.settings.journal, "add_all", lost)
+    else:
+        left = fails("update recovery_plans set status" if where == "the plans" else "insert into audit_log")
+    assert c.admin.call("POST", "/v1/policies", body).status_code == 503
+    again = c.admin.call("POST", "/v1/policies", body)
+    assert again.status_code == 201 and again.json()["enabled"] and (where.startswith("the journal") or not left)
+    plan = c.ledger().plans()[0]
+    assert (plan["status"], plan["result"]) == ("invalidated", "its policy was changed") and len(cancellations(c)) == 1 and not c.approvals()
+    assert lines(w, "policy_stored") == [f"{c.policy} version {n + 1}" for n in range(len(w.pg.sql("select 1 from policy_versions")))]
+    assert c.admin.call("POST", "/v1/policies", body).status_code == 201                              # and a third one has nothing left to do
+    assert len(cancellations(c)) == 1 and w.pg.sql("select count(*) from recovery_events where event='plan_invalidated'")[0][0] == 1
+
+
+def test_a_plan_that_stayed_open_for_long_is_noted_again(w, fails):
+    """The number of a plan is covered only for approvals that began until two minutes after the note. Somebody can have approved since."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    c.planned()
+    fails("update recovery_plans set status")
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c), "instead_of": 1}).status_code == 503
+    c.gtm.now += timedelta(minutes=3)
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c), "instead_of": 1}).status_code == 201
+    assert len(cancellations(c)) == 2 and len(set(cancellations(c))) == 1
+
+
+def test_the_look_proposes_anew_what_only_waited_when_the_policy_was_changed(w):
+    """Nobody decided about these leads. What a person rejected or approved stays decided."""
+    c = w.ready()
+    for eid in ("7001", "7002", "7003"):
+        c.gtm.batch(fails=(1,), eid=eid, leads=[lead(int(eid[-1]))])
+    plans = {eid: c.planned(eid) for eid in ("7001", "7002", "7003")}
+    assert c.approver.call("POST", f"/v1/recovery/plans/{plans['7002']}/reject", {}).status_code == 200 and c.approver.approve(plans["7003"]).status_code == 200
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    old = {f"RP-{p['id']}": p["status"] for p in c.ledger().plans()}
+    assert old == {plans["7001"]: "invalidated", plans["7002"]: "rejected", plans["7003"]: "invalidated"}
+    assert {t for t, _ in cancellations(c)} == set(plans.values())
+    w.work()
+    new = [p for p in c.ledger().plans() if f"RP-{p['id']}" not in old]
+    assert [(p["status"], p["body"]["workflow"]["execution_id"]) for p in new] == [("awaiting_approval", "7001")]
+    assert {(x["execution"], x["why"]) for x in looked(c)[1]["left"]} == {("7002", "decided"), ("7003", "decided")}
+    listed = {x["id"]: x["settled"] for x in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]}
+    assert listed[plans["7003"]] is False                    # it was approved, and nothing was done for that lead: the overview still names it
+    assert c.approver.approve(f"RP-{new[0]['id']}").status_code == 200 and c.apply(f"RP-{new[0]['id']}")["leads"][0]["status"] == "recovered"      # the notes about the old plan do not reach it
+
+
+def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    c.planned()
+    assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").status_code == 200
+    assert [p["status"] for p in c.ledger().plans()] == ["cancelled"]
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    w.work()
+    assert len(c.ledger().plans()) == 1 and looked(c)[1]["left"][0]["why"] == "decided"
+
+
+@pytest.mark.parametrize("act", ["ask for a job", "approve", "reject", "stop a job", "connect"])
+def test_the_same_request_again_has_its_line_in_the_audit_log(w, fails, act):
+    """The line failed after the rest was done. The next try found that done, and nobody ever wrote the line."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    target = c.planned()
+    code = c.operator.call("GET", f"/v1/recovery/plans/{target}").json()["code"]
+    job = c.operator.call("POST", "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"}).json()["id"]
+    who, path, body, what, about = {
+        "ask for a job": (c.operator, "/v1/recovery/plans", {"policy": c.policy, "execution": "7009"}, "job_plan", f"job {job + 1}"),
+        "approve": (c.approver, f"/v1/recovery/plans/{target}/approve", c.approver.signed(target, code), "approved", target),
+        "reject": (c.approver, f"/v1/recovery/plans/{target}/reject", {}, "rejected", target),
+        "stop a job": (c.operator, f"/v1/jobs/{job}/cancel", None, "job_cancelled", f"job {job}"),
+        "connect": (c.admin, "/v1/connections", {"service": "hubspot", "address": "4242001", "key": "made-up-hubspot-key-1"}, "connected", "hubspot")}[act]
+    before = lines(w, what).count(about)
+    left = fails("insert into audit_log")
+    assert who.call("POST", path, body, idempotency_key="the-same-one").status_code == 503 and not left
+    for _ in range(3):
+        assert who.call("POST", path, body, idempotency_key="the-same-one").status_code < 300
+    assert lines(w, what).count(about) == before + (3 if act == "connect" else 1)                    # each time it is connected anew

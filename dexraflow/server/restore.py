@@ -54,7 +54,7 @@ def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged:
             return ""
         return "there" if was == mine else "This journal belongs to another server, or to another key of the worker"
     if (said := journal.add(SERVER, 0, why, **mine, by=by)) not in ("", "there"):
-        raise DexraflowError("DX102", said, fix="Look at DEXRAFLOW_JOURNAL, DEXRAFLOW_WORKER_PUB and the address of the database: one of them is for another server.")
+        raise DexraflowError("DX102", said, fix="Look at DEXRAFLOW_JOURNAL, at DEXRAFLOW_WORKER_PUB or DEXRAFLOW_KMS_KEY, and at the address of the database: one of them is for another server.")
     return not said
 
 

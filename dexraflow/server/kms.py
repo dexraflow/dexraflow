@@ -50,6 +50,7 @@ class KmsSealer:
 
     def __init__(self, client: Any, key: str):
         self._client, self._key = client, key
+        self.name = hashlib.sha256(key.encode()).hexdigest()[:8]    # as the journal names it (`admin.worker_key`)
 
     @staticmethod
     def _context(what_for: bytes) -> dict[str, str]:

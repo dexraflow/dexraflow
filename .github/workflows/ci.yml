@@ -120,6 +120,7 @@ jobs:
       # The major version that a server for others runs on. The recovery tests below take another one, so that two are tried in the same minutes.
       - name: PostgreSQL 17, from the packages of PostgreSQL itself
         run: |
+          [ -d /etc/postgresql-common ] || { sudo apt-get update && sudo apt-get install -y postgresql-common; }      # for the day when the machine has no PostgreSQL of its own
           echo "create_main_cluster = false" | sudo tee -a /etc/postgresql-common/createcluster.conf > /dev/null      # the tests start their own
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17

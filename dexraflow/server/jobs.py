@@ -85,6 +85,10 @@ class Jobs:
             except psycopg2.Error as e:         # its own words can hold the address of the server
                 raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
 
+    def applying(self) -> bool:
+        """Does a worker apply something for this customer now, or close it?"""
+        return bool(self._one("select 1 from jobs where kind in (?,?) and status=? and lease_until > clock_timestamp()", (APPLY, CLOSE, RUNNING)))
+
     def known(self, key: str) -> bool:
         return bool(self._one("select 1 from jobs where idempotency_key=?", (key,)))
 
@@ -148,6 +152,16 @@ class Jobs:
         for request, job in rows:
             request.pop("why", None)
             self._write((f"update jobs set result=null, request=? where id=? and {old}", (json.dumps(request), job, days)))
+        return len(rows)
+
+    def forget(self, executions: set[str], targets: set[str]) -> int:
+        """The same now, for the jobs that looked at one of these executions, or dealt with one of these plans or batches."""
+        with self._lock:
+            rows = [(json.loads(r[1]), r[0]) for r in self._c.execute("select id, request from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)").fetchall()]
+        rows = [(request, job) for request, job in rows if request.get("execution") in executions or request.get("target") in targets]
+        for request, job in rows:
+            request.pop("why", None)
+            self._write(("update jobs set result=null, request=? where id=?", (json.dumps(request), job)))
         return len(rows)
 
 

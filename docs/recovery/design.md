@@ -153,6 +153,27 @@ instead of 315, and applying about 430 instead of 1,220. The plans, the writes, 
 when people changed the leads during it, and when the process died in the middle of a write. On the test accounts, batches of 10, 25 and 100 leads took about half the time, with the same
 results.
 
+## The server, in development
+
+`dexraflow/server/` is going to put the same engine behind an API, for several customers and several workers. This is its ledger in PostgreSQL. The command line goes on using SQLite and needs none of this.
+
+### The ledger
+
+- **One set of rules.** `PostgresLedger` is the ledger of `ledger.py` with another way to open, lock and ask the database. All recovery tests run on both.
+- **One writer for each customer at a time**, by a lock on the customer's row. SQLite works like this, and the rules rely on it.
+- **Customers are kept apart three times**: a connection is made for one customer, the customer is part of every key, and PostgreSQL's row security
+  hides all other rows. The server's two database users own no table. A user for whom row security does not hold is refused. Row security catches a statement
+  that forgets the customer. It is no wall against somebody who can run statements of their own, because both users are shared by all customers. So no statement is put
+  together from what a request holds, and each user may change only the columns it needs. Before connections are shared in a pool, `discard all` has to run between two customers.
+- **The part that takes requests cannot begin a write to a service.** Its database user may neither note an attempt nor hold a contact.
+- **A job belongs to one worker for a limited time** (a lease), which it renews. When the worker dies or freezes, the next one gets the job with a higher number. Every
+  note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
+  nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds,
+  or when more than 20 seconds went by between the last look and the request, whatever the reason: a slow disk, a slow database, or a computer that slept. The last is true for the command line too.
+  A new connection for a write may take 5 seconds for each of its three steps, so the oldest look that a request can rest on is 35 seconds old. That holds with the way out; without it, looking up the name and further addresses come on top. A worker compares its clock with the database's before each job, and takes none when they are more than 30 seconds apart.
+- **Whoever waited longest is next**, among the customers and among the jobs of one customer. A customer whose batch is running counts as just served, so their other jobs come after those of the others until it ends. One whose job could not be done lets the others go first for a minute.
+- **One job of a customer applies plans at a time, and one looks for failures.** So a batch has one stop, one limit and one pace, and a customer whose services are slow holds one worker, not all.
+
 ## Security
 
 - `inspect`, `detect` and `plan` build a destination that cannot write. `demo` writes only to a simulated one.

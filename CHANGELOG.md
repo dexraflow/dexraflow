@@ -34,6 +34,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The recovery ledger in PostgreSQL, for several customers and workers (in development, `pip install "dexraflow[server]"`). The command
+  line does not use it. Tested on a real PostgreSQL with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

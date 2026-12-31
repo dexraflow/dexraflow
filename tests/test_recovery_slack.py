@@ -4,7 +4,7 @@ import time
 from datetime import timedelta
 
 import pytest
-from recovery_world import ERROR_401, ERROR_429, ERROR_503, EXAMPLES, LEAD, NODES, T0, TIMEOUT, World
+from recovery_world import ERROR_401, ERROR_429, ERROR_503, EXAMPLES, LEAD, NODES, T0, TIMEOUT, World, stored
 
 from dexraflow.cli import _parser
 from dexraflow.errors import DexraflowError
@@ -680,7 +680,7 @@ def test_the_token_never_shows(w, capsys):
     w.slack.faults.append(Fault("GET", HISTORY, {"ok": False, "error": "missing_scope", "needed": "groups:history"}, times=99))
     f = look(w)
     assert "groups:history" in f.reason and "xoxb" not in f.reason + "".join(capsys.readouterr())
-    assert b"xoxb" not in w.db.read_bytes()
+    assert "xoxb" not in stored(w)
 
 
 def test_doctor_reads_the_channel_and_posts_nothing(w, monkeypatch):

@@ -14,9 +14,10 @@ only for `apply`.
 from __future__ import annotations
 
 import functools
+import json
 import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -31,6 +32,7 @@ from .model import FieldState, Snapshot, Task, when
 
 CONTACT = f"{API}/crm/v3/objects/contacts"
 MAX_TASKS = 500
+GONE = "HubSpot has no such contact. It may have been deleted or merged"
 
 
 def _documented(read):
@@ -77,7 +79,18 @@ class HubSpotDestination(Destination):
         token = os.environ.get("HUBSPOT_WRITE_TOKEN", "").strip()
         return cls(HubSpotCRM(token, crm.account_id) if token else crm, read_only=False)
 
+    def questions(self, key: str, value: str, tasks: bool, owners: bool) -> list[Callable[[], object]]:
+        cid = value.strip()
+        if key != "hubspot_contact_id" or not cid.isdigit():         # what else to ask depends on which contact is found
+            return []
+        return [lambda: self.find(key, value), *([lambda: self.tasks(cid)] if tasks else []), *([self.active_owners] if owners else [])]
+
     def _get(self, action: str, method: str, url: str, **kw: Any) -> dict:
+        """A read. Never for a write: within one look it is sent once."""
+        ask = lambda: self._ask(action, method, url, **kw)       # noqa: E731
+        return ask() if action == "read_account" else self._once(f"{method} {url} {json.dumps(kw, sort_keys=True)}", ask)
+
+    def _ask(self, action: str, method: str, url: str, **kw: Any) -> dict:
         try:
             answer = self._crm._call(method, url, **kw)
         except CRMError as e:
@@ -100,6 +113,12 @@ class HubSpotDestination(Destination):
         if key == "hubspot_contact_id":
             if not value.isdigit():
                 return Match("unknown", why="the contact id in the execution is not a HubSpot record id")
+            if self.look and self.look.fields:              # the read that follows asks for the same contact. It answers this too
+                row = self._found(value, self.look.fields)
+                if row is None:
+                    return Match("none", why=GONE)
+                if str(row.get("id") or "") == value:
+                    return Match("one", value)
             return self._by_address(value, {"properties": "email"}, value, None)
         if key == "email":
             if "@" not in value:
@@ -126,22 +145,27 @@ class HubSpotDestination(Destination):
             row = self._get("read_contact", "GET", f"{CONTACT}/{at}", params=params)
         except DestinationError as e:
             if e.kind == NOT_FOUND:
-                return Match("none", why="HubSpot has no such contact. It may have been deleted or merged")
+                return Match("none", why=GONE)
             raise
         got, email = str(row.get("id") or ""), str((row.get("properties") or {}).get("email") or "").lower()
         if (want_id and got != want_id) or (want_email and email != want_email):
             return Match("many", why="HubSpot answered with a different record, so the contact was probably merged")
         return Match("one", got) if got else Match("unknown", why="HubSpot sent a contact without an id")
 
-    @_documented
-    def read(self, object_id: str, fields: list[str]) -> Snapshot | None:
+    def _found(self, object_id: str, fields: list[str]) -> dict | None:
         names = ",".join(dict.fromkeys(fields))
         try:
-            row = self._get("read_contact", "GET", f"{CONTACT}/{object_id}", params={"properties": names, "propertiesWithHistory": names})
+            return self._get("read_contact", "GET", f"{CONTACT}/{object_id}", params={"properties": names, "propertiesWithHistory": names})
         except DestinationError as e:
             if e.kind == NOT_FOUND:
                 return None
             raise
+
+    @_documented
+    def read(self, object_id: str, fields: list[str]) -> Snapshot | None:
+        row = self._found(object_id, fields)
+        if row is None:
+            return None
         values, history = row.get("properties"), row.get("propertiesWithHistory")
         if str(row.get("id")) != str(object_id) or not isinstance(values, dict):
             raise DestinationError(INVALID, "HubSpot answered with a different or incomplete record")
@@ -196,6 +220,9 @@ class HubSpotDestination(Destination):
 
     @_documented
     def active_owners(self) -> set[str]:
+        return set(self._once("owners", self._owners))
+
+    def _owners(self) -> set[str]:
         try:
             return set(self._crm.owners())
         except CRMError as e:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from batch_world import BatchWorld
-from recovery_world import World
+from recovery_world import POSTGRES, World, sqlite_only
 
 import test_recovery_lemlist as lemlist_tests
 import test_recovery_slack as slack_tests
@@ -854,7 +854,11 @@ def test_when_no_plan_waits_what_can_be_read_is_proposed_after_an_hour(full):
 def test_what_was_decided_is_found_fast_for_many_leads_and_an_unusable_ledger_is_an_ordinary_error(w):
     many = [(f"key {n}", "create_follow_up_task", "Create task", f"lead {n}") for n in range(2000)]
     assert not w.ledger.decisions("lead_qualification").about(many, {"7001"})
-    w.ledger._c.execute("drop table recovery_plans")
+    if POSTGRES:
+        w.ledger._c.close()
+        w.ledger._c._dsn = "host=/nowhere"
+    else:
+        w.ledger._c.execute("drop table recovery_plans")
     with pytest.raises(errors.DexraflowError):
         w.ledger.decisions("lead_qualification")
 
@@ -897,7 +901,7 @@ def test_a_busy_ledger_while_telling_does_not_end_the_watching(w, monkeypatch, c
 
     def busy(self, plans):
         raise errors.DexraflowError("DX502", "the ledger is busy")
-    monkeypatch.setattr(L.Ledger, "start_telling", busy)
+    monkeypatch.setattr(type(w.ledger), "start_telling", busy)
     assert command(w, "detect", "--policy", str(w.path), "--plan", "--notify")[0] == 5 and "The next look tries again" in capsys.readouterr().err
 
 
@@ -971,6 +975,7 @@ def test_one_slow_look_alone_does_not_stop_the_recovery(w, with_check):
     assert engine.apply(n)["status"] == L.DONE and began and len(w.hubspot.writes) == 1
 
 
+@sqlite_only
 def test_a_worker_that_wakes_up_before_its_first_write_says_that_another_one_wrote(w):
     w.ran()
     n = w.approved()["id"]
@@ -979,7 +984,7 @@ def test_a_worker_that_wakes_up_before_its_first_write_says_that_another_one_wro
 
     def suspended(*args):
         seen = inspect(*args)
-        w.ledger._c.execute("update recovery_plans set approval=json_set(approval, '$.expires_at', ?) where id=?", ((w.now + timedelta(hours=9)).isoformat(), n))
+        w.ledger._c.execute("update recovery_plans set approval=? where id=?", (json.dumps({**w.ledger.plan(n)["approval"], "expires_at": (w.now + timedelta(hours=9)).isoformat()}), n))
         w.now += timedelta(hours=3)
         assert w.engine().apply(n)["status"] == L.DONE
         return seen

@@ -7,7 +7,7 @@ import threading
 from datetime import timedelta
 
 import pytest
-from recovery_world import ERROR_401, ERROR_429, ERROR_503, LEAD, NODES, T0, TIMEOUT, World
+from recovery_world import ERROR_401, ERROR_429, ERROR_503, LEAD, NODES, T0, TIMEOUT, World, sqlite_only, stored
 
 from dexraflow.errors import DexraflowError
 from dexraflow.recovery import classify as c
@@ -352,8 +352,7 @@ def test_a_plan_changed_after_its_approval_is_refused(w):
     plan = w.approved()
     body = {**plan["body"]}
     body["actions"][0]["changes"][0]["after"] = "100"
-    with sqlite3.connect(w.db) as db:
-        db.execute("update recovery_plans set data=? where id=?", (json.dumps(body), plan["id"]))
+    w.ledger._c.execute("update recovery_plans set data=? where id=?", (json.dumps(body), plan["id"]))
     with pytest.raises(Refused, match="changed after it was made"):
         w.engine().apply(plan["id"])
     assert w.hubspot.writes == []
@@ -521,6 +520,7 @@ def test_two_workers_write_once(w):
     assert len(out) == 6 and len(w.hubspot.writes) == 1 and set(out) <= {L.DONE, "DX503"}
 
 
+@sqlite_only
 def test_a_claim_of_a_process_that_is_gone_is_taken_over_and_a_live_one_is_not(w):
     w.ran()
     plan = w.approved()
@@ -541,7 +541,7 @@ def test_no_payload_or_address_is_kept_and_purge_removes_the_values_but_not_the_
     w.ran()
     plan = w.approved()
     w.engine().apply(plan["id"])
-    dump = lambda: "\n".join(sqlite3.connect(w.db).iterdump())      # noqa: E731
+    dump = lambda: stored(w)      # noqa: E731
     assert LEAD["email"] not in dump() and '"87"' in dump()
     w.now += timedelta(days=100)
     assert w.ledger.purge(90) == 2 and '"87"' not in dump()

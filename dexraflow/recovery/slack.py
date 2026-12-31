@@ -19,7 +19,7 @@ import html
 import os
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -84,9 +84,9 @@ def _escaped(text: str) -> str:
 class SlackChannels(MessageDestination):
     name = "slack"
 
-    def __init__(self, token: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
+    def __init__(self, token: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None, team: str = ""):
         self._token, self._allowed, self.read_only = hide(token.strip()), set(allowed or ()), read_only
-        self._s = session or requests.Session()
+        self._s, self._team = session or requests.Session(), team
         self.account_id = ""
         self.scopes: set[str] | None = None         # None: Slack did not say
 
@@ -102,7 +102,7 @@ class SlackChannels(MessageDestination):
         if not re.fullmatch(r"[!-~]+", self._token):          # requests would repeat it in its error
             raise DestinationError(AUTH, "SLACK_BOT_TOKEN has characters that do not belong in a token", code="DX208")
         try:
-            r = http.send(lambda: self._s.request(method, f"{API}/{name}", headers={"Authorization": f"Bearer {self._token}"}, timeout=http.TIMEOUT,
+            r = http.send(lambda: self._s.request(method, f"{API}/{name}", headers={"Authorization": f"Bearer {self._token}"}, timeout=(http.CONNECT, http.TIMEOUT) if write else http.TIMEOUT,
                                                   allow_redirects=False, **kw), repeatable=not write, attempts=1 if write else http.ATTEMPTS)
         except http.Unreachable as e:
             raise DestinationError(UNAVAILABLE, f"Slack could not be reached ({e.reason})", e.ambiguous, "DX501") from e
@@ -113,7 +113,7 @@ class SlackChannels(MessageDestination):
         if r.status_code != 200:
             raise DestinationError(UNAVAILABLE, f"Slack answered HTTP {r.status_code}", write, "DX501")
         try:
-            answer = r.json()
+            answer = http.answer(r)
         except ValueError:
             answer = None
         if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
@@ -132,14 +132,20 @@ class SlackChannels(MessageDestination):
 
     def check_account(self) -> None:
         if not self.account_id:
-            self.account_id = str(self._call("POST", "auth.test").get("team_id") or "")
-            if not self.account_id:
+            found = str(self._call("POST", "auth.test").get("team_id") or "")
+            if not found:
                 raise DestinationError(INVALID, "Slack did not say which workspace the bot token belongs to")
+            if self._team and found != self._team:
+                raise DestinationError(REFUSED, f"the Slack bot token belongs to another workspace than {self._team}", code="DX202")
+            self.account_id = found
 
     # -- reads ------------------------------------------------------------------
     def can_read(self, channel: str) -> None:
         """Raises when the channel's history is out of reach."""
         self._call("GET", "conversations.history", params={"channel": channel, "limit": 1})
+
+    def questions(self, channel: str, since: datetime) -> list[Callable[[], object]]:
+        return [lambda: self.messages(channel, since)]
 
     def messages(self, channel: str, since: datetime) -> list[Message]:
         """What was posted in the channel itself. Replies inside a thread are not in this list."""
@@ -148,7 +154,7 @@ class SlackChannels(MessageDestination):
         cursor, seen = "", set()
         while True:
             params = {"channel": channel, "oldest": f"{since.timestamp():.6f}", "limit": PAGE, "include_all_metadata": "true", **({"cursor": cursor} if cursor else {})}
-            j = self._call("GET", "conversations.history", params=params)
+            j = self._once(f"history {params}", lambda: self._call("GET", "conversations.history", params=params))      # noqa: B023  asked at once, never later
             try:
                 # A deleted message that had replies stays in the list, as "This message was deleted".
                 out += [self._message(m) for m in j["messages"] if m.get("subtype") != "tombstone"]

@@ -4,8 +4,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 
 from .model import Message, Snapshot, Task
+from .together import Asked
 
 RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED, EXISTS = (
     "rate limited", "unavailable", "authentication", "permission", "invalid", "not found", "refused", "is there already")
@@ -27,7 +29,7 @@ class Match:
     why: str = ""
 
 
-class Destination(ABC):
+class Destination(Asked, ABC):
     name = ""
     account_id = ""
 
@@ -50,6 +52,10 @@ class Destination(ABC):
     @abstractmethod
     def active_owners(self) -> set[str]: ...
 
+    def questions(self, key: str, value: str, tasks: bool, owners: bool) -> list[Callable[[], object]]:
+        """The reads that a look at this record will need, so that they can be sent at the same time. An adapter without it is asked one by one."""
+        return []
+
     @abstractmethod
     def check_writable(self, action: str) -> None:
         """Raise DestinationError(REFUSED) when a write would be refused. Changes nothing."""
@@ -62,7 +68,7 @@ class Destination(ABC):
     def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str) -> str: ...
 
 
-class MessageDestination(ABC):
+class MessageDestination(Asked, ABC):
     """Where people are told. It holds no record, so it cannot say which contact a message is
     about: the engine compares the text."""
     name = ""
@@ -75,6 +81,10 @@ class MessageDestination(ABC):
     @abstractmethod
     def messages(self, channel: str, since: datetime) -> list[Message]:
         """Every message in the channel since then. Raises when the list cannot be read completely."""
+
+    def questions(self, channel: str, since: datetime) -> list[Callable[[], object]]:
+        """As in `Destination`."""
+        return []
 
     @abstractmethod
     def check_writable(self, action: str, channel: str) -> None:
@@ -103,7 +113,7 @@ class Campaign:
     only: tuple[str, ...] = ()       # it starts only on leads whose email has one of these statuses. Empty: on every lead
 
 
-class OutreachDestination(ABC):
+class OutreachDestination(Asked, ABC):
     """Where a person is written to over time. The service has to refuse a second enrollment by itself."""
     name = ""
     account_id = ""                  # empty until `check_account` was answered
@@ -122,6 +132,10 @@ class OutreachDestination(ABC):
 
     @abstractmethod
     def campaign(self, campaign_id: str) -> Campaign: ...
+
+    def questions(self, email: str, campaign_id: str = "") -> list[Callable[[], object]]:
+        """As in `Destination`. With a campaign also what decides whether the lead may be added to it."""
+        return []
 
     @abstractmethod
     def check_writable(self, action: str, campaign_id: str) -> None:

@@ -111,6 +111,7 @@ its process is **killed** (`SIGKILL`) six and five times, right before or right 
 
 ```bash
 python examples/recovery-lab/batch_lab.py --size 10       # or 25, or 100. The three services simulated
+python examples/recovery-lab/batch_lab.py --size 10 --find   # Dexraflow gets the policy only, and has to find the run by itself
 ```
 
 With `--real` it writes to one HubSpot test account, one Slack channel and one lemlist campaign: **at most one contact, one task,

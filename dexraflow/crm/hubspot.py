@@ -111,14 +111,19 @@ class HubSpotCRM(CRM):
         clearly did not act on it."""
         # The message never holds the request address: its path can carry a record id.
         where, host = f"{method} {url.split('?')[0]}", urlsplit(url).netloc or "api.hubapi.com"
+        timeout = self._timeout if repeatable and method == "GET" else (min(http.CONNECT, self._timeout), self._timeout)
         try:
-            r = http.send(lambda: self._s.request(method, url, timeout=self._timeout, **kw), repeatable=repeatable,
+            r = http.send(lambda: self._s.request(method, url, timeout=timeout, **{"allow_redirects": False, **kw}), repeatable=repeatable,
                           attempts=attempts)
         except http.Unreachable as e:
             err = HubSpotError(f"Could not reach HubSpot at {host} ({e.reason})")
             err.code, err.ambiguous, err.detail = "DX501", e.ambiguous, where
             raise err from e
         self.server_date = (getattr(r, "headers", None) or {}).get("Date") or self.server_date
+        if 300 <= r.status_code < 400:          # following it would send the token, or a write, to an address that nobody chose
+            err = HubSpotError(f"HubSpot at {host} answered with a redirect (HTTP {r.status_code}), which is not followed")
+            err.code, err.status, err.detail, err.ambiguous = "DX603", r.status_code, where, not repeatable
+            raise err
         if r.status_code >= 400:
             status = r.status_code
             if status == 429:
@@ -136,12 +141,12 @@ class HubSpotCRM(CRM):
                 err.code = "DX301" if status == 403 else "DX601"
             err.status, err.detail = status, where
             try:
-                err.body = r.json()
+                err.body = http.answer(r)
             except ValueError:
                 err.body = None
             raise err
         try:
-            return r.json() if r.text else {}
+            return http.answer(r) if r.text else {}
         except ValueError:
             return {}
 

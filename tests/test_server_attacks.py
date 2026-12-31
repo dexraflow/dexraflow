@@ -433,10 +433,10 @@ def test_a_secret_stays_hidden_in_its_own_job_also_in_threads():
     from dexraflow.recovery.together import at_once
     seen = []
     with own_secrets():
-        hide("a-made-up-secret-key")
-        at_once([lambda: seen.append(mask("a-made-up-secret-key"))] * 3)
-        assert mask("a-made-up-secret-key") == "***"
-    assert set(seen) == {"***"} and mask("a-made-up-secret-key") == "a-made-up-secret-key"
+        hide("a-word-that-no-other-test-hides")
+        at_once([lambda: seen.append(mask("a-word-that-no-other-test-hides"))] * 3)
+        assert mask("a-word-that-no-other-test-hides") == "***"
+    assert set(seen) == {"***"} and mask("a-word-that-no-other-test-hides") == "a-word-that-no-other-test-hides"
 
 
 def test_a_key_that_opens_nothing_claims_nothing(w):

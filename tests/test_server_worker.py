@@ -47,7 +47,7 @@ def busy(s, monkeypatch):  # noqa: F811
 
 def test_one_job_that_was_dropped_does_not_put_a_customer_last_for_ever(s, busy, monkeypatch):  # noqa: F811
     setup, served, Run = busy
-    monkeypatch.setattr(W, "STAND_BACK", 0.5)
+    monkeypatch.setattr(W, "STAND_BACK", 3)             # on a busy computer a job takes a quarter of a second
     a, b = s.tenant("A"), s.tenant("B")
     one, two = Jobs(s.connect(a)), Jobs(s.connect(b))
     began = time.monotonic()

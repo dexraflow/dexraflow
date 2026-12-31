@@ -40,6 +40,9 @@ def read(text: str) -> dict[str, str]:
                     return out
             except (TypeError, ValueError, OverflowError):
                 pass
+    if re.fullmatch(r"Dexraflow approval, version \d{1,3}", lines[0]) and lines[0] != FIRST:       # the same command, typed again, would not help
+        raise DexraflowError("DX303", "This approval was signed by another version of Dexraflow, so it does not count here",
+                             fix="Update Dexraflow on the computer where you approve: pip install --upgrade dexraflow. Then log in and approve again.", reason="not_a_statement")
     raise DexraflowError("DX303", "The signed text is not an approval that Dexraflow knows", fix="Approve with `dexraflow recovery approve RP-1001 --remote`.", reason="not_a_statement")
 
 

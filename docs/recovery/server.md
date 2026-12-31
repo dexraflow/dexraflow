@@ -245,7 +245,13 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 give the API the new `worker.pub`, start both again, run `dexraflow-server reseal 1` for each customer (with both files in `DEXRAFLOW_WORKER_KEY`, the new one first), and once more after 30 minutes. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
 A key at the key service cannot be exchanged for another one yet, and `upgrade` refuses it. That AWS renews it each year changes nothing. Do not delete the old one.
 
-**From an earlier version:** run `dexraflow-server upgrade` before you start the parts. The approvers need the new command line, and log in again. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing).
+**From an earlier version:** the order counts.
+
+1. Stop the API and the worker, and make a backup. There is no way back to the earlier version but this backup.
+2. Run `dexraflow-server users` with all four passwords, as [above](#start-one-on-your-computer): the first version had only two users. `upgrade` refuses while one is missing.
+3. Run `dexraflow-server upgrade`, and start the parts of the new version. A part of the earlier version that was forgotten gets no rows any more: its API answers 401, its worker writes nothing. Its `dexraflow-server` still works as the owner, so remove it.
+4. The approvers run `pip install --upgrade dexraflow` and log in again. API keys, policies, connections, the history and plans that wait stay. What was approved before the upgrade and not applied yet does not count any more: an approver takes the approval back in the console, or the worker does when somebody starts it, without a write. Then ask for the plan again, and approve the new one.
+5. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing).
 
 ## What it does not do
 

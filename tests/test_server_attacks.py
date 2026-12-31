@@ -1581,3 +1581,32 @@ def test_a_database_that_fails_between_two_leads_loses_no_approved_lead(w, monke
     c.apply(target)
     w.work()
     assert not broken and [p["status"] for p in c.ledger().plans()] == ["recovered"] * 3
+
+
+@pytest.mark.parametrize("kind", ["apply", "inspect", "detect"])
+def test_a_check_that_never_works_does_not_keep_the_worker_busy(w, monkeypatch, caplog, kind):
+    from dexraflow.server import worker
+    from dexraflow.server.store import Store
+    c, target = batch(w, 2)
+    c.approver.approve(target)
+
+    def breaks(self):
+        raise psycopg2.OperationalError("permission denied for table tenants")
+    if kind == "inspect":
+        assert c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).status_code == 202
+    monkeypatch.setattr(Store, "paused", breaks)
+    if kind == "apply":
+        c.apply(target)
+    if kind == "detect":
+        look_again(w)
+    w.work()
+
+    def job():
+        return w.pg.sql("select status, result::json->>'silent', result::json->>'code' from jobs where kind=%s order by id desc limit 1", (kind,))[0]
+    assert job() == ("waiting", "2", None)              # again at once, and from then on with a pause
+    assert sum("in a row" in r.getMessage() for r in caplog.records) >= 2
+    monkeypatch.setattr(worker, "MOST_SILENT", 2)
+    w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting'")
+    w.work()
+    assert job() == (("waiting", "3", None) if kind == "detect" else ("failed", None, "DX502"))
+    assert not c.gtm.hubspot.writes

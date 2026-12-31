@@ -103,6 +103,7 @@ When an account has to go to another customer: `dexraflow-server release hubspot
 - Whoever loses the role of an approver and gets it back can approve again two minutes later.
 - The address of the database names one host. Several are refused.
 - That whoever asked for a plan cannot approve it is checked by the API alone, and no command switches it on yet. Whoever holds the API, or its login to the database, can get around it. The signature of an approver is needed all the same.
+- When the database does not answer a worker again and again, a job is tried once a minute and says so under `problem`. After about half an hour it ends as failed, and can be asked for again. The look for failures goes on. Set an alarm on the worker's log.
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
 - There are no backups, no copy of the audit log and no alarms: they belong to the place where it runs.

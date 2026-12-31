@@ -45,8 +45,10 @@ SLOWER = 4                               # after a look that took too long the n
 ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
-LATER = (ENDING, PAUSE, CHANGED, SILENT, str(LeaseLost()))         # the job is given back, and goes on with what counts then
+GONE = str(LeaseLost())
+LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
+MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
@@ -209,7 +211,17 @@ class Run:
             http.limits.reset(before)
 
     def given_back(self, why: str) -> tuple[str, dict, float | None]:
-        return (FINISHED, self.job["result"] or {}, 0) if why in LATER else (STOPPED, {"why": mask(why, emails=True)[:300]}, None)
+        return self.later(why, self.job["result"] or {}) if why in LATER else (STOPPED, {"why": mask(why, emails=True)[:300]}, None)
+
+    def later(self, why: str, result: dict) -> tuple[str, dict, float | None]:
+        """Another worker goes on, or this one: at once, but not when the database fails again and again."""
+        if why not in (SILENT, GONE):
+            return FINISHED, {k: v for k, v in result.items() if k not in ("silent", "problem")} if "silent" in result else result, 0
+        n = int((self.job["result"] or {}).get("silent", 0)) + 1
+        log.warning("job %s of customer %s is given back, %s in a row: %s", self.job["id"], self.tenant, n, why)
+        if n > MOST_SILENT and self.job["kind"] != DETECT:
+            return FAILED, {"why": why, "code": "DX502", "fix": "Look into the log of the worker, then ask again."}, None
+        return FINISHED, {**result, "silent": n, "problem": why}, STAND_BACK if n > 1 else 0
 
     def _go(self) -> tuple[str, dict, float | None]:
         r, by = self.job["request"], self.job["by_whom"]
@@ -305,7 +317,7 @@ class Run:
         if self.lease.lost:
             raise LeaseLost()
         if stopped in LATER:
-            return FINISHED, self.job["result"] or {"target": target}, 0
+            return self.later(stopped, self.job["result"] or {"target": target})
         if stopped or looks:                    # only what was interrupted, and that only reads
             for n in ids:
                 if self.ledger.plan(n)["status"] == L.APPLYING:
@@ -319,7 +331,7 @@ class Run:
         if self.lease.lost:
             raise LeaseLost()
         if stopped in LATER:                    # another worker, or this one later, goes on with the leads that are left
-            return FINISHED, {"target": target}, 0
+            return self.later(stopped, {"target": target})
         result = {"target": target, "stopped": mask(stopped, emails=True)[:300], "problems": problems, "looks": looks + 1}
         plans = [self.ledger.plan(n) for n in ids]
         if any(p["status"] == L.APPLYING for p in plans) and looks < MOST_LOOKS:

@@ -195,7 +195,7 @@ a line that the owner of the database adds at the end, after the last copy.
 
 - A key that does not belong there or comes twice, a day in the future, an empty name or proof, or the number of another server: it does not count, and the command says what is wrong.
 - **The worker decides, and believes neither the API nor the database.** It reads the record anew before it opens anything for writing, before each lead and right before each change, like its list of approvers. Take the record away, and writing stops without a restart, also in the middle of a batch. What was approved stays so until the approval ends, and a new job goes on with it.
-- When the record cannot be read, nothing is written. The job is tried again for about half an hour.
+- When the record cannot be read, nothing is written. The job is tried again for about half an hour. Once the use of an approval is noted, right before the first change of a lead, only the running job may go on with it: it asks again for half a minute, and then this lead ends as failed and needs a new plan.
 - What had left before is still read back and noted, over connections that cannot write. For that alone `apply` is taken while the lock is on.
 - It holds back what a plan writes. Withdrawing a login at HubSpot that an admin removed works all the same.
 - API and worker need the right to read the record, and no right to change it. **Whoever can change it, or the settings of the worker, can switch writing on.** The program does not see whether a proof is true.

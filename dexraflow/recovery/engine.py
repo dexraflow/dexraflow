@@ -35,6 +35,7 @@ MAX_WAIT = 30.0
 FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this,
 LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is not older than this
 LOOKS = 3
+PATIENCE = (2.0, 4.0, 8.0, 16.0)  # seconds before it looks again when only this run may still use the approval, and nobody can say whether it may write
 LATE = timedelta(seconds=20)      # from the beginning of that look until the request leaves: the notes in between may not take longer
 RETRY_CHAIN = 10
 NOT_OURS = "nothing shows that Dexraflow wrote it"
@@ -95,15 +96,20 @@ def to_look_at(results: list[dict]) -> str:
 
 
 class _NotNow(Exception):
-    """The last look before a write did not give a clear answer, and nothing was sent."""
+    """The last look before a write did not give a clear answer, and nothing was sent. `again`: see `NotSent`."""
+
+    def __init__(self, why: str, again: bool = False):
+        super().__init__(why)
+        self.again = again
 
 
 class NotSent(DexraflowError):
-    """From whoever notes that an approval is used: it could not be noted, or (`over`) the approval was taken back in this moment."""
+    """From whoever is asked right before a write. `over`: the approval was taken back in this moment. `again`: it could not be read whether
+    this server may write, which can be over in a minute, so whoever runs this tries the plan again, as after a silence of the database."""
 
-    def __init__(self, why: str, over: bool = False):
-        super().__init__("DX502", why)
-        self.over = over
+    def __init__(self, why: str, over: bool = False, again: bool = False, reason: str = ""):
+        super().__init__("DX502", why, "Nothing was written.", "Try again.", reason)
+        self.over, self.again = over, again
 
 
 # Why something was refused, for a program. The words for a person can change, these do not.
@@ -1073,6 +1079,8 @@ class RecoveryEngine:
                 spent = bool(self.spent and self.spent(plan["id"]))
                 if not any(r["wrote"] for r in results) and not spent and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
                                                                                       held=(plan["id"], token), operations=APPROVED, why=str(e)):
+                    if e.again:
+                        raise DexraflowError("DX502", f"The current state could not be confirmed: {e}", fix=STANDS, reason=NOT_CONFIRMED) from e
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS, reason=NOT_CONFIRMED) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}" + (". The approval is used up, so it takes a new plan" if spent else ""), False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
@@ -1132,6 +1140,14 @@ class RecoveryEngine:
             self.refused = e.kind
             raise _NotNow(mask(str(e), emails=True)[:200]) from e
 
+    def _once_more(self, e: DexraflowError, plan: dict, times: int) -> None:
+        """Nothing was sent, because somebody who has to say yes gave no answer. The next run can try again, but not when the approval is noted as used:
+        then only this one may go on with it, so it waits a while itself. It comes back when everything is to be looked at once more."""
+        again = isinstance(e, NotSent) and e.again
+        if not again or times > len(PATIENCE) or not (self.spent and self.spent(plan["id"])):
+            raise _NotNow(str(e), again) from e
+        self.sleep(PATIENCE[times - 1])
+
     def _doubt_now(self, plan: dict) -> str:
         """`_doubt` for a plan that is being applied: no answer stops it before the next write."""
         try:
@@ -1142,7 +1158,7 @@ class RecoveryEngine:
     def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
         """One correction: (outcome, why, whether a request was sent). It comes back to the top only
         after a request that was refused, or that never left, so stopping there leaves nothing half-done."""
-        wrote, unprepared = False, 0
+        wrote, silent, unprepared = False, 0, 0
         while True:
             doubt = self._doubt_now(plan)                   # it can have been withdrawn during a wait, or since the last change
             answered = self.clock()
@@ -1179,7 +1195,9 @@ class RecoveryEngine:
             except NotSent as e:
                 if e.over:
                     return "failed", f"stopped before writing: its approval does not count any more: {e}", wrote
-                raise _NotNow(str(e)) from e
+                silent += 1
+                self._once_more(e, plan, silent)
+                continue
             if attempt is None:
                 raise self._replaced(plan)
             self._mark(plan, token, a["key"], RECOVERING)
@@ -1187,7 +1205,9 @@ class RecoveryEngine:
                 over = self.still(plan["id"]) if self.still else ""
             except DexraflowError as e:
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why="the approval could not be checked in the last moment, so it was not sent")
-                raise _NotNow(str(e)) from e
+                silent += 1
+                self._once_more(e, plan, silent)
+                continue
             if over:
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=f"not sent: {over}")
                 return "failed", f"stopped before writing: its approval does not count any more: {over}", wrote

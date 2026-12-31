@@ -15,6 +15,7 @@ from server_world import ServerWorld  # noqa: E402
 from dexraflow import remote  # noqa: E402
 from dexraflow.client import Conflict  # noqa: E402
 from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.recovery import engine as E  # noqa: E402
 from dexraflow.recovery.service import APPLY as WRITE  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
 from dexraflow.server import journal_s3, qualification  # noqa: E402
@@ -294,6 +295,64 @@ def test_a_record_that_goes_away_right_before_the_request(w, c, monkeypatch, las
     c.apply(target)
     assert not c.gtm.hubspot.writes and here
     assert states(c) == (["approved"] * 2 if last == 2 else ["approved", "failed"])      # in the last moment it was noted as used already, and it is never used twice
+
+
+def silent(w, monkeypatch, name, when):
+    """From here on the record cannot be read at this place, whenever `when` says so of the how manieth time it is."""
+    real, times = getattr(W.Run, name), []
+    good = w.record
+
+    def then(self, plan):
+        times.append(plan)
+        self.setup.record = File(OSError("the store does not answer")) if when(len(times)) else good
+        try:
+            return real(self, plan)
+        finally:
+            self.setup.record = good
+    monkeypatch.setattr(W.Run, name, then)
+    return times
+
+
+@needs_postgres
+@pytest.mark.parametrize("name", ["before_sending", "still"])
+@pytest.mark.parametrize("leads, fails", [(1, (1,)), (3, (1, 2, 3))])
+@pytest.mark.parametrize("nth", [1, 2, 3])
+def test_a_record_that_cannot_be_read_right_before_a_change_ends_nothing(w, c, monkeypatch, name, leads, fails, nth):
+    """`nth`: before which change of the first lead. From the second on, and after the use was noted, only the same run may go on with the approval."""
+    target = approved(c, leads, fails)
+    w.qualified()
+    silent(w, monkeypatch, name, lambda n: n == nth)
+    n = put_in(c, target)
+    w.work()
+    if result(c, n)["status"] == "waiting":                  # nothing had left, so it was put back like for a silent database
+        assert name == "before_sending" and nth == 1 and "cannot be read" in result(c, n)["result"]["problem"], result(c, n)
+        assert states(c).count("approved") >= 1 and result(c, n)["result"]["code"] == "DX502"
+        w.pg.sql("update jobs set not_before = clock_timestamp()")
+        w.work()
+    assert result(c, n)["status"] == "finished" and not result(c, n)["result"]["problems"], result(c, n)
+    assert states(c) == ["recovered"] * leads
+    assert len(c.gtm.hubspot.writes) == 3 * leads, c.gtm.hubspot.writes      # a score, an owner and a task for each, once
+
+
+@needs_postgres
+@pytest.mark.parametrize("name", ["before_sending", "still"])
+@pytest.mark.parametrize("leads, fails", [(1, (1,)), (3, (1, 2, 3))])
+def test_a_record_that_can_never_be_read_right_before_a_change_comes_to_an_end(w, c, monkeypatch, name, leads, fails):
+    target = approved(c, leads, fails)
+    w.qualified()
+    asked = silent(w, monkeypatch, name, lambda n: True)
+    n = put_in(c, target)
+    for _ in range(W.MOST_SILENT + 5):
+        w.work()
+        w.pg.sql("update jobs set not_before = clock_timestamp() where status = 'waiting'")
+    j = result(c, n)
+    assert not c.gtm.hubspot.writes and j["status"] in ("failed", "finished"), j
+    if name == "before_sending":                             # no request was near, so the approval is as good as before
+        assert j["status"] == "failed" and j["result"]["code"] == "DX502" and states(c) == ["approved"] * leads, j
+        assert len(asked) == W.MOST_SILENT + 1
+    else:                                                    # its use was noted, so it is over
+        assert states(c) == ["failed"] * leads and "used up" in str(c.ledger().plans()), j
+        assert len(asked) == leads * (len(E.PATIENCE) + 1)
 
 
 @needs_postgres

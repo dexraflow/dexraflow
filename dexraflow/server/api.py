@@ -63,6 +63,7 @@ class Settings:
     client_id: str = ""                 # of the command line, at the login service
     schema: str = "public"
     public_url: str = ""                # where people reach this server, such as https://dexraflow.example.com
+    api_url: str = ""                   # where programs and the command line reach it, when that is another name. `run.Named` keeps the two apart
     console: Any = None                 # the login of the console at the login service. Without it there is none (`web.py`)
     hubspot: Any = None                 # Dexraflow's own app at HubSpot. Without it HubSpot is connected with a key (`hubspot_login.py`)
     proxies: tuple = ()                 # the networks of what stands in front, whose word about the sender's address counts
@@ -242,6 +243,7 @@ async def whole(request: Request) -> bytes:
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
                   default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json",
+                  servers=[{"url": settings.api_url}] if settings.api_url else None,
                   redirect_slashes=False)       # it would send a client to http://, together with the key in its request: this program does not see that TLS ended in front of it
     auth, door = Auth(settings.dsn, settings.schema, settings.logins, origin_of(settings.public_url, settings.local) if settings.console else ""), Door(settings.sender_a_minute, settings.senders_a_minute)
     flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
@@ -421,7 +423,8 @@ def create(settings: Settings) -> FastAPI:
         """Approve exactly what was signed. The name comes from the login. The worker checks the signature again before each write."""
         found, who, now = there(desk, target_of(target)), desk.caller, settings.clock()
         if who.session:                         # what a browser shows could be somebody else's page. The approver's own computer works out what is signed
-            raise DexraflowError("DX602", "A plan is approved on your own computer, not in the browser", fix=f"Run: dexraflow recovery approve {target} --remote", reason="not_from_here")
+            raise DexraflowError("DX602", "A plan is approved on your own computer, not in the browser",
+                                 fix=f"Run: {f'dexraflow login --server {settings.api_url} and then ' if settings.api_url else ''}dexraflow recovery approve {target} --remote", reason="not_from_here")
         if not settings.writes():
             raise qualification.refused()
         said = approval.read(what.statement)

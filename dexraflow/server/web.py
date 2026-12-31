@@ -307,8 +307,9 @@ def add(p: Any) -> None:
 
     @app.get("/v1/session", tags=["browser"])
     def session(request: Request) -> dict:
-        """Who is logged in, also without a project. `as` is what a page sends along as X-Dexraflow-As, so that it does nothing for somebody else who signed in since. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers."""
-        out: dict[str, Any] = {"signed_in": False, "name": "", "project": None, "roles": [], "may_create": "off", "login": bool(console)}
+        """Who is logged in, also without a project. `as` is what a page sends along as X-Dexraflow-As, so that it does nothing for somebody else who signed in since. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers.
+        `api` is the address for programs and the command line, on a server where it is another one."""
+        out: dict[str, Any] = {"signed_in": False, "name": "", "project": None, "roles": [], "may_create": "off", "login": bool(console), **({"api": settings.api_url} if settings.api_url else {})}
         try:
             who: Login = auth.somebody(request)
         except NotSignedIn:

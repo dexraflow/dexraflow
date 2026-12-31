@@ -47,6 +47,7 @@ All notable changes to this project are recorded here. The format follows
   - a login in the browser at your own login service, projects of one's own with an invite, and API keys that people make and turn off themselves
   - a [console](docs/recovery/server.md#the-console) to connect tools, write policies and look at plans. Nobody can approve in it: an approver signs on their own computer, as before
   - a login at HubSpot in place of a private app's token, renewed by the worker. Not tried at the real HubSpot
+  - an address of its own for programs and the command line (`DEXRAFLOW_API_URL`), beside the one for people. A login or key does nothing at the address for people, and a session of the browser nothing at the other. Without the setting nothing changes
   - customers' keys locked by the key service of AWS (`pip install "dexraflow[server,aws]"`), and an exchange of the worker's key
   - a way out for the API too, health checks, and a description of one image for all parts
   - a journal and a list of approvers in S3, daily work with a copy of the audit log, commands to forget a contact and to remove a customer, and a restore after which nothing old counts

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -121,18 +122,15 @@ class Front:
     url: str                            # without a slash at the end, or ""
     hosts: frozenset[str] | None        # what the Host header may be. None: it is not known, and only this computer can ask
     proxies: tuple
+    api: str = ""                       # the address for programs and the command line, when it is another one than that for people
+    api_hosts: frozenset[str] = frozenset()
 
 
-def front(local: bool, port: int) -> Front:
-    """Anybody who can reach the address could send a password in the open, or write their own X-Forwarded-For. So an address that others reach
-    needs a server for others, a public name with https, and the networks of what ends TLS."""
-    at, url, listed = _listen(), (os.environ.get("DEXRAFLOW_PUBLIC_URL") or "").rstrip("/"), os.environ.get("DEXRAFLOW_PROXIES", "")
-    try:
-        proxies = tuple(ipaddress.ip_network(x.strip()) for x in listed.split(",") if x.strip())
-    except ValueError as e:
-        raise DexraflowError("DX102", "DEXRAFLOW_PROXIES must be networks, such as 10.0.0.0/24,10.0.1.0/24") from e
-    if any(n.prefixlen == 0 for n in proxies):
-        raise DexraflowError("DX102", "DEXRAFLOW_PROXIES must not be everybody", "Then each sender could write the address that the limits count.")
+def _address(setting: str, local: bool) -> tuple[str, str, frozenset[str]]:
+    """What a setting says: the address without a slash at the end, its name, and what the Host header is for it. Three times nothing when it is not set."""
+    url = (os.environ.get(setting) or "").rstrip("/")
+    if not url:
+        return "", "", frozenset()
     try:
         parts = urlsplit(url)
         named = parts.hostname or ""
@@ -140,45 +138,73 @@ def front(local: bool, port: int) -> Front:
         secure = parts.scheme == "https" or parts.scheme == "http" and local and named in ("localhost", "127.0.0.1", "::1")
     except ValueError:
         usable = secure = False
-    if url and not (usable and secure):
-        raise DexraflowError("DX102", "DEXRAFLOW_PUBLIC_URL must be like https://dexraflow.example.com", "Only a server for one person on this computer may use http://localhost.")
+    if not (usable and secure):
+        raise DexraflowError("DX102", f"{setting} must be like https://dexraflow.example.com", "Only a server for one person on this computer may use http://localhost.")
+    usual, name = 443 if parts.scheme == "https" else 80, f"[{named}]" if ":" in named else named
+    return url, named, frozenset({name, f"{name}:{usual}"} if parts.port in (None, usual) else {f"{name}:{parts.port}"})
+
+
+def front(local: bool, port: int) -> Front:
+    """Anybody who can reach the address could send a password in the open, or write their own X-Forwarded-For. So an address that others reach
+    needs a server for others, a public name with https, and the networks of what ends TLS."""
+    at, listed = _listen(), os.environ.get("DEXRAFLOW_PROXIES", "")
+    try:
+        proxies = tuple(ipaddress.ip_network(x.strip()) for x in listed.split(",") if x.strip())
+    except ValueError as e:
+        raise DexraflowError("DX102", "DEXRAFLOW_PROXIES must be networks, such as 10.0.0.0/24,10.0.1.0/24") from e
+    if any(n.prefixlen == 0 for n in proxies):
+        raise DexraflowError("DX102", "DEXRAFLOW_PROXIES must not be everybody", "Then each sender could write the address that the limits count.")
+    url, name, hosts = _address("DEXRAFLOW_PUBLIC_URL", local)
+    if local and os.environ.get("DEXRAFLOW_API_URL"):
+        raise DexraflowError("DX102", "With --local there is one address for everything", fix="Remove DEXRAFLOW_API_URL, or start it without --local.")
+    api, other, api_hosts = _address("DEXRAFLOW_API_URL", False)
+    if api and (not url or name.rstrip(".") == other.rstrip(".")):      # a browser sends a cookie to every port of a name, so another port is no other name
+        raise DexraflowError("DX102", "DEXRAFLOW_API_URL needs a DEXRAFLOW_PUBLIC_URL with another name", "One is for programs and the command line, and the other one for people and their browsers.",
+                             fix="Set both, such as https://api.example.com and https://app.example.com, or remove DEXRAFLOW_API_URL.")
     if not at.is_loopback:
         if local:
             raise DexraflowError("DX102", "With --local only this computer may reach the API", fix="Remove DEXRAFLOW_LISTEN, or start it without --local.")
         if not url or not proxies:
             raise DexraflowError("DX102", f"{'DEXRAFLOW_PROXIES' if url else 'DEXRAFLOW_PUBLIC_URL'} is not set, and others can reach this address",
                                  fix="Set both: the https address that people use, and the networks of the load balancer.")
-    if url:
-        usual, name = 443 if parts.scheme == "https" else 80, f"[{named}]" if ":" in named else named
-        hosts = {name, f"{name}:{usual}"} if parts.port in (None, usual) else {f"{name}:{parts.port}"}
-    else:
-        hosts = {f"{n}:{port}" for n in ("localhost", "127.0.0.1", "[::1]")} if local else set()
-    return Front(str(at), url or (f"http://localhost:{port}" if local else ""), frozenset(hosts) or None, proxies)
+    if not url and local:
+        hosts = frozenset(f"{n}:{port}" for n in ("localhost", "127.0.0.1", "[::1]"))
+    return Front(str(at), url or (f"http://localhost:{port}" if local else ""), hosts or None, proxies, api, api_hosts)
 
 
 class Named:
     """What stands in front of the whole API. It answers only to its own name. Otherwise a page of somebody else, whose name leads to this address, could talk to the API as if it were its own, and
     an address that is made from the Host header would lead to them. A load balancer asks for /healthz by number.
 
+    With a second name, `api`, each one does its own work and nothing else, and that is decided here, before anything reads the request. The one for programs takes a login or key in the
+    Authorization header, and has no page and no cookie. The one for people takes the session of a browser, and no such header. So what was stolen or set up for one is no use at the other.
+
     And nobody can fill the connections, which all customers share. Above MOST_REQUESTS a request is refused, except /healthz. An answer closes its
     connection when the request did not arrive whole, because nobody would end that one, when MOST_RESTING others wait for their next request, and when it
     is a refusal or for /healthz: these count for nobody, so there must not be a second one behind it.
     And whoever does not read an answer within SENDING is cut off. Until it is out, the request counts for its sender (`web.UNTIL_SENT`)."""
 
-    def __init__(self, app: Any, hosts: frozenset[str] | None):
+    def __init__(self, app: Any, hosts: frozenset[str] | None, url: str = "", api: str = "", api_hosts: frozenset[str] = frozenset()):
         from .web import UNTIL_SENT
         self.app, self.hosts, self.until_sent = app, hosts, UNTIL_SENT
+        self.url, self.api, self.api_hosts = url, api, api_hosts
         self._here = 0
         self._resting: OrderedDict[Any, float] = OrderedDict()       # the other end of a connection -> when it was answered. One that was closed there counts until its time is over
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        send = _in_time(send)
+        send, said = _in_time(send), [v.decode("latin-1").lower() for k, v in scope["headers"] if k == b"host"]
+        if self.api:
+            programs = len(said) == 1 and said[0] in self.api_hosts
+            send = _with_two_names(send, programs)
+            if programs:                        # nothing behind this ever sees a cookie of a request that came here
+                scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"cookie"]}
         if scope["path"] != "/healthz":
-            said = [v.decode("latin-1").lower() for k, v in scope["headers"] if k == b"host"]
-            if self.hosts is not None and (len(said) != 1 or said[0] not in self.hosts):
+            if self.hosts is not None and (len(said) != 1 or said[0] not in self.hosts | self.api_hosts):
                 return await self._refuse(send, 421, b'{"title":"Not found","status":421,"code":"DX602","reason":"other_host","detail":"This server has another name","fix":"Use the address that you were given.","retryable":false}')
+            if self.api and (no := self._not_here(scope, programs)):
+                return await self._refuse(send, *no)
             if self._here >= MOST_REQUESTS:
                 return await self._refuse(send, 503, b'{"title":"Service unavailable","status":503,"code":"DX401","reason":"too_many_requests","detail":"Too many requests to Dexraflow at the moment","fix":"Wait a moment.","retryable":true}')
         health = scope["path"] == "/healthz"
@@ -208,11 +234,37 @@ class Named:
         finally:
             self._here -= not health
 
+    def _not_here(self, scope: Any, programs: bool) -> tuple[int, bytes] | None:
+        """Why this name does not answer that request, or None. On the name for programs whatever is not listed is closed. `/v1/login` is what `dexraflow login` asks before anybody is logged in."""
+        path, shown = scope["path"], any(k == b"authorization" for k, _ in scope["headers"])
+        if programs and (path == "/v1/login" or shown and path.startswith("/v1/")) or not programs and not shown and path != "/v1/login":
+            return None
+        if programs and path.startswith("/v1/"):
+            status, title, reason, detail, fix = 401, "Not signed in", "not_signed_in", "No valid login or API key", f"Send it in the Authorization header. A browser uses {self.url}."
+        elif programs:
+            status, title, reason, detail, fix = 421, "Not found", "other_address", "This address is for programs and the command line only", f"In the browser, use {self.url}."
+        else:
+            status, title, reason, detail, fix = 421, "Not found", "other_address", "This address is for the browser only, so a login or API key in a request is not looked at", f"Programs and the command line use {self.api}."
+        return status, json.dumps({"title": title, "status": status, "code": "DX602", "reason": reason, "detail": detail, "fix": fix, "retryable": False}).encode()
+
     @staticmethod
     async def _refuse(send: Any, status: int, body: bytes) -> None:
-        again = [(b"retry-after", b"2")] if status == 503 else []
+        again = [(b"retry-after", b"2")] if status == 503 else [(b"www-authenticate", b"Bearer")] if status == 401 else []
         await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/problem+json"), (b"cache-control", b"no-store"), (b"content-length", str(len(body)).encode()), (b"connection", b"close"), *again]})
         await send({"type": "http.response.body", "body": body})
+
+
+def _with_two_names(send: Any, programs: bool) -> Any:
+    """What every answer has on a server with two names, also a refusal: a browser comes back by https only, and takes nothing for a page that does not say so. Not for the names below
+    these: they may belong to others. And the name for programs never sets a cookie."""
+    more = [(b"strict-transport-security", b"max-age=31536000"), (b"x-content-type-options", b"nosniff")]
+
+    async def out(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            has = [(k, v) for k, v in message.get("headers", ()) if not (programs and k.lower() == b"set-cookie")]
+            message = {**message, "headers": has + [x for x in more if x[0] not in {k.lower() for k, _ in has}]}
+        await send(message)
+    return out
 
 
 def _in_time(send: Any) -> Any:
@@ -284,12 +336,12 @@ def api(port: int, local: bool) -> int:
     settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), journal,
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE"), clients=frozenset(os.environ.get("DEXRAFLOW_LOGIN_CLIENTS", "").replace(",", " ").split())) if issuer else None,
                         os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"),
-                        public_url=where.url, proxies=where.proxies, console=_console(), hubspot=hubspot(wait=HUBSPOT_WAIT), local=local, only=only, record=qualification.named())
+                        public_url=where.url, api_url=where.api, proxies=where.proxies, console=_console(), hubspot=hubspot(wait=HUBSPOT_WAIT), local=local, only=only, record=qualification.named())
     settings.ready = guard = _guard(settings.dsn, journal)
     settings.server = guard.start()             # last: a mix of the parts of two servers does not start
     _says(settings.record, settings.server)
     # Who sent a request is read by Dexraflow itself (`web.sender`), from `proxies`: uvicorn would believe every program on this computer. Its own log goes through the filter above.
-    uvicorn.run(Named(create(settings), where.hosts), host=where.at, port=port, access_log=False, server_header=False, proxy_headers=False, http="h11", ws="none", log_config=None,
+    uvicorn.run(Named(create(settings), where.hosts, where.url, where.api, where.api_hosts), host=where.at, port=port, access_log=False, server_header=False, proxy_headers=False, http="h11", ws="none", log_config=None,
                 limit_concurrency=MOST_CONNECTIONS, timeout_keep_alive=KEEP_ALIVE if where.proxies else KEEP_ALIVE_HERE, timeout_graceful_shutdown=LAST_REQUESTS)
     return 0
 

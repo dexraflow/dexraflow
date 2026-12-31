@@ -93,6 +93,30 @@ def test_the_command_that_the_console_shows_finds_the_key_of_the_guide(w, monkey
     assert w.pg.sql("select count(*) from recovery_plans where status = 'approved'")[0][0] == 2                 # one for each lead
 
 
+def test_the_command_says_which_key_it_signs_with(w, monkeypatch, tmp_path):
+    """An approver of two servers has the key of the guide for one of them, and ~/.ssh/id_ed25519 is registered at the other. They were told only that the key is wrong."""
+    c = w.ready()
+    w.work()
+    c.gtm.batch(1, fails=(1,))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ssh = tmp_path / "home" / ".ssh"
+    ssh.mkdir(parents=True)
+    ssh_key(ssh, "other").rename(ssh / "dexraflow_approver")
+    said = []
+
+    def approve(key=""):
+        said.clear()
+        return remote.approve(target, key, out=said.append, ask=lambda q: (said.append(q), target)[1], client=person(w, c.approver), now=w.now)
+    with pytest.raises(DexraflowError, match="not one of the key") as e:
+        approve()
+    assert e.value.reason == "wrong_signature" and str(ssh / "dexraflow_approver") in e.value.fix and "--signing-key" in e.value.fix
+    for key, file in (("", ssh / "dexraflow_approver"), (str(c.approver.key), c.approver.key)):
+        if key:
+            assert approve(key) == 0
+        assert next(i for i, x in enumerate(said) if str(file) in x) < next(i for i, x in enumerate(said) if x.startswith("Approve exactly this"))
+
+
 def test_the_example_of_the_proposal(w, c, capsys):
     c.gtm.batch(4, fails=(2, 3))
     dx = program(w, c)

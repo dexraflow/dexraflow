@@ -236,7 +236,7 @@ def add(p: Any) -> None:
         """That this program runs, and nothing else: whoever asks can be anybody. Without a thread, so that it answers also when all of them are taken."""
         return {"ok": True}
 
-    @app.get("/auth/login", tags=["browser"], include_in_schema=bool(console))
+    @app.get("/auth/login", tags=["browser"], include_in_schema=bool(console), openapi_extra=settings.in_a_browser())
     def begin(request: Request, back: str = "/console/") -> Any:
         """Send the browser to the login service. What the answer has to fit is stored here, and bound to this browser."""
         if not console or not settings.logins:
@@ -259,7 +259,7 @@ def add(p: Any) -> None:
         cookie(answer, mine, browser, MINUTES * 60, "lax")         # not strict: the way back begins at another server
         return answer
 
-    @app.get("/auth/callback", tags=["browser"], include_in_schema=bool(console))
+    @app.get("/auth/callback", tags=["browser"], include_in_schema=bool(console), openapi_extra=settings.in_a_browser())
     def finish(request: Request) -> Any:
         """The way back. The state is good once, and only in the browser that began."""
         if not console or not settings.logins:
@@ -295,7 +295,7 @@ def add(p: Any) -> None:
         answer.delete_cookie(mine, path="/", secure=secure, httponly=True, samesite="lax")
         return answer
 
-    @app.post("/auth/logout", tags=["browser"], include_in_schema=bool(console))
+    @app.post("/auth/logout", tags=["browser"], include_in_schema=bool(console), openapi_extra=settings.in_a_browser())
     def logout(request: Request) -> JSONResponse:
         """Ends this session here, at once. The login service may still know the browser: that is a session of its own."""
         answer = Plain({"signed_in": False})

@@ -11,6 +11,7 @@ from .together import Asked
 
 RATE_LIMITED, UNAVAILABLE, AUTH, PERMISSION, INVALID, NOT_FOUND, REFUSED, EXISTS = (
     "rate limited", "unavailable", "authentication", "permission", "invalid", "not found", "refused", "is there already")
+NOT_SENT = "not sent"            # a write that would have had to ask something first. The engine looks again
 
 
 class DestinationError(Exception):
@@ -60,7 +61,7 @@ class Destination(Asked, ABC):
     def check_writable(self, action: str) -> None:
         """Raise DestinationError(REFUSED) when a write would be refused. Changes nothing."""
 
-    # Writes. Each sends one request, once. Only `engine.apply` calls them.
+    # Writes. Each sends one request, once, and asks and waits for nothing before it: that is what `prepare` is for. Only `engine.apply` calls them.
     @abstractmethod
     def set_fields(self, object_id: str, values: dict[str, str]) -> None: ...
 

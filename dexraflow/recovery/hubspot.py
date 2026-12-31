@@ -23,10 +23,10 @@ from urllib.parse import quote
 import requests
 
 from ..crm.base import CRMError, MissingScope, WriteRefused
-from ..crm.hubspot import API, TASK_TO_CONTACT, HubSpotCRM, HubSpotError, scopes_from_error
+from ..crm.hubspot import API, TASK_TO_CONTACT, HubSpotCRM, HubSpotError, NotPrepared, scopes_from_error
 from ..errors import mask
 from ..util import utcnow
-from .destinations import (AUTH, INVALID, NOT_FOUND, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE, Destination,
+from .destinations import (AUTH, INVALID, NOT_FOUND, NOT_SENT, PERMISSION, RATE_LIMITED, REFUSED, UNAVAILABLE, Destination,
                            DestinationError, Match)
 from .model import FieldState, Snapshot, Task, when
 
@@ -51,6 +51,8 @@ def _translate(e: Exception, action: str) -> DestinationError:
         return DestinationError(REFUSED, str(e), code="DX302")
     if isinstance(e, MissingScope):
         return DestinationError(PERMISSION, str(e), code="DX301")
+    if isinstance(e, NotPrepared):
+        return DestinationError(NOT_SENT, str(e), code=e.code)
     if isinstance(e, HubSpotError):
         if e.status == 403:
             return DestinationError(PERMISSION, f"the HubSpot token lacks {', '.join(scopes_from_error(e.body, action)) or 'a scope'}", code="DX301")
@@ -232,18 +234,28 @@ class HubSpotDestination(Destination):
 
     # -- writes -----------------------------------------------------------------
     def check_writable(self, action: str) -> None:
+        self._no_reader(action)
+        self._ask_whose(action, functools.partial(self._crm._check_write, action))
+
+    def prepare(self) -> bool:
+        return not self.read_only and bool(self._ask_whose("prepare", self._crm.prepare))
+
+    def _no_reader(self, action: str) -> None:
         if self.read_only:
             raise DestinationError(REFUSED, f"write refused ({action}): this command only reads", code="DX302")
+
+    @staticmethod
+    def _ask_whose(action: str, ask: Callable[[], Any]) -> Any:
         try:
-            self._crm._check_write(action)
+            return ask()
         except CRMError as e:
             raise _translate(e, action) from e
         except (requests.RequestException, AttributeError, TypeError, ValueError) as e:       # nothing was sent yet
             raise DestinationError(UNAVAILABLE, "HubSpot could not confirm which account the key belongs to", code="DX501") from e
 
     def _write(self, action: str, method: str, url: str, body: dict) -> dict:
-        self.check_writable(action)
-        try:
+        self._no_reader(action)
+        try:                                            # the guard is in it, and asks nobody: the look right before this must not grow old
             answer = self._crm.write(method, url, action=action, once=True, json=body)
         except CRMError as e:
             raise _translate(e, action) from e

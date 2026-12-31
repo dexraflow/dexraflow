@@ -53,6 +53,11 @@ class HubSpotError(CRMError):
     detail: str | None = None   # the method and address of the call: shown only with --debug, never logged
 
 
+class NotPrepared(HubSpotError):
+    """A write that must not wait was not sent, because something would have to be asked first. See `prepare`."""
+    code = "DX501"
+
+
 def scopes_from_error(body: Any, action: str) -> list[str]:
     """Scope names HubSpot put in a 403 body, else the documented ones for `action`."""
     found: list[str] = []
@@ -83,8 +88,8 @@ class HubSpotCRM(CRM):
 
     def __init__(self, token: Any, portal_id: str, allowed_writes: set[str] | None = None,
                  app_domain: str = "app.hubspot.com", session: Any = None, timeout: int = 30):
-        """`token` is the token itself, or what gives a valid one before each request: `now(write)`, and `refused(token)` when
-        HubSpot did not take it (`dexraflow/server/tokens.py`)."""
+        """`token` is the token itself, or what gives a valid one before each request: `now(write)`, `held()` for the one that needs
+        no question, and `refused(token)` when HubSpot did not take it (`dexraflow/server/tokens.py`)."""
         self.account_id = str(portal_id)
         self._allowed = allowed_write_accounts() if allowed_writes is None else {str(x) for x in allowed_writes}
         self._domain, self._timeout = app_domain, timeout
@@ -119,16 +124,16 @@ class HubSpotCRM(CRM):
             self._token_of, self._token_portal = token, None
         return token
 
-    def _call(self, method: str, url: str, *, repeatable: bool = True, attempts: int = http.ATTEMPTS, write: bool = False, **kw: Any) -> dict:
+    def _call(self, method: str, url: str, *, repeatable: bool = True, attempts: int = http.ATTEMPTS, write: bool = False, token: str = "", **kw: Any) -> dict:
         """One request, with a timeout and retries (see dexraflow/http.py). `repeatable` is
         False for a call that creates something: it is then retried only when HubSpot
-        clearly did not act on it."""
+        clearly did not act on it. With `token` it is sent with this one, and nobody is asked for another."""
         used: list[str] = []
 
         def ask() -> Any:
             own = {}
             if self._tokens:
-                used.append(self._valid(write))
+                used.append(token or self._valid(write))
                 own = {"headers": {"Authorization": f"Bearer {used[-1]}"}}
             return self._s.request(method, url, timeout=timeout, **{"allow_redirects": False, **own, **kw})
         # The message never holds the request address: its path can carry a record id.
@@ -176,10 +181,15 @@ class HubSpotCRM(CRM):
 
     def write(self, method: str, url: str, *, action: str, once: bool = False, **kw: Any) -> dict:
         """THE write guard: every change to HubSpot goes through here. `once` sends the request
-        a single time, for a caller that must look at the record again before each try."""
-        self._check_write(action)
+        a single time, for a caller that must look at the record again before each try. Nothing is asked
+        and nothing waits before it: what is not known yet raises NotPrepared, and nothing was sent."""
+        self._check_write(action, ask=not once)
         if once:
             kw["attempts"] = 1
+            if self._tokens:
+                kw["token"] = self._tokens.held()
+                if not kw["token"] or kw["token"] != self._token_of:        # it ends soon, or it is not the one whose account was asked
+                    raise NotPrepared("the login at HubSpot has to be renewed first, so nothing was sent")
         try:
             return self._call(method, url, repeatable=method != "POST" and not once, **({"write": True} if self._tokens else {}), **kw)   # a POST creates a record
         except HubSpotError as e:
@@ -187,15 +197,33 @@ class HubSpotCRM(CRM):
                 raise MissingScope(action, scopes_from_error(e.body, action)) from e
             raise
 
-    def _check_write(self, action: str) -> None:
+    def _check_write(self, action: str, ask: bool = True) -> None:
         """Refuse unless this portal is allowed and the token belongs to it. A write that reads
-        first (delete_task) calls this before its read, so a refused write makes no request at all."""
+        first (delete_task) calls this before its read, so a refused write makes no request at all.
+        Without `ask` it sends nothing itself."""
         if not self.account_id or self.account_id not in self._allowed:
             raise WriteRefused(f"write refused ({action}): portal {self.account_id or '<unknown>'} is not in ALLOWED_WRITE_PORTALS")
         if self._token_portal is None:
-            self._token_portal = str(self._call("GET", f"{API}/account-info/v3/details").get("portalId") or "")
+            if not ask:
+                raise NotPrepared("whose account the HubSpot token is for has to be asked first, so nothing was sent")
+            self._ask_portal()
         if self._token_portal != self.account_id:
             raise WriteRefused(f"write refused ({action}): the token belongs to another portal than {self.account_id}")
+
+    def _ask_portal(self) -> None:
+        self._token_portal = str(self._call("GET", f"{API}/account-info/v3/details").get("portalId") or "")
+
+    def prepare(self) -> bool:
+        """Ask now for what a write needs to know: a token that lasts a while, and whose it is. True when the account was asked,
+        so what was read before that may be old. For an account that may not be written to nothing is asked. The guard refuses that one, and a token of another account."""
+        if self.account_id not in self._allowed:
+            return False
+        if self._tokens:
+            self._valid(False)
+        if self._token_portal is not None:
+            return False
+        self._ask_portal()
+        return True
 
     # -- reads ------------------------------------------------------------------
     def owners(self) -> dict[str, str]:

@@ -18,7 +18,7 @@ from ..util import parse_ts, utcnow
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
+from .destinations import EXISTS, NOT_SENT, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
@@ -1106,8 +1106,11 @@ class RecoveryEngine:
 
     def _last_look(self, a: dict, plan: dict, policy: Policy, execution: Execution) -> tuple[str, str]:
         """What HubSpot shows right before a write. Waiting out a rate limit can take minutes, and a
-        person or a newer execution can change the contact in that time, so an old answer is not used."""
+        person or a newer execution can change the contact in that time, so an old answer is not used.
+        What the write itself needs to know is asked before the look. When the look made that old, there is another one."""
+        service = self._other(a["kind"]) or self.destination
         for _ in range(LOOKS):
+            self._prepare(service)
             if self.clock() - self._looked > FRESH:
                 self._looked = self.clock()
                 state, why, _ = self._newer(policy, execution)
@@ -1117,10 +1120,17 @@ class RecoveryEngine:
                     return "changed" if state == CONFLICTED else "unknown", why
             before = self._seen = self.clock()
             state, why = self._look(a, plan, policy, execution, strict=True)
-            if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED:
+            if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED and not self._prepare(service):
                 return state, why
         other = f" or {place(a['kind'])}" if a["kind"] in HELD else ""
         return "unknown", f"n8n, HubSpot{other} answered too slowly to be sure that nothing changed in the meantime"
+
+    def _prepare(self, service: Destination | MessageDestination | OutreachDestination) -> bool:
+        try:
+            return service.prepare()
+        except DestinationError as e:
+            self.refused = e.kind
+            raise _NotNow(mask(str(e), emails=True)[:200]) from e
 
     def _doubt_now(self, plan: dict) -> str:
         """`_doubt` for a plan that is being applied: no answer stops it before the next write."""
@@ -1131,8 +1141,8 @@ class RecoveryEngine:
 
     def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
         """One correction: (outcome, why, whether a request was sent). It comes back to the top only
-        after a request that was refused, so stopping there leaves nothing half-done."""
-        wrote = False
+        after a request that was refused, or that never left, so stopping there leaves nothing half-done."""
+        wrote, unprepared = False, 0
         while True:
             doubt = self._doubt_now(plan)                   # it can have been withdrawn during a wait, or since the last change
             answered = self.clock()
@@ -1186,7 +1196,7 @@ class RecoveryEngine:
                 late = "too much time went by between the last look and the request, so it was not sent"
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=late)
                 raise _NotNow(late)
-            wrote, reference = True, ""
+            before, wrote, reference = wrote, True, ""      # nothing is asked and nothing waits from here on until the request leaves
             try:
                 if a["kind"] == TASK:
                     body = "\n\n".join(x for x in (a["expected"]["body"], marker(a["key"])) if x)
@@ -1200,6 +1210,12 @@ class RecoveryEngine:
                     self.destination.set_fields(plan["body"]["record"]["id"], {x["field"]: x["after"] for x in a["changes"]})
             except DestinationError as e:
                 said, self._said = mask(str(e), emails=True)[:200], e.detail       # the detail is shown, never stored
+                if e.kind == NOT_SENT:                  # something would have had to be asked first. It looks again, and that asks
+                    self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=said)
+                    wrote, unprepared = before, unprepared + 1
+                    if unprepared >= LOOKS:
+                        raise _NotNow(said) from e
+                    continue
                 self.refused = e.kind
                 if e.ambiguous:
                     self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)

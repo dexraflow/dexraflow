@@ -19,7 +19,7 @@ from .. import http
 from ..capabilities import CRM_ALL, READ_DEALS
 from ..promises import TYPES
 from ..config import allowed_write_accounts
-from ..errors import hide
+from ..errors import DexraflowError, hide
 from ..util import parse_ts
 from .base import CRM, CRMError, MissingScope, TaskWorkedOn, WriteRefused
 
@@ -81,13 +81,17 @@ class HubSpotCRM(CRM):
     # windows are the defaults, and rules.yaml still sets the ones the checks use.
     promises = (TYPES["contact_to_owner"], TYPES["owner_to_reply"])
 
-    def __init__(self, token: str, portal_id: str, allowed_writes: set[str] | None = None,
+    def __init__(self, token: Any, portal_id: str, allowed_writes: set[str] | None = None,
                  app_domain: str = "app.hubspot.com", session: Any = None, timeout: int = 30):
+        """`token` is the token itself, or what gives a valid one before each request: `now(write)`, and `refused(token)` when
+        HubSpot did not take it (`dexraflow/server/tokens.py`)."""
         self.account_id = str(portal_id)
         self._allowed = allowed_write_accounts() if allowed_writes is None else {str(x) for x in allowed_writes}
         self._domain, self._timeout = app_domain, timeout
         self._s = session or http.own_session()
-        self._s.headers.update({"Authorization": f"Bearer {hide(token)}", "Content-Type": "application/json"})
+        self._tokens = None if isinstance(token, str) else token
+        self._s.headers.update({"Content-Type": "application/json", **({} if self._tokens else {"Authorization": f"Bearer {hide(token)}"})})
+        self._token_of = ""                   # the token for which `_token_portal` was asked
         self._token_portal: str | None = None
         self.scope_gaps: set[str] = set()     # read scopes found missing (never fatal)
         self.server_date: str | None = None   # HubSpot's clock, from the last answer (used by `doctor`)
@@ -103,16 +107,38 @@ class HubSpotCRM(CRM):
         return cls(token, portal, app_domain=os.environ.get("HUBSPOT_APP_DOMAIN") or "app.hubspot.com")
 
     # -- transport --------------------------------------------------------------
-    def _call(self, method: str, url: str, *, repeatable: bool = True, attempts: int = http.ATTEMPTS, **kw: Any) -> dict:
+    def _valid(self, write: bool) -> str:
+        """A token that is valid now, from what gives them. Without one nothing is sent."""
+        try:
+            token = self._tokens.now(write)     # type: ignore[union-attr]
+        except DexraflowError as e:
+            err = HubSpotError(str(e))
+            err.code, err.status = e.code, {"DX102": 401, "DX401": 429}.get(e.code)
+            raise err from e
+        if token != self._token_of:             # another token: whose it is has to be asked again before a write
+            self._token_of, self._token_portal = token, None
+        return token
+
+    def _call(self, method: str, url: str, *, repeatable: bool = True, attempts: int = http.ATTEMPTS, write: bool = False, **kw: Any) -> dict:
         """One request, with a timeout and retries (see dexraflow/http.py). `repeatable` is
         False for a call that creates something: it is then retried only when HubSpot
         clearly did not act on it."""
+        used: list[str] = []
+
+        def ask() -> Any:
+            own = {}
+            if self._tokens:
+                used.append(self._valid(write))
+                own = {"headers": {"Authorization": f"Bearer {used[-1]}"}}
+            return self._s.request(method, url, timeout=timeout, **{"allow_redirects": False, **own, **kw})
         # The message never holds the request address: its path can carry a record id.
         where, host = f"{method} {url.split('?')[0]}", urlsplit(url).netloc or "api.hubapi.com"
         timeout = self._timeout if repeatable and method == "GET" else (min(http.CONNECT, self._timeout), self._timeout)
         try:
-            r = http.send(lambda: self._s.request(method, url, timeout=timeout, **{"allow_redirects": False, **kw}), repeatable=repeatable,
-                          attempts=attempts)
+            r = http.send(ask, repeatable=repeatable, attempts=attempts)
+            if r.status_code == 401 and self._tokens:        # it can end earlier than HubSpot said. A read is asked once more, with a new one. A write never is: whoever sent it looks first
+                self._tokens.refused(used[-1])
+                r = r if write else http.send(ask, repeatable=repeatable, attempts=attempts)
         except http.Unreachable as e:
             err = HubSpotError(f"Could not reach HubSpot at {host} ({e.reason})")
             err.code, err.ambiguous, err.detail = "DX501", e.ambiguous, where
@@ -155,7 +181,7 @@ class HubSpotCRM(CRM):
         if once:
             kw["attempts"] = 1
         try:
-            return self._call(method, url, repeatable=method != "POST" and not once, **kw)   # a POST creates a record
+            return self._call(method, url, repeatable=method != "POST" and not once, **({"write": True} if self._tokens else {}), **kw)   # a POST creates a record
         except HubSpotError as e:
             if e.status == 403:
                 raise MissingScope(action, scopes_from_error(e.body, action)) from e

@@ -241,9 +241,10 @@ function newProject() {
       had = true;                                           // made before, and the answer was lost on its way or came to another tab
     }
     whose = "";                                             // the same person, who has a project now
-    await start();
-    if (me && me.project) news = had && h("div", {class: "box look"}, p("This login is in the project ", val(me.project.name), " already."));
-    location.hash = "connections";
+    me = null;
+    known(await ask("/v1/session"));                        // and not the whole page as it stands: the overview would ask a dozen things first, one after the other
+    if (had && me.project) news = h("div", {class: "box look"}, p("This login is in the project ", val(me.project.name), " already."));
+    if (location.hash === "#connections") await route(); else location.hash = "connections";
     if (!had) say("The project is there.");
   })];
 }

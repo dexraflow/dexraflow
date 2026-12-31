@@ -240,6 +240,23 @@ def test_a_project_of_ones_own(tab, w, c, how):
     assert got == [{"name": "Made-up project", **({"invite": "a-made-up-code"} if how == "invite" else {})}]
 
 
+def test_a_new_project_leads_to_its_connections_at_once(tab, w, c):
+    """Not by way of the overview, which asks a dozen things one after the other: on a slow computer the button did nothing for five seconds and more."""
+    t = tab(c.admin)
+    session(t, may_create="open")
+    t.page.route("**/v1/recovery/**", lambda route: None)       # these are never answered
+
+    def made(route):
+        t.page.unroute("**/v1/session")                         # from here on it is the real one, who has a project
+        route.fulfill(status=201, json={"customer": c.tenant, "name": "Made-up customer", "person": c.admin.id})
+    t.page.route("**/v1/projects", made)
+    t.open().get_by_label("Name of the project").fill("Made-up customer")
+    t.press("Create the project")
+    expect(t.page.get_by_role("heading", name="Connections", level=1)).to_be_visible()
+    expect(t.page.get_by_role("status")).to_have_text("The project is there.")
+    assert t.page.url.endswith("/console/#connections") and not t.asked("GET", "/v1/recovery")
+
+
 # ------------------------------------------------------------ the review
 def shown_review(c, t, target):
     """(the lines of the command line, the words of the page)"""

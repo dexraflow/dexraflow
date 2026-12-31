@@ -748,13 +748,13 @@ def test_when_the_login_service_is_down_nobody_is_told_that_they_are_not_signed_
 @pytest.mark.parametrize("address", ["https://[::1", "https://n8n.example.com:99999", "n8n.example.com", "ftp://n8n.example.com", "https://"])
 def test_a_wrong_address_is_the_mistake_of_whoever_sent_it(w, address):
     c = w.ready()
-    r = c.admin.call("POST", "/v1/connections", {"service": "n8n", "address": address, "key": "made-up-n8n-key"})
+    r = c.admin.call("POST", "/v1/connections", {"service": "n8n", "address": address, "key": "made-up-n8n-key-1"})
     assert 400 <= r.status_code < 500 and "N8N_API_URL" not in r.text, r.text
 
 
 def test_an_empty_key_does_not_replace_the_one_that_works(w):
     c = w.ready()
-    assert 400 <= c.admin.call("POST", "/v1/connections", {"service": "hubspot", "address": str(4242000 + c.tenant), "key": " " * 12}).status_code < 500
+    assert 400 <= c.admin.call("POST", "/v1/connections", {"service": "hubspot", "address": str(4242000 + c.tenant), "key": " " * 20}).status_code < 500
     c.gtm.batch(2, fails=(2,))
     assert c.planned()
 

@@ -28,6 +28,7 @@ from .ledger import LEASE_SECONDS, RENEW_SECONDS, LeaseLost
 QUEUED, RUNNING, PAUSED, FINISHED, FAILED, STOPPED = "queued", "running", "waiting", "finished", "failed", "cancelled"
 OVER = (FINISHED, FAILED, STOPPED)
 INSPECT, PLAN, APPLY, CLOSE, DETECT = "inspect", "plan", "apply", "close", "detect"
+CHECK, REVOKE = "check", "revoke"        # open one connection, and withdraw the login of one that was removed. The second cannot be stopped: until it is done, the login is still there
 SILENT_SECONDS = 45                      # without an answer from the database. Under the 60 after which nothing is sent
 MOST_OPEN = 100                          # jobs of one customer that wait or run, without the look that belongs to each policy
 FIELDS = "id, kind, status, request, by_whom, by_person, by_key, created_at, finished_at, stop_asked, result, lease_no, died, request_digest"
@@ -102,6 +103,8 @@ class Jobs:
     def stop(self, job: int, by: str) -> dict:
         """One that waits ends at once, one that runs ends after the lead it is at. One that waits to look at what an interrupted
         write did still looks, and does nothing else: otherwise nobody would know. One whose worker is gone counts as waiting."""
+        if self.get(job)["kind"] == REVOKE:
+            raise DexraflowError("DX602", "Withdrawing a login cannot be stopped", fix="Connect the service again if it was a mistake.", reason="not_stopped")
         self._write(("update jobs set stop_asked=? where id=? and status in (?,?,?)", (by or "somebody", job, QUEUED, RUNNING, PAUSED)),
                     ("update jobs set status=?, finished_at=clock_timestamp() where id=? and (status=? or status=? and kind<>?)", (STOPPED, job, QUEUED, PAUSED, APPLY)),
                     ("update jobs set status=case when kind=? then ? else ? end, finished_at=case when kind=? then null else clock_timestamp() end where id=? and status=? and lease_until < clock_timestamp()",

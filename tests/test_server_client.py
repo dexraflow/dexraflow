@@ -220,11 +220,15 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
         remote.saved()
 
 
+# They need the session and the cookies of a browser, so no program can use them.
+ONLY_A_BROWSER = ("/v1/connections/hubspot/login", "/v1/connections/hubspot/pending", "/v1/connections/hubspot/confirm")
+
+
 def test_the_sdk_knows_every_address_of_the_api(w):
     """The API's own description, compared with what the SDK can ask for."""
     import inspect
     source = inspect.getsource(sdk) + inspect.getsource(remote)
-    missing = [p for p in w.client.app.openapi()["paths"] if p != "/v1/executions/events" and p.replace("/v1/recovery/plans/{target}", "").replace("/v1/recovery/batches/{target}", "").split("{")[0].rstrip("/") not in source]
+    missing = [p for p in w.client.app.openapi()["paths"] if p not in ("/v1/executions/events", *ONLY_A_BROWSER) and p.replace("/v1/recovery/plans/{target}", "").replace("/v1/recovery/batches/{target}", "").split("{")[0].rstrip("/") not in source]
     assert not missing, missing
 
 

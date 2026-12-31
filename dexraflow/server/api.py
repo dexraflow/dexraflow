@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterator, Literal
-from urllib.parse import urlsplit
 
 import psycopg2
 from fastapi import Depends, FastAPI, Header, Request
@@ -29,7 +28,7 @@ from starlette.requests import ClientDisconnect
 from typing_extensions import Annotated
 
 from .. import approval
-from ..errors import DexraflowError, mask, own_secrets
+from ..errors import MIN_KEY, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery import policy as policies
 from ..recovery.engine import REASONS, RecoveryEngine
@@ -37,13 +36,12 @@ from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
 from .approvals import AHEAD, CANCELLED, Journal, fits, noted, removed_lately
-from .capabilities import HOSTED, LOCAL, RECOVERY, permitted
+from .capabilities import HOSTED, LOCAL, RECOVERY, account_of, for_others, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
-from .jobs import APPLY, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
+from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .vault import Sealer
 from .views import batch_view, leads_view, plan_view
 
 log = logging.getLogger("dexraflow.server")
@@ -57,7 +55,7 @@ ABOUT = "https://dexraflow.example/errors/"
 @dataclass
 class Settings:
     dsn: str
-    sealer: Sealer
+    sealer: Any                         # `vault.Sealer`, or `kms.KmsSealer`
     journal: Journal
     logins: Logins | None = None
     client_id: str = ""                 # of the command line, at the login service
@@ -141,7 +139,7 @@ class NewPolicy(Body):
 class NewConnection(Body):
     service: Literal["n8n", "hubspot", "lemlist", "slack"]
     address: str = Field(max_length=300)
-    key: str = Field(min_length=8, max_length=4000)
+    key: str = Field(min_length=MIN_KEY, max_length=4000)        # a shorter one could not be hidden in messages: it could be part of an ordinary text
     write_key: str = Field("", max_length=4000)
 
 
@@ -176,8 +174,8 @@ def not_there() -> DexraflowError:
 
 def status_of(e: Any) -> int:
     by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413, "not_received": 408,
-                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "read_only": 409,
-                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "login_over": 409, "other_account": 409}
+                 "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "not_stopped": 409, "read_only": 409,
+                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "service_silent": 503, "login_over": 409, "other_account": 409}
     if isinstance(e, NotSignedIn):
         return 401
     if isinstance(e, policies.PolicyError):
@@ -568,25 +566,21 @@ def create(settings: Settings) -> FastAPI:
         if what.service not in (LOCAL if settings.local else HOSTED):
             raise DexraflowError("DX602", f"{what.service} cannot be connected to this server", "Only a server on your own computer can use it for now.", reason="service_not_offered")
         key, write_key = what.key.strip(), what.write_key.strip()
-        if any(len(k) < 8 or not re.fullmatch(r"[!-~]+", k) for k in (key, *([write_key] if what.write_key else []))):
-            raise DexraflowError("DX602", "The key is empty, too short, or has characters that do not belong in a key", reason="not_readable")
+        if any(len(k) < MIN_KEY or not re.fullmatch(r"[!-~]+", k) for k in (key, *([write_key] if what.write_key else []))):
+            raise DexraflowError("DX602", f"The key is empty, shorter than {MIN_KEY} characters, or has characters that do not belong in a key", reason="not_readable")
         address = what.address.strip().rstrip("/")
-        account = address
         if what.service == "n8n":
             try:
                 with own_secrets():             # only its check of the address. Nothing is called, and the key is not kept
                     N8nEvidence(address, key)
             except DexraflowError as e:
                 raise DexraflowError("DX602", "This is not the address of an n8n API", "It looks like https://n8n.example.com/api/v1.", reason="not_readable") from e
-            parts = urlsplit(address)
-            if not settings.local and (parts.scheme != "https" or parts.port not in (None, 443)):
-                raise DexraflowError("DX102", "n8n has to be at an https:// address, at the usual port", reason="not_readable")
-            host = (parts.hostname or "").rstrip(".")
-            if not re.fullmatch(r"[a-z0-9.-]{1,253}|[0-9a-f:]{2,45}", host) or re.search(r"[^!-~]|[%\\#]|/\.", address):
-                raise DexraflowError("DX102", "The address of n8n has characters that do not belong there", "A name with other letters has to be written in its xn-- form.", reason="not_readable")
-            account = host if parts.port in (None, 443) else f"{host}:{parts.port}"
-        elif not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", address):
-            raise DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
+        account = account_of(what.service, address)
+        if not account:
+            raise DexraflowError("DX102", "The address of n8n has characters that do not belong there", "A name with other letters has to be written in its xn-- form.", reason="not_readable") if what.service == "n8n" else \
+                DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
+        if not settings.local and not for_others(what.service, address):
+            raise DexraflowError("DX102", "n8n has to be at an https:// address on the internet, at the usual port", reason="not_readable")
         secrets = {"key": key, **({"write_key": write_key} if write_key else {})}
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")
@@ -594,12 +588,21 @@ def create(settings: Settings) -> FastAPI:
         desk.store.note(desk.caller.label, "connected", what.service)
         return {"service": what.service, "address": address}
 
+    @app.post("/v1/connections/{service}/check", status_code=202, tags=["setup"])
+    def connection_check(desk: Admin, service: str, key: Key = None) -> dict:
+        """A job that opens this one connection, whatever else is connected, and writes nothing. Afterwards the account belongs to this project."""
+        if service not in {c["service"] for c in desk.store.connections()}:
+            raise DexraflowError("DX602", "This service is not connected", reason="not_connected")
+        return job_view(desk, desk.job(CHECK, {"service": service}, needed(key)))
+
     @app.delete("/v1/connections/{service}", tags=["setup"])
     def connection_off(desk: Admin, service: str) -> dict:
-        if not desk.store.disconnect(service):
+        """A key is gone at once. A login at HubSpot is not used any more from now on, and a job withdraws it there."""
+        kind = desk.store.leave(service, desk.caller.label)
+        if not kind:
             raise not_there()
         desk.store.note(desk.caller.label, "disconnected", service)
-        return {"service": service, "connected": False}
+        return {"service": service, "connected": False, **({"login": "Dexraflow does not use it any more, and is withdrawing it at HubSpot. Should HubSpot not answer, remove Dexraflow there under Connected apps."} if kind == "oauth" else {})}
 
     @app.get("/v1/me", tags=["setup"])
     def me(desk: Anyone) -> dict:

@@ -1,6 +1,6 @@
 # A Dexraflow server (in development)
 
-> **Status: in development.** Batches of 10 made-up leads went through an earlier version of this server on one computer to test accounts of HubSpot, lemlist and Slack ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)).
+> **Status: in development.** Batches of 10 made-up leads went through an earlier version of this server on one computer to test accounts of HubSpot, lemlist and Slack ([records 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server) and [11](validation.md#record-11-through-a-server-again-with-the-code-on-main)).
 > **The login in the browser, HubSpot's login, projects of one's own, the console, the key service, the journal in S3, the daily work and the restore came after that, and were tested with simulated services only.** The same holds for several customers
 > and workers. It never ran in a cloud, and nobody runs one for customers. The [fifteen security requirements](security.md) say what is tested and what is still to show. The command line does the same work today without a server.
 

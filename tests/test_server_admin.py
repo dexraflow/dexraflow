@@ -1,6 +1,7 @@
 """What the operator does: every act is in the audit log, and what takes something away is noted in the journal before it is done."""
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -455,7 +456,7 @@ def test_a_removal_that_was_noted_and_not_done_says_so(w, monkeypatch, capsys):
     monkeypatch.setattr(s3, "put_object", lost)
     assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
     said = capsys.readouterr().err
-    assert "Nothing was written" not in said and "the next `restored` deletes a customer who is still there" in said and "Run this again" in said
+    assert "Nothing was" not in said and "the next `restored` deletes a customer who is still there" in said and "Run this again" in said
     assert c.admin.call("GET", "/v1/me").status_code == 200
     s3.trouble["list"] = []
     monkeypatch.setattr(s3, "put_object", put)
@@ -511,5 +512,42 @@ def test_the_workers_key_is_not_exchanged_for_itself(w, monkeypatch, capsys, tmp
     w.ready()
     assert A.main(["upgrade", "--new-worker-key"], print) == 2 and "names this key of the worker already" in capsys.readouterr().err
     make_key(tmp_path / "new")                              # it makes the folder
+    old, said = os.environ["DEXRAFLOW_WORKER_PUB"], []
     monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(tmp_path / "new" / "worker.pub"))
-    assert A.main(["upgrade", "--new-worker-key"], print) == 0
+    assert A.main(["upgrade", "--new-worker-key"], said.append) == 0 and "before" not in said[0]
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", old)           # another window of the shell, which still has the old one
+    assert A.main(["pause", "1"], print) == 2 and "DEXRAFLOW_WORKER_PUB names the new one here too" in capsys.readouterr().err
+    assert A.main(["upgrade", "--new-worker-key"], said.append) == 0 and "goes back to it" in said[1]
+
+
+@pytest.mark.parametrize("what", ["pause", "key-off", "person-off"])
+def test_a_note_whose_answer_was_lost_is_not_called_nothing(w, monkeypatch, capsys, what):
+    w.environment(monkeypatch)
+    c, s3 = w.ready(), in_s3(w, monkeypatch)
+    w.admin.add_key(c.tenant, c.operator.id, "our program", ["viewer"])
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    put, had = s3.put_object, []
+
+    def lost(**kw):
+        had.append(kw["Key"])
+        s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    monkeypatch.setattr(s3, "put_object", lost)
+    assert A.main([what, str(c.tenant), *([] if what == "pause" else ["1"])], print) == 2 and had
+    said = capsys.readouterr().err
+    assert "It is not known whether this was noted" in said and "Nothing was" not in said
+
+
+def test_a_journal_that_only_grows_keeps_a_note_that_failed_too_late(w, monkeypatch):
+    """The disk fails after the line was written, and the file cannot be made shorter."""
+    from dexraflow.server import approvals
+    def no(*a):
+        raise PermissionError(1, "made up")
+    j = approvals.Journal(w.journal)
+    with monkeypatch.context() as m:
+        m.setattr(approvals.os, "fsync", lambda fd: no())
+        m.setattr(approvals.os, "ftruncate", no)
+        with pytest.raises(DexraflowError) as e:
+            j.add("made up", 1)
+    assert "not known" in str(e.value.fix) and not getattr(e.value, "nothing_noted", False)
+    assert [x["what"] for x in approvals.Journal(w.journal).entries(1)][-1] == "made up"

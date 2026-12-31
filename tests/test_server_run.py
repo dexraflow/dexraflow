@@ -397,11 +397,11 @@ def test_answers_that_nobody_reads_do_not_hold_the_customers_turns_or_the_databa
 
 
 @pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
-@pytest.mark.parametrize("path", ["/healthz", "/nowhere"])
+@pytest.mark.parametrize("path", ["/healthz", "/health%0Az", "/healthz%0A", "/healthz%3Fx", "/nowhere"])
 def test_requests_that_count_for_nobody_do_not_fill_the_server(begun, monkeypatch, path):
     """For the health check, or refused over a limit. The connection ends with them, so there is no second one behind."""
     front, live, keys, _ = begun
-    if path != "/healthz":
+    if path == "/nowhere":
         monkeypatch.setattr("dexraflow.server.web.Door.guest", lambda *a: (_ for _ in ()).throw(DexraflowError("DX401", "made up", reason="too_many_requests")))
     for _ in range(40):
         deaf(live, path, 1500)
@@ -427,6 +427,11 @@ def test_a_secret_from_a_file_has_no_line_break(monkeypatch):
     monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_ID", "1234\n")
     monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "a-made-up-secret\n")
     assert "\\n" not in repr(vars(run.hubspot()))
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "\n")          # the file was empty
+    with pytest.raises(DexraflowError, match="belong together"):
+        run.hubspot()
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_ID", "\n")
+    assert run.hubspot() is None
 
 
 def test_the_limits_fit_into_each_other():

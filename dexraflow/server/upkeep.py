@@ -96,7 +96,7 @@ class Upkeep:
         rows, executions, targets = self.ledger.forget(contact)
         rows += self.jobs.forget(contact, executions, targets)
         self.store.note(self.who, "forgot", f"contact {contact}")
-        return {"rows": rows, "closed": done, "left": left + [f"job {n}" for n in looking], "paused": bool(left or looking) and self.store.paused()}
+        return {"rows": rows, "closed": done, "left": left + [f"job {n}" for n in looking], "paused": bool(left or looking) and self.store.paused() and not self.jobs.busy()}
 
 
 def customers(dsn: str, schema: str) -> list[int]:

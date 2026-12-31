@@ -98,11 +98,11 @@ def opener() -> Any:
 
 def hubspot(**more: Any) -> Any:
     """Dexraflow's own app at HubSpot, for connecting with a login there. The API finishes the login with it, and the worker renews it. None without the two settings."""
-    number, secret = os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "")
+    number, secret = (os.environ.get(f"DEXRAFLOW_HUBSPOT_CLIENT_{x}", "").strip() for x in ("ID", "SECRET"))
     if bool(number) != bool(secret):
         raise DexraflowError("DX102", "DEXRAFLOW_HUBSPOT_CLIENT_ID and DEXRAFLOW_HUBSPOT_CLIENT_SECRET belong together", fix="Set both, or none.")
     from .tokens import App
-    return App(number.strip(), hide(secret.strip()), **more) if number else None
+    return App(number, hide(secret), **more) if number else None
 
 
 def _listen() -> Any:
@@ -267,7 +267,7 @@ def api(port: int, local: bool) -> int:
     if issuer and not issuer.startswith("https://"):
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     where = front(local, port)
-    asks = issuer or os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID")       # the login service and HubSpot's login: an API for others asks them through its door, or does not start
+    asks = issuer or os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID", "").strip()       # the login service and HubSpot's login: an API for others asks them through its door, or does not start
     if os.environ.get("DEXRAFLOW_EGRESS") or asks and not local:
         _way_out(_need("DEXRAFLOW_EGRESS"))
     _logs()

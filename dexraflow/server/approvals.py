@@ -46,6 +46,11 @@ def _not_noted(what: str) -> DexraflowError:
     return e
 
 
+def _unknown(what: str) -> DexraflowError:
+    """The note can be there."""
+    return DexraflowError("DX502", what, fix="It is not known whether this was noted. Do it again, until it ends without an error.")
+
+
 class Journal:
     """A file to which lines are only added. In a cloud it is a store in which nothing can be deleted or changed."""
 
@@ -106,6 +111,7 @@ class Journal:
 
     def _add(self, tenant: int, note: dict, unless: Callable[[list[dict]], str] | None) -> str:
         line = json.dumps({"at": self._clock().isoformat(), **note})
+        wrong = _not_noted
         line = line[:-1].replace("}", "\\u007d") + "}\n"       # so that only a whole line ends with one, whatever a person is called
         try:
             with self._open(fcntl.LOCK_EX) as fd:
@@ -115,16 +121,18 @@ class Journal:
                 size = os.fstat(fd).st_size
                 if size and os.pread(fd, 1, size - 1) != b"\n":       # the computer failed in the middle of a line. This one gets its own
                     line = "\n" + line
+                wrong = _unknown
                 try:
                     if os.write(fd, line.encode()) != len(line.encode()):
                         raise OSError("cut off")
                     os.fsync(fd)
                 except OSError:
-                    os.ftruncate(fd, size)      # half a note must not stay
+                    os.ftruncate(fd, size)      # half a note must not stay. A file to which one can only add refuses this
+                    wrong = _unusable
                     raise
             return ""
         except OSError as e:
-            raise (_not_noted if isinstance(e, (PermissionError, FileNotFoundError, BlockingIOError)) else _unusable)(f"The journal of approvals cannot be written ({type(e).__name__})") from e
+            raise wrong(f"The journal of approvals cannot be written ({type(e).__name__})") from e
 
     def entries(self, tenant: int) -> list[dict]:
         try:

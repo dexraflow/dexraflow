@@ -565,6 +565,41 @@ def test_which_newer_plan_takes_the_place_of_a_late_approval(w, c, newer, listed
     assert said[old]["settled"] is not listed
 
 
+def test_a_late_approval_stays_listed_after_a_new_plan_was_asked_for(tab, w, c):
+    """What the console itself says to do. Nobody approves the new plan, so the lead still needs somebody."""
+    c.gtm.batch(1, fails=(1,))
+    old = c.planned()
+    c.approver.approve(old)
+    c.gtm.now += timedelta(minutes=31)
+    t = tab(c.operator)
+    needs = lambda: words(t.page.locator("section").filter(has=t.page.get_by_role("heading", name="Needs a person")))      # noqa: E731
+    t.open("overview")
+    assert old in needs() and "ran out" in needs()
+    new = c.planned()
+    t.go("overview")
+    assert w.pg.sql("select status from recovery_plans where id=%s", (int(old[3:]),)) == [("invalidated",)] and old not in needs()
+    c.gtm.now += timedelta(hours=25)
+    t.go("overview")
+    assert old in needs() and "closed before it was applied" in needs() and new not in needs()
+
+
+@pytest.mark.parametrize("new_policy", [False, True])
+def test_what_is_taken_back_while_it_is_stored_is_a_change_too(tab, w, c, new_policy):
+    t, held = tab(c.admin), []
+    main = t.open("policies/-new" if new_policy else "policies/" + c.policy)
+    old, text = main.get_by_label(TEXT).input_value(), w.pg.sql("select body from policy_versions")[0][0]
+    main.get_by_label(TEXT).fill(text.replace(f"policy: {c.policy}", "policy: another_name") if new_policy else old + "# a mistake\n")
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    t.press("Store it")
+    t.yes("Store it")
+    t.page.wait_for_timeout(300)
+    main.get_by_label(TEXT).fill(old)
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    expect(main).to_contain_text("It is not stored")
+    assert main.get_by_label(TEXT).input_value() == old
+
+
 @pytest.mark.parametrize("when", ["the worker was late", "half of it was written"])
 def test_an_approval_that_the_worker_found_too_old_is_said(tab, w, c, when):
     """The ledger notes then that the time is over, and the plan must not leave the overview by that."""

@@ -377,6 +377,20 @@ def test_a_plan_of_a_paused_customer_whose_worker_died_waits_until_somebody_resu
     assert A.main(["forget", str(c.tenant), contact], said.append) == 0, said
 
 
+def test_a_paused_customer_with_a_worker_that_is_alive_is_not_to_be_resumed(w, monkeypatch):
+    w.environment(monkeypatch)
+    c, said = w.ready(), []
+    c.gtm.batch(1, fails=(1,))
+    n = int(c.planned()[3:])
+    contact = str(c.ledger().plan(n)["body"]["record"]["id"])
+    w.pg.sql("update recovery_plans set status='applying' where id=%s", (n,))
+    w.pg.sql("insert into jobs (tenant, kind, status, request, by_whom, lease_no, lease_until) values (%s, 'apply', 'running', %s, 'x', 1, now() + interval '3 minutes')", (c.tenant, json.dumps({"target": f"RP-{n}"})))
+    A.main(["pause", str(c.tenant)], print)
+    assert A.main(["forget", str(c.tenant), contact], said.append) == 1 and "a worker is at it" in said[-1] and "esume" not in said[-1]
+    w.pg.sql("update jobs set status='finished', lease_until=null, finished_at=now() where kind='apply'")
+    assert A.main(["forget", str(c.tenant), contact], said.append) == 0, said
+
+
 @pytest.mark.parametrize("stored, gone", [('"1002"', True), ("1002", True), ('[{"contact": "1002"}]', True), ('{"leads": 1002}', True), ('{"leads": [null, 1002, {"contact": 1002}]}', True),
                                           ('{"leads": null, "x": "1002"}', False), ('{"leads": [{"contact": "11002"}]}', False)])
 def test_whatever_a_job_stored_does_not_stop_forgetting(w, monkeypatch, stored, gone):

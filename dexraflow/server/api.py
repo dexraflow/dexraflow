@@ -270,7 +270,7 @@ def create(settings: Settings) -> FastAPI:
         sends = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
         here = request.scope.get(UNTIL_SENT) or ExitStack()          # left when the answer is out, which `run.Named` sees. The answer of `call` only begins then
         try:
-            if request.url.path == "/healthz":              # it only says that the program runs, so it neither waits nor reads what was sent
+            if request.scope["path"] == "/healthz":         # the same value as in `run.Named`: the url is read again, and "/health%0Az" would be this one. It only says that the program runs, so it neither waits nor reads what was sent
                 request._body = b""
                 answer = await call(request)
             elif tenant := auth.known(request):             # let in lately: this counts for the customer, before the database is asked

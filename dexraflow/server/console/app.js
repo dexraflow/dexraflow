@@ -190,6 +190,7 @@ const SERVICES = {n8n: "n8n", hubspot: "HubSpot", lemlist: "lemlist", slack: "Sl
 const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look at the services yourself before anything else is done.", failed: "This was not written, or not all of it. Look at why, and correct it by hand or ask for a new plan.",
   applying: "This was sent, and is not verified yet. If no job works on it, apply it again: Dexraflow then only looks what became of it, or goes on."};
 const RAN_OUT = () => ["The approval ran out before it was applied, so nothing was written. ", link("look", "Ask for a new plan"), "."];
+const CLOSED = () => ["It was approved, and closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), "."];
 const badge = ([name, tone]) => h("span", {class: "badge " + tone}, name);
 const stands = (x) => badge(STANDS[x] || [x, ""]);
 const counted = (rows) => { const n = {}; for (const x of rows) n[x] = (n[x] || 0) + 1; return n; };
@@ -259,11 +260,11 @@ async function overview() {
   single.plans = single.plans.filter((x) => !x.expired && !onlyLooks(x.mode));
   const open = [], ready = {}, over = {};
   let further = false;
-  for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200], ["expired", 200]]) {
-    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${status === "expired" ? "&approved=true" : ""}`);       // of those that ran out, only what somebody had approved
+  for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200], ["expired", 200], ["invalidated", 200]]) {
+    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${["expired", "invalidated"].includes(status) ? "&approved=true" : ""}`);       // of those that were closed, only what somebody had approved
     further ||= Boolean(said.next);
     for (const x of said.plans.filter((y) => !y.settled || !y.expired && status === "approved"))
-      if (!["approved", "expired"].includes(status)) open.push(x); else ((x.expired ? over : ready)[x.batch || x.id] ||= []).push(x);
+      if (!["approved", "expired", "invalidated"].includes(status)) open.push(x); else ((x.expired || status === "invalidated" ? over : ready)[x.batch || x.id] ||= []).push(x);
   }
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
   const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
@@ -275,7 +276,7 @@ async function overview() {
     some(Object.entries(ready), (x) => section("Approved, and not applied yet", p(project.paused ? "Nothing is written while the project is paused." : may("operator") ? "Nothing is written until somebody applies it. Open it to do that." : "Nothing is written until an operator of this project applies it."),
       table("Plans that are approved", ["Plan or batch", "Approved", "Counts"], x.map(([to, y]) => [link("recovery/" + to), many(y.length, "plan"), ["until ", time(y.map((z) => z.expires_at).sort()[0])]])))),
     section("Needs a person", !open.length && !not.length && !Object.keys(over).length && !further && p("Nothing."),
-      some([...open.map((y) => [[link("recovery/" + (y.batch || y.id), y.id), y.batch && ` in ${y.batch}`], stands(y.status), FOR_A_PERSON[y.status]]), ...Object.entries(over).map(([to, y]) => [[link("recovery/" + to), to.startsWith("RB") && `, ${many(y.length, "plan")}`], stands("expired"), RAN_OUT()])],
+      some([...open.map((y) => [[link("recovery/" + (y.batch || y.id), y.id), y.batch && ` in ${y.batch}`], stands(y.status), FOR_A_PERSON[y.status]]), ...Object.entries(over).map(([to, y]) => [[link("recovery/" + to), to.startsWith("RB") && `, ${many(y.length, "plan")}`], stands(y.some((z) => z.expired) ? "expired" : "invalidated"), y.some((z) => z.expired) ? RAN_OUT() : CLOSED()])],
         (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x), note("When it was corrected since, it leaves this list after the next look at its execution. ", may("operator") && link("look", "Look at an execution"))]),
       further && p("There are more. ", link("recovery", "See all plans")),
       some(not, (x) => list(x.map((c) => [link("connections", SERVICES[c.service] || c.service), " was not opened with its key yet. Check the connection."])))),
@@ -406,10 +407,11 @@ function onePolicy(x) {
 }
 /** Characters that do not show in the field, by line. The server refuses or keeps them, and either way whoever stores the text has to know. */
 const hidden = (text) => text.split(/\r?\n/).flatMap((t, i) => spelled(t.replaceAll("\t", " ")) === t.replaceAll("\t", " ") ? [] : [{line: i + 1, field: "", message: "holds a character that does not show: " + spelled(t).slice(0, 200)}]);
+const storing = new Set();            // policies that are on their way: what is taken back meanwhile is a change too, though the field is as it was
 function editPolicy(text, before) {
   const key = before ? before.name : NEW, kept = drafts.get(key);
   let from = kept ? kept.version : before ? before.version : 0;
-  const keep = (e) => { if (e.target.value === text) drafts.delete(key); else drafts.set(key, {version: from, ...drafts.get(key), text: e.target.value}); };
+  const keep = (e) => { if (e.target.value === text && !storing.has(key)) drafts.delete(key); else drafts.set(key, {version: from, ...drafts.get(key), text: e.target.value}); };
   const out = h("div", {"aria-live": "polite"}), area = field("Text of the policy", {tag: "textarea", name: "text", rows: 28, wrap: "off", required: true, value: kept ? kept.text : text, input: keep}, "YAML. The guide of Dexraflow has examples for a start.");
   const read = () => area.querySelector("textarea").value;
   const newest = (mine) => (drafts.get(key) || {text: mine}).text;       // not of this field: the page can have been left and opened again while something was on its way
@@ -439,7 +441,14 @@ function editPolicy(text, before) {
     if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow, and proposes plans. It writes nothing without an approval."),
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
       said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
-    const done = await store(mine, said.name);
+    storing.add(key);
+    let done;
+    try {
+      done = await store(mine, said.name);
+    } finally {
+      storing.delete(key);
+      if (!done && (drafts.get(key) || {}).text === text) drafts.delete(key);
+    }
     const now = newest(mine);
     drafts.delete(key);
     if (before && done.name === before.name) from = done.version;       // for what is written here until the new page is there

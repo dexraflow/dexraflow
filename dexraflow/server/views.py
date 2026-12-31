@@ -27,19 +27,24 @@ def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict
     return {"expires_at": end.isoformat(), "expired": engine.clock() >= end}
 
 
+def late(p: dict) -> bool:
+    """Approved, and closed before anybody applied it. When a new plan is asked for after its time, that one closes it, and nobody notes that it ran out."""
+    return p["status"] == L.EXPIRED or p["status"] == L.INVALIDATED and bool(p["approval"])
+
+
 def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
     """Which of these plans failed, are uncertain or ran out, while each operation of them is done by now: by a later plan, or by hand. The plan itself keeps
     its end. It is as new as the last look at the execution. One question for all of them, and one more for those that ran out: there a newer plan
     is enough that says itself how it stands, because it can still be approved or applied, was tried, or was rejected by a person."""
-    keys = {p["id"]: {a["key"] for a in p["body"]["actions"]} for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPROVED, L.EXPIRED)}
+    keys = {p["id"]: {a["key"] for a in p["body"]["actions"]} for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPROVED) or late(p)}
     done = {r[0] for r in rows("select key from recovery_operations where key = any(?) and (recovery_state = ? or verification_state = ?)", (sorted(set().union(*keys.values())), RECOVERED, COMPLETE))} if keys else set()
-    late, newer = [p["id"] for p in plans if p["status"] == L.EXPIRED], []
-    if late:
-        for n, status, created, data, given in rows("select id, status, created_at, data, approval from recovery_plans where id > ? and status = any(?)", (min(late), [*L.OPEN, L.APPLYING, L.FAILED, L.UNRESOLVED, L.REJECTED])):
+    gone, newer = [p["id"] for p in plans if late(p)], []
+    if gone:
+        for n, status, created, data, given in rows("select id, status, created_at, data, approval from recovery_plans where id > ? and status = any(?)", (min(gone), [*L.OPEN, L.APPLYING, L.FAILED, L.UNRESOLVED, L.REJECTED])):
             body = json.loads(data)
             if status not in L.OPEN or body["policy"].get("mode") != "read_only" and not ends_at(engine, status, created, json.loads(given) if given else None)["expired"]:
                 newer.append((n, {a["key"] for a in body["actions"]}))
-    return {n for n, mine in keys.items() if mine and (mine <= done or n in late and mine <= done.union(*(more for k, more in newer if k > n)))}
+    return {n for n, mine in keys.items() if mine and (mine <= done or n in gone and mine <= done.union(*(more for k, more in newer if k > n)))}
 
 
 def stand(engine: RecoveryEngine, p: dict) -> dict:

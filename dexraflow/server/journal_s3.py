@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 
 from ..errors import DexraflowError
 from ..util import utcnow
-from .approvals import SERVER, Journal, _each, _not_noted, _unusable
+from .approvals import SERVER, Journal, _each, _not_noted, _unknown, _unusable
 
 WAIT = 8.0                               # seconds for one note or one look, with every try. A request may leave 20 s after the last look at the services
 SAY_EVERY = 10.0                         # seconds between two words that a long journal is still being read
@@ -132,7 +132,12 @@ class S3Journal:
         mine, end, pause, sent = uuid.uuid4().hex, time.monotonic() + WAIT, 0.02, False
         body = json.dumps({"id": mine, "at": self._clock().isoformat(), "tenant": tenant, "notes": notes}).encode("ascii")
         while True:
-            n, known = self._look(tenant, end)
+            try:
+                n, known = self._look(tenant, end)
+            except DexraflowError as e:
+                if sent:
+                    raise _unknown(str(e)) from e
+                raise
             if mine in self._seen[tenant].names:                   # an answer that never came, or a "taken" by our own first try
                 return ""
             if unless is not None and (why := unless(known)):
@@ -143,7 +148,7 @@ class S3Journal:
                 no = _status(e) not in TAKEN and not _unclear(e)
                 sent = sent or _unclear(e)      # it can have been done all the same
                 if no or time.monotonic() > end:
-                    raise (_unusable if sent else _not_noted)(f"The journal of approvals cannot be written ({_status(e) or type(e).__name__})") from e
+                    raise (_unknown if sent else _not_noted)(f"The journal of approvals cannot be written ({_status(e) or type(e).__name__})") from e
                 if _status(e) != 412:           # then the number is read. When nobody has it, the same note is sent again for the same number
                     time.sleep(pause)
                     pause = min(pause * 2, 0.5)

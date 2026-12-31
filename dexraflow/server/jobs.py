@@ -172,6 +172,10 @@ class Jobs:
             self._write((f"update jobs set result=null, request=? where id=? and {old}", (json.dumps(request), job, days)))
         return len(rows)
 
+    def busy(self) -> bool:
+        """Does a worker that is alive do anything for this customer now?"""
+        return bool(self._one("select 1 from jobs where status=? and lease_until > clock_timestamp()", (RUNNING,)))
+
     def looking(self) -> list[int]:
         """The jobs that read leads now, or soon will. What they store when they end, nobody who forgets a contact can find yet."""
         with self._lock:

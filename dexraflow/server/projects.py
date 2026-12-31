@@ -79,11 +79,11 @@ def add(p: Any) -> None:
 
     @app.get("/v1/project", tags=["setup"])
     def project(desk: Viewer) -> dict:
-        """`approvers`: how many people can approve here. Without one, plans wait until they end."""
+        """`approvers`: how many people can approve here. Without one, plans wait until they end. `writes`: false while this server does not write to any service yet. Then nothing can be approved or applied."""
         name, paused, four_eyes = desk.store._rows("select name, paused, four_eyes from tenants")[0]
         about = dict(desk.store._rows("select key, value from dexraflow_meta where key in ('environment', 'server')"))
         approvers = desk.store._rows("select count(*) from people where off_at is null and signing_key <> '' and ? = any(roles)", (APPROVER,))[0][0]
-        return {"customer": desk.caller.tenant, "name": name, "paused": paused, "four_eyes": four_eyes, "environment": about["environment"], "server": about["server"], "approvers": approvers}
+        return {"customer": desk.caller.tenant, "name": name, "paused": paused, "four_eyes": four_eyes, "environment": about["environment"], "server": about["server"], "approvers": approvers, "writes": settings.writes()}
 
     # ------------------------------------------------------------ API keys
     @app.get("/v1/keys", tags=["setup"])

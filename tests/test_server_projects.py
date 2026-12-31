@@ -68,7 +68,7 @@ def test_somebody_new_makes_a_project_with_an_invite(w, c):
     said = b.call("GET", "/v1/session").json()                      # the same session, without another login
     assert said["project"] == {"customer": tenant, "name": "Our project"} and said["roles"] == ["admin", "operator", "viewer"] and said["may_create"] == "off"
     p = b.call("GET", "/v1/project").json()
-    assert p == {"customer": tenant, "name": "Our project", "paused": False, "four_eyes": False, "environment": "local", "server": w.pg.sql("select value from dexraflow_meta where key = 'server'")[0][0], "approvers": 0}
+    assert p == {"customer": tenant, "name": "Our project", "paused": False, "four_eyes": False, "environment": "local", "server": w.pg.sql("select value from dexraflow_meta where key = 'server'")[0][0], "approvers": 0, "writes": True}
     r = new(b, "A second one")
     assert r.status_code == 409 and r.json()["reason"] == "has_project"
     other = Browser(w)

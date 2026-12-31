@@ -35,6 +35,7 @@ from ..recovery.engine import REASONS, RecoveryEngine
 from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
+from . import qualification
 from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, Journal, fits, noted, removed_lately
 from .capabilities import HOSTED, LOCAL, RECOVERY, account_of, for_others, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
@@ -69,6 +70,7 @@ class Settings:
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
     server: tuple[str, str] = ("", "")  # its number and environment, as `db.about` says them. An approval names both
+    record: Any = None                  # that the security requirements were shown on this server. Without it a server for customers writes nothing (`qualification.py`)
     a_minute: int = A_MINUTE
     sender_a_minute: int = SENDER       # of one sender without a login that is known, and of all of them together
     senders_a_minute: int = SENDERS
@@ -78,6 +80,10 @@ class Settings:
     _busy: dict[int, int] = field(default_factory=dict)
     _seen: dict[int, list[float]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def writes(self) -> bool:
+        """For people: so that nobody signs or starts something for nothing. What counts is what the worker reads by itself."""
+        return not qualification.look(self.record, self.server, self.clock).why
 
     def too_many(self, tenant: int, cost: float = 1) -> float:
         """Seconds to wait, or 0. Each customer has a limit of their own, so one cannot take the turn of another. What takes long to work out costs more."""
@@ -183,7 +189,7 @@ def not_there() -> DexraflowError:
 def status_of(e: Any) -> int:
     by_reason = {"not_found": 404, "key_reused": 422, "role_missing": 403, "too_many_jobs": 429, "too_many_requests": 429, "account_taken": 409, "belongs_to_policy": 409, "service_not_offered": 409, "not_on_the_list": 409, "policy_off": 409, "too_large": 413, "not_received": 408,
                  "not_a_statement": 422, "key_missing": 400, "not_readable": 400, "not_connected": 409, "not_stopped": 409, "read_only": 409,
-                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "service_silent": 503, "login_over": 409, "other_account": 409, "other_login": 409, "other_version": 409}
+                 "held": 503, "not_from_here": 403, "signup_off": 403, "invite_needed": 403, "has_project": 409, "too_many_projects": 429, "too_many_keys": 409, "login_failed": 400, "service_silent": 503, "login_over": 409, "other_account": 409, "other_login": 409, "other_version": 409, qualification.OFF: 409}
     if isinstance(e, NotSignedIn):
         return 401
     if isinstance(e, policies.PolicyError):
@@ -416,6 +422,8 @@ def create(settings: Settings) -> FastAPI:
         found, who, now = there(desk, target_of(target)), desk.caller, settings.clock()
         if who.session:                         # what a browser shows could be somebody else's page. The approver's own computer works out what is signed
             raise DexraflowError("DX602", "A plan is approved on your own computer, not in the browser", fix=f"Run: dexraflow recovery approve {target} --remote", reason="not_from_here")
+        if not settings.writes():
+            raise qualification.refused()
         said = approval.read(what.statement)
         until = parse_ts(said["until"])
         if (said["server"], said["environment"]) != settings.server or said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
@@ -509,10 +517,13 @@ def create(settings: Settings) -> FastAPI:
     @app.post("/v1/recovery/plans/{target}/apply", status_code=202, tags=["recovery"])
     @app.post("/v1/recovery/batches/{target}/apply", status_code=202, tags=["recovery"], name="apply_batch")
     def apply(desk: Operator, target: str, key: Key = None) -> dict:
-        """Carry out what was approved, or look after an interrupted one. A finished job does not mean that every lead is recovered: see `leads`."""
+        """Carry out what was approved, or look after an interrupted one. A finished job does not mean that every lead is recovered: see `leads`.
+        On a server that does not write yet only the second one is possible."""
         found = there(desk, target_of(target))
         mine = [found] if target.startswith("RP-") else [desk.engine.ledger.plan(n) for n in found["plans"]]
         needed(key)
+        if not desk.jobs.known(key) and not any(p["status"] == L.APPLYING for p in mine) and not settings.writes():      # what was interrupted is only read, and the worker writes nothing else then
+            raise qualification.refused()
         if not desk.jobs.known(key) and not any(p["status"] in (L.APPROVED, L.APPLYING) for p in mine):
             raise DexraflowError("DX303", f"Nothing of {target} is approved", fix="An approver decides first.", reason="not_approved")
         return job_view(desk, desk.job(APPLY, {"target": target}, key))
@@ -663,9 +674,9 @@ def create(settings: Settings) -> FastAPI:
 
     @app.get("/v1/me", tags=["setup"])
     def me(desk: Anyone) -> dict:
-        """Who this login or key is, and at which server. An approver's computer needs all of it for what it signs."""
+        """Who this login or key is, and at which server. An approver's computer needs all of it for what it signs. `writes`: false while this server does not write to any service yet."""
         c = desk.caller
-        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person, "server": settings.server[0], "environment": settings.server[1]}
+        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person, "server": settings.server[0], "environment": settings.server[1], "writes": settings.writes()}
 
     @app.get("/v1/connectors/capabilities", tags=["setup"])
     def connectors(desk: Viewer) -> dict:

@@ -613,9 +613,9 @@ def create(settings: Settings) -> FastAPI:
     def connectors(desk: Viewer) -> dict:
         return {"connectors": [c for c in RECOVERY if settings.local or c["hosted"]]}
 
-    from . import hubspot_login, projects, reads, web
+    from . import hubspot_login, pages, projects, reads, web
     parts = Parts(app, settings, auth, allowed, there, job_view, needed, open_plans)
-    for module in (web, projects, hubspot_login, reads):
+    for module in (web, projects, hubspot_login, reads, pages):
         module.add(parts)
     return app
 

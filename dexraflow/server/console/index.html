@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Dexraflow</title>
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main" id="skip">Skip to the content</a>
+<header id="top">
+  <a class="name" href="#overview"><picture><source srcset="mark-reversed.svg" media="(prefers-color-scheme: dark)"><img src="mark.svg" alt="" width="28" height="28"></picture><span>Dexraflow</span></a>
+  <p id="who"></p>
+  <button type="button" id="menu" aria-expanded="false" aria-controls="nav" hidden>Menu</button>
+</header>
+<div id="body">
+  <nav id="nav" aria-label="Main" hidden></nav>
+  <main id="main" tabindex="-1"><noscript><p>This page needs JavaScript. Everything in it can also be done with the API and the command line.</p></noscript></main>
+</div>
+<p id="said" role="status" aria-live="polite"></p>
+</body>
+</html>

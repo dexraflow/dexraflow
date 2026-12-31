@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MUST_HAVE = ["dexraflow/default_rules.yaml", "dexraflow/assets/dexraflow-mark.svg", "dexraflow/assets/dexraflow-mark-reversed.svg", "dexraflow/assets/dexraflow-mark-mono.svg", "dexraflow/cli.py", "dexraflow/doctor.py", "dexraflow/errors.py",
              "dexraflow/checks/no_owner.py", "dexraflow/crm/hubspot.py", "dexraflow/notify/slack.py",
              "dexraflow/sources/webhook.py", "dexraflow/storage/sqlite.py", "dexraflow/testing/contracts.py",
-             "dexraflow/recovery/engine.py", "dexraflow/testing/recovery_sim.py"]
+             "dexraflow/recovery/engine.py", "dexraflow/testing/recovery_sim.py",
+             "dexraflow/server/console/index.html", "dexraflow/server/console/app.js", "dexraflow/server/console/style.css"]
 
 
 def run(args, cwd, env=None):

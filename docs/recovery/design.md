@@ -131,8 +131,64 @@ What a real n8n 2.50.21 does (tried, and recorded in `tests/data/n8n/batch_*.jso
 - **One lead at a time.** The claim on the contact keeps several workers apart. Reads that are the same for all leads are
   shared while looking. Before a write only the list of later executions is shared, for at most 10 seconds.
 - **When to stop** is decided by whose fault it is: a failure the next lead would meet too stops the batch.
-- **Not chosen:** one approval over a changing set of leads, parallel requests, and a queue with workers of its own. None is
+- **Not chosen:** one approval over a changing set of leads, working on several leads at once, and a queue with workers of its own. None is
   needed to repair a few hundred records, and each makes it harder to say what was approved and what was sent.
+
+### Reading together
+
+Nearly all the time of a recovery is waiting for answers. With `DEXRAFLOW_READ_TOGETHER=1` (experimental, off by default; [`together.py`](../../dexraflow/recovery/together.py)):
+
+- the questions of one look at one lead are sent at the same time, and none is sent twice within that look
+- there is still one lead at a time, and one write at a time. Every look asks anew. The look before a write and the one after it stay two looks, and nothing is kept
+  for the next look or the next lead: a list of owners or a campaign's settings that was kept for the whole batch led to wrong writes when it changed in between
+- the tasks are read in every look. What decides about the next write is read last, right before it: the tasks and owners before a task, lemlist before an enrollment, the Slack channel before a message
+- a write is still checked for as long as before: because each look is shorter, it is read back once more, after 5 seconds
+- after an answer "too many requests" (HTTP 429) from any service, questions go out one at a time for a minute
+
+Sending several leads at once would be faster still. It is not done, because two leads can share a company, a campaign or a channel, and the stop after three
+failures in a row would come too late.
+
+Measured in the simulation, with the answer times that were recorded on the test accounts on 2026-12-30, for 100 leads with five corrections: looking took about 125 seconds
+instead of 315, and applying about 430 instead of 1,220. The plans, the writes, their order for each lead and what was in the three services at the end were the same, also
+when people changed the leads during it, and when the process died in the middle of a write. On the test accounts, batches of 10, 25 and 100 leads took about half the time, with the same
+results: [record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server).
+
+## The server, in development
+
+`dexraflow/server/` puts the same engine behind an API, with a ledger in PostgreSQL, for several customers and several workers. It was tested on a real PostgreSQL 14, with simulated n8n,
+HubSpot, lemlist and Slack, and with batches of 10 leads on test accounts. The command line goes on using SQLite and needs none of this. How to start one: [server.md](server.md).
+
+### The ledger
+
+- **One set of rules.** `PostgresLedger` is the ledger of `ledger.py` with another way to open, lock and ask the database. All recovery tests run on both.
+- **One writer for each customer at a time**, by a lock on the customer's row. SQLite works like this, and the rules rely on it.
+- **Customers are kept apart three times**: a connection is made for one customer, the customer is part of every key, and PostgreSQL's row security
+  hides all other rows. The server's two database users own no table. A user for whom row security does not hold is refused. Row security catches a statement
+  that forgets the customer. It is no wall against somebody who can run statements of their own, because both users are shared by all customers. So no statement is put
+  together from what a request holds, and each user may change only the columns it needs. Before connections are shared in a pool, `discard all` has to run between two customers.
+- **The part that takes requests cannot begin a write to a service.** Its database user may neither note an attempt nor hold a contact.
+- **A job belongs to one worker for a limited time** (a lease), which it renews. When the worker dies or freezes, the next one gets the job with a higher number. Every
+  note in the ledger is made only while the lease holds, so the first worker can write nothing more, should it wake up. A request that it was sending in this moment can still arrive: as with SQLite,
+  nothing can take that back. It is noted before it is sent, and nothing is sent when the last sign of life is older than 60 seconds,
+  or when more than 20 seconds went by between the last look and the request, whatever the reason: a slow disk, a slow database, or a computer that slept. The last is true for the command line too.
+  A new connection for a write may take 5 seconds for each of its three steps, so the oldest look that a request can rest on is 35 seconds old. That holds with the way out; without it, looking up the name and further addresses come on top. A worker compares its clock with the database's before each job, and takes none when they are more than 30 seconds apart.
+- **Whoever waited longest is next**, among the customers and among the jobs of one customer. A customer whose batch is running counts as just served, so their other jobs come after those of the others until it ends. One whose job could not be done lets the others go first for a minute.
+- **One job of a customer applies plans at a time, and one looks for failures.** So a batch has one stop, one limit and one pace, and a customer whose services are slow holds one worker, not all.
+
+### The API and the worker
+
+- **The API asks and decides, the worker does.** The API never talks to a customer's service and cannot open their keys. It has no rules of its own about recoveries: those are in the engine, for every caller.
+- **An approval is signed on the approver's computer**, with their SSH key, over the code of the plan that was shown there. The worker checks it right before each write: the signature, its own list of
+  approvers, the customer, the plan, the time, and a journal outside of the database that says what was cancelled or used. So whoever holds the API or the database cannot approve anything. Whoever
+  holds the worker can write: it has the keys.
+- **Used means sent.** An approval is noted as used right before the first request goes out, and only the same run may go on with it. The run has a name that never comes back, so this holds after the database was restored as well. The journal is asked for a cancellation in the same moment, under one lock. After a crash the next worker looks, and never sends again.
+- **A cancellation counts whatever the database says.** It is noted in the journal first, for every plan and for the batch. The worker noted there which plans belong to the batch when it made it, so a cancelled batch covers a plan that the database leaves out. The API reads the journal too: when it does not find a note of the worker with exactly the plans that were shown, it cancels them and says that the batch is not confirmed.
+- **The last look at an approval comes after all notes**, right before the request: whether its signed time is over, whether the approver is still on the worker's list, and whether the journal has a cancellation. The end that counts is the signed one, never the one in the database.
+- **What the server shows is not trusted.** The approver's computer works out the code from the plan itself, spells out every character that does not show, and prints the server's own words apart from what is signed.
+- **An account belongs to the customer whose key has opened it**, not to the first one who writes down its name.
+- **Two lists of approvers**, one in the database and one in the worker's settings. Both have to have the key.
+- **The way out** is a proxy that opens only https connections to public addresses, to the four services and to n8n servers that a customer connected. It connects to the address that it checked.
+- **What was not chosen:** a queue of its own (the jobs table is enough), keys for programs that may approve, and an event that is believed: it only brings the next look forward.
 
 ## Security
 

@@ -34,6 +34,9 @@ VARIABLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
 NOT_VARIABLES = {"email", "campaign", "campaignid", "contactid", "contactowner", "crmid", "linkedinurl", "salesnavurl", "linkedinurlsalesnav", "picture",
                  "ispaused", "state", "status", "dexraflowrecovery"}
 MAX_WORDS, MAX_LINES = 200, 10
+MOST_NESTED = 12                              # lists and settings inside of each other. A policy needs 5, and reading takes ever longer with each
+LONGEST_NAME = 300                           # characters of the name of one setting. Each name holds those around it, so long ones take all the memory
+MOST_PROBLEMS = 100                          # that are told about one text
 MAX_BATCH = 1000                              # leads in one execution
 # Never set by a recovery: identity, system fields, the owner (it has its own action), and the
 # lifecycle stage, which HubSpot only lets an integration move forward.
@@ -125,6 +128,7 @@ class Policy:
     path: str = field(default="", compare=False)
     message: MessageRule | None = None
     enrollment: EnrollmentRule | None = None
+    check_successful: bool = False             # look also at executions that n8n calls successful: did they do what `outcome` says?
     max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
 
     def kinds(self) -> list[str]:
@@ -153,10 +157,18 @@ def _mapping(loader: _Loader, node: yaml.MappingNode, deep: bool = False) -> dic
 _Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
+class _Enough(Exception):
+    """So many problems were found that no more are looked for."""
+
+
 def _lines(node: Any, prefix: str = "") -> dict[str, int]:
     out: dict[str, int] = {}
     if isinstance(node, yaml.MappingNode):
         for key, value in node.value:
+            if not isinstance(key.value, str):
+                raise TypeError("a list cannot be a name")
+            if len(key.value) > LONGEST_NAME:
+                raise yaml.constructor.ConstructorError(None, None, f"a name has more than {LONGEST_NAME} characters", key.start_mark)
             name = f"{prefix}{key.value}"
             out[name] = key.start_mark.line + 1
             out.update(_lines(value, name + "."))
@@ -167,7 +179,7 @@ def problems(text: str) -> list[Problem]:
     return _read(text)[1]
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=256)         # over all customers of a server. An event asks for every policy of its customer
 def parse(text: str, path: str = "policy.yaml") -> Policy:
     """The policy in this text. The same text is read once: a batch asks for it again for each lead."""
     policy, found = _read(text, path)
@@ -233,25 +245,38 @@ def _read(text: str, path: str = "") -> tuple[Policy | None, list[Problem]]:
 
 
 def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
+    out: list[Problem] = []
     try:
+        return _checked(text, path, out)
+    except _Enough:
+        return None, sorted(out, key=lambda p: (p.line or 0, p.field))
+
+
+def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, list[Problem]]:
+    try:
+        nested = 0
         for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            nested += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
+            if nested > MOST_NESTED:                       # thousands of open brackets would take minutes
+                return None, [Problem(event.start_mark.line + 1, "", "the file cannot be read (nested too deeply)")]
             if isinstance(event, yaml.AliasEvent):         # a few lines of these can grow without end
                 return None, [Problem(event.start_mark.line + 1, "", "references (* and &) are not supported. Write the value out")]
-        data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
         lines = _lines(yaml.compose(text, Loader=yaml.SafeLoader))
+        data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
     except (yaml.YAMLError, TypeError, ValueError) as e:
         mark = getattr(e, "problem_mark", None)
         return None, [Problem(mark.line + 1 if mark else None, "", f"the file cannot be read ({getattr(e, 'problem', None) or 'not valid YAML'})")]
     if not isinstance(data, dict):
         return None, [Problem(1, "", "the file must be a list of `name: value` settings")]
-    out: list[Problem] = []
 
     def bad(name: str, message: str) -> None:
-        at, parts = None, name.split(".")
-        while parts and at is None:
-            at = lines.get(".".join(parts))
-            parts.pop()
+        at, part = None, name
+        while part and at is None:                  # its own line, or that of what it belongs to
+            at = lines.get(part)
+            part = part.rpartition(".")[0]
         out.append(Problem(at, name, message))
+        if len(out) >= MOST_PROBLEMS:
+            raise _Enough
 
     def keys(d: Any, prefix: str = "") -> None:
         for k, v in d.items() if isinstance(d, dict) else ():
@@ -301,7 +326,10 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     if mode is not None and mode not in MODES:
         bad("mode", f"must be {' or '.join(MODES)}. Unattended writing does not exist")
 
-    wf = section("workflow", ("connector", "id", "fingerprint"), ("connector", "id"), top.get("workflow") or {})
+    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful"), ("connector", "id"), top.get("workflow") or {})
+    also = wf.get("check_successful", False)
+    if not isinstance(also, bool):
+        bad("workflow.check_successful", "must be true or false")
     if wf.get("connector") and wf["connector"] != "n8n":
         bad("workflow.connector", f"`{wf['connector']}` is not supported. Only n8n is")
     workflow_id = words("workflow.id", wf["id"]) if wf.get("id") else ""
@@ -528,7 +556,7 @@ def _read_policy(text: str, path: str) -> tuple[Policy | None, list[Problem]]:
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment, max_batch), []
+                  digest(data), path, message, enrollment, also, max_batch), []
 
 
 # ---------------------------------------------------------------- values

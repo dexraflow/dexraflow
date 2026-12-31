@@ -105,7 +105,7 @@ class SalesforceCRM(CRM):
         self._instance = instance_url.rstrip("/")
         self._base = f"{self._instance}/services/data/v{api_version.lstrip('v')}"
         self._obj, self._timeout = object_name, timeout
-        self._s = session or http.session()
+        self._s = session or http.own_session()
         self._s.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         self._token_org: str | None = None
 

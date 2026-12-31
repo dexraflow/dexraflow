@@ -20,7 +20,8 @@ from __future__ import annotations
 import base64
 import os
 import re
-from typing import Any
+from functools import partial
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -46,10 +47,11 @@ def _at(value: str) -> str:
 class LemlistCampaigns(OutreachDestination):
     name = "lemlist"
 
-    def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None):
+    def __init__(self, key: str, allowed: set[str] | None = None, read_only: bool = True, session: Any = None, team: str = ""):
+        """`team` is the one that the key has to belong to, when that is known."""
         hide(base64.b64encode(f":{key.strip()}".encode()).decode())        # how it is sent
         self._key, self._allowed, self.read_only = hide(key.strip()), set(allowed or ()), read_only
-        self._s = session or http.session()
+        self._s, self._team = session or http.own_session(), team
         self.account_id = ""
 
     @classmethod
@@ -64,7 +66,7 @@ class LemlistCampaigns(OutreachDestination):
         if not re.fullmatch(r"[!-~]+", self._key):
             raise DestinationError(AUTH, "LEMLIST_API_KEY has characters that do not belong in a key", code="DX209")
         try:
-            r = http.send(lambda: self._s.request(method, f"{API}{path}", auth=("", self._key), headers={"Accept": "application/json"}, timeout=http.TIMEOUT,
+            r = http.send(lambda: self._s.request(method, f"{API}{path}", auth=("", self._key), headers={"Accept": "application/json"}, timeout=(http.CONNECT, http.TIMEOUT) if write else http.TIMEOUT,
                                                   allow_redirects=False, **kw), repeatable=not write, attempts=1 if write else http.ATTEMPTS)
         except http.Unreachable as e:
             raise DestinationError(UNAVAILABLE, f"lemlist could not be reached ({e.reason})", e.ambiguous, "DX501") from e
@@ -74,7 +76,7 @@ class LemlistCampaigns(OutreachDestination):
             raise DestinationError(RATE_LIMITED, "lemlist is limiting requests", code="DX401", wait=http.retry_after(r))
         if r.status_code == 200:
             try:
-                answer = r.json()
+                answer = http.answer(r)
             except ValueError as e:
                 raise DestinationError(INVALID, "lemlist sent an answer that is not the documented JSON", write) from e
             if answer is None:                  # None is how the documented "there is none" is told to the caller
@@ -97,15 +99,42 @@ class LemlistCampaigns(OutreachDestination):
     def check_account(self) -> None:
         if not self.account_id:
             team = self._call("GET", "/team")            # also holds webhook addresses: only the id is taken
-            self.account_id = str(team.get("_id") or "") if isinstance(team, dict) else ""
-            if not self.account_id:
+            found = str(team.get("_id") or "") if isinstance(team, dict) else ""
+            if not found:
                 raise DestinationError(INVALID, "lemlist did not say which team the API key belongs to")
+            if self._team and found != self._team:
+                raise DestinationError(REFUSED, f"the lemlist API key belongs to another team than {self._team}", code="DX202")
+            self.account_id = found
 
     # -- reads ------------------------------------------------------------------
+    def questions(self, email: str, campaign_id: str = "") -> list[Callable[[], object]]:
+        spelled = self._spellings(email)
+        out: list[Callable[[], object]] = [*(partial(self._leads, x) for x in spelled), *(partial(self._contacts, x) for x in spelled)]
+        if campaign_id:
+            out += [partial(self._opted_out, x) for x in (*spelled, *self._spellings(email.rpartition("@")[2]))]
+            out += [partial(self._campaign, campaign_id), partial(self._settings, campaign_id)]
+        return out
+
+    def _get(self, path: str, missing: str = "", params: dict | None = None) -> Any:
+        """Within one look it is sent once."""
+        return self._once(f"{path} {params}", lambda: self._call("GET", path, missing=missing, **({"params": params} if params else {})))
+
+    def _leads(self, email: str) -> Any:
+        return self._get(f"/leads/{_at(email)}", "Lead not found", {"version": "v2"})
+
+    def _opted_out(self, value: str) -> Any:
+        return self._get(f"/v2/unsubscribes/variables/{_at(value)}", "Variable not found")
+
+    def _campaign(self, campaign_id: str) -> Any:
+        return self._get(f"/campaigns/{_at(campaign_id)}", "Campaign not found")
+
+    def _settings(self, campaign_id: str) -> Any:
+        return self._get(f"/campaigns/{_at(campaign_id)}/settings")
+
     def _contacts(self, email: str) -> list[dict]:
         """Asked for in the query, not as /contacts/{email}: that page takes %40 literally, so it can say "not
         found" about somebody who is there. Seen on a real account on 2026-12-30."""
-        found = self._call("GET", "/contacts", missing="Contact not found", params={"idsOrEmails": email})
+        found = self._get("/contacts", "Contact not found", {"idsOrEmails": email})
         if found is None:
             return []
         if not isinstance(found, list) or not found or not all(isinstance(x, dict) and x.get("_id") and isinstance(x.get("unsubscribed"), bool)
@@ -123,7 +152,7 @@ class LemlistCampaigns(OutreachDestination):
     def enrollments(self, email: str) -> list[Enrollment]:
         rows, out = [], {}
         for spelled in self._spellings(email):
-            found = self._call("GET", f"/leads/{_at(spelled)}", missing="Lead not found", params={"version": "v2"})
+            found = self._leads(spelled)
             if not isinstance(found, (list, type(None))):
                 raise DestinationError(INVALID, "lemlist sent a list of leads that cannot be read")
             rows += found or []
@@ -147,19 +176,19 @@ class LemlistCampaigns(OutreachDestination):
             return "the contact is unsubscribed in lemlist", True
         for value, what in ((email, "the address"), (email.rpartition("@")[2], "the address's domain")):
             for spelled in self._spellings(value):
-                if self._call("GET", f"/v2/unsubscribes/variables/{_at(spelled)}", missing="Variable not found") is not None:
+                if self._opted_out(spelled) is not None:
                     return f"{what} is on lemlist's unsubscribe list", bool(contacts)
         return "", bool(contacts)
 
     def campaign(self, campaign_id: str) -> Campaign:
-        found = self._call("GET", f"/campaigns/{_at(campaign_id)}", missing="Campaign not found")
+        found = self._campaign(campaign_id)
         if found is None:
             raise DestinationError(NOT_FOUND, "lemlist has no campaign with this id that the key can see", code="DX602")
         if not isinstance(found, dict) or str(found.get("_id")) != campaign_id or not isinstance(found.get("status"), str):
             raise DestinationError(INVALID, "lemlist sent a campaign that cannot be read")
         only: Any = ()
         try:
-            settings = self._call("GET", f"/campaigns/{_at(campaign_id)}/settings")
+            settings = self._settings(campaign_id)
             launches, only = settings["automation"]["autoReview"], settings["automation"].get("autoReviewConditions")
         except DestinationError as e:
             if e.kind != PERMISSION:                    # smaller plans do not have this page

@@ -525,7 +525,7 @@ def test_what_is_only_a_doubt_is_not_said_as_a_fact(answers):
 def test_a_message_for_one_lead_stays_its_own_when_a_later_search_found_two(tmp_path, keeps, row, each):
     """The item that was refused has the lead's address, with "continue on fail" only the one before it. With other leads in it, it was a message about them too."""
     rows, hits = [{**FOUR[0], **row}, *FOUR[1:]], [0, 0, 1, 2, 3]
-    f = Flow(("Webhook", "webhook"), ("Rows", "splitOut"), (TELL, "slack"), ("Search", "httpRequest"), ("Hits", "splitOut"), ("Split leads", "filter"), (UPD, "httpRequest"), **GOES_ON)
+    f = Flow(("Webhook", "webhook"), ("Rows", "splitOut"), (TELL, "slack"), ("Search", "httpRequest"), ("Hits", "splitOut"), ("Split leads", "filter"), (UPD, "httpRequest"), Search={"parameters": {"method": "GET"}}, **GOES_ON)
     f.link("Webhook", "Rows", TELL).link(TELL, "Search", output=1).link("Search", "Hits", "Split leads", UPD)
     f.ran("Webhook", [{}]).ran("Rows", rows, "Webhook", pairs=[{"item": 0}] * 4).ran(TELL, [{**(x if keeps else {}), "error": REFUSED} for x in rows], "Rows", on=1)
     f.ran("Search", [{"results": [{}] * (2 - bool(i))} for i in range(4)], TELL, output=1).ran("Hits", [FOUR[i] for i in hits], "Search", pairs=[{"item": i} for i in hits])

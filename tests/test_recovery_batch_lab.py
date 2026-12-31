@@ -22,7 +22,7 @@ def make(tmp_path, monkeypatch):
     made = []
 
     def one(size=10):
-        lab = batch_lab.BatchLab(argparse.Namespace(size=size, out=Path("results.json"), hubspot="simulated", slack="simulated", lemlist="simulated", account="", owner="",
+        lab = batch_lab.BatchLab(argparse.Namespace(size=size, find=False, out=Path("results.json"), hubspot="simulated", slack="simulated", lemlist="simulated", account="", owner="",
                                                     channel="C0123456789", campaign="cam_A1B2C3D4E5F6G7H8I", contacts=None, earlier=[], real=False))
         lab.began = datetime.now(timezone.utc)
         made.append(lab)
@@ -97,6 +97,22 @@ def test_a_lead_that_the_answer_leaves_out_ends_the_lab(make, monkeypatch, chang
     answer["records"] = change(every)
     with pytest.raises(AssertionError, match="not about each of the 10 once"):
         batch_lab.rounds(lab)
+
+
+@pytest.mark.parametrize("planned, wrote, fits", [([{"execution": 1, "id": "RB-1", "new": True}], False, True), ([], False, False), ([{"execution": 1, "id": "RB-1", "new": True}] * 2, False, False),
+                                                  ([{"execution": 2, "id": "RB-1", "new": True}], False, False), ([{"execution": 1, "id": "RB-1", "new": True}], True, False)])
+def test_the_lab_sees_whether_dexraflow_found_the_run_by_itself(make, monkeypatch, planned, wrote, fits):
+    batch_lab, lab = make()
+    lab.execution = 1
+    monkeypatch.setattr(lab, "command", lambda *words, **kw: (5, {"planned": planned}) if words[0] == "detect" and "--execution-id" not in words else pytest.fail("another command"))
+    monkeypatch.setattr(lab, "ended", lambda *a, **kw: {"batch": [{"id": 1, "status": "success"}]})
+    monkeypatch.setattr(lab, "noted", lambda: [])
+    monkeypatch.setattr(batch_lab, "measured", lambda rows: {"writes accepted": {"hubspot": 1} if wrote else {}})
+    if fits:
+        assert batch_lab.find(lab) == {"n8n called the execution": "success", "proposed": "RB-1", "exit code": 5}
+    else:
+        with pytest.raises(AssertionError):
+            batch_lab.find(lab)
 
 
 def test_the_check_sees_a_lead_that_dexraflow_says_nothing_about(make, monkeypatch):

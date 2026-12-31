@@ -70,7 +70,7 @@ class PipedriveCRM(CRM):
         self.account_id = domain[1].lower()
         self._base = f"https://{self.account_id}.pipedrive.com"
         self._unassigned = {str(user) for user in unassigned}
-        self._s = session or http.session()
+        self._s = session or http.own_session()
         self._s.headers.update({"x-api-token": token, "Accept": "application/json"})
         self.scope_gaps: set[str] = set()     # read scopes found missing (never fatal)
 

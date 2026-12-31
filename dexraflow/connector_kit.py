@@ -110,7 +110,7 @@ class {cls}CRM(CRM):
     def __init__(self, token: str, account_id: str, allowed_writes: set[str] | None = None, session: Any = None):
         self.account_id = str(account_id)
         self._allowed = allowed_write_accounts() if allowed_writes is None else {{str(x) for x in allowed_writes}}
-        self._s = session or http.session()
+        self._s = session or http.own_session()
         self._s.headers.update({{"Authorization": f"Bearer {{token}}"}})   # TODO: the vendor's auth header
 
     @classmethod
@@ -209,7 +209,7 @@ class {cls}(LeadSource):
 
     def __init__(self, token: str | None = None, session: Any = None):
         self._token = token if token is not None else os.environ.get("{upper}_API_TOKEN", "")
-        self._s = session or http.session()
+        self._s = session or http.own_session()
 
     def _get(self, url: str, **params: Any) -> dict:
         """One read. Retries on a rate limit or a server error; raises SourceError otherwise.

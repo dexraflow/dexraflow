@@ -201,7 +201,7 @@ def test_doctor_sends_each_service_its_own_login(server, netrc_file, monkeypatch
 
 # ---------------------------------------------------------------- the shared session
 def test_a_redirect_does_not_bring_the_netrc_login_back(server, netrc_file):
-    s = http.session()
+    s = http.own_session()
     s.headers["Authorization"] = f"Bearer {KEY}"
     s.get(f"{server.url}/to?/same-host")
     assert server.logins() == [f"Bearer {KEY}"] * 2
@@ -218,7 +218,7 @@ def test_a_login_written_in_the_address_is_still_used(server, netrc_file):
 
 
 def test_a_proxy_and_certificates_from_the_environment_still_count(server, monkeypatch, tmp_path):
-    s = http.session()
+    s = http.own_session()
     assert s.trust_env
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "company.pem"))
     assert s.merge_environment_settings("https://api.example.com", {}, None, None, None)["verify"] == str(tmp_path / "company.pem")

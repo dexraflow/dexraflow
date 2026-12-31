@@ -142,3 +142,22 @@ class Flow:
             world.hubspot.add_contact(str(1000 + i), T0 + timedelta(seconds=3), email=f"lead{i}@example.com")
         world.n8n.executions["7001"] = self.raw()
         return world
+
+
+def refused_in_front(world, status="error"):
+    """Four leads. A step in front of the list refuses the third, which goes out over its error output. The others are
+    complete. The policy has to say `lead: Score lead`."""
+    four, good = [lead(i) for i in range(1, 5)], [0, 1, 3]
+    steps = ("Create contact", "Update qualification", "Assign owner", "Create follow-up task")
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Enrich", "httpRequest"), ("Score lead", "set"), *((s, "httpRequest") for s in steps), Enrich={"onError": "continueErrorOutput"})
+    f.link("Webhook", "Split leads", "Enrich", "Score lead", *steps)
+    f.ran("Webhook", [{"body": {"leads": four}}]).ran("Split leads", four, "Webhook", pairs=[{"item": 0}] * 4).ran("Enrich", [four[i] for i in good], "Split leads", pairs=[{"item": i} for i in good])
+    f.data["Enrich"][0]["data"]["main"].append([{"json": {**four[2], "error": REFUSED}, "pairedItem": {"item": 2}}])
+    f.ran("Score lead", [four[i] for i in good], "Enrich").ran("Create contact", [{"id": str(1001 + i)} for i in good], "Score lead")
+    for before, s in zip(steps, steps[1:]):
+        f.ran(s, [{"id": str(1001 + i)} for i in good], before)
+    f.into(world, 4)
+    world.n8n.executions["7001"] = f.raw(status=status)
+    for i in good:
+        world.write(i + 1, four[i], list(steps[1:]))
+    return world

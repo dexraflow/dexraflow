@@ -53,10 +53,10 @@ An execution that handled [several leads](#several-leads-in-one-execution) gets 
 | The contact exists, but its properties were not updated | Proposes the missing values, from the step you name |
 | A step timed out, and the write may have worked | Waits, reads HubSpot, and proposes only what is proven missing |
 | The owner was not assigned | Proposes the owner from your routing table, only on a contact without an owner |
-| The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it |
+| The follow-up task was not created | Proposes it only when n8n provably never tried, or HubSpot refused it, and [no other step](#when-the-workflow-handles-a-failure-itself) can have done it |
 | A wrong mapping wrote a wrong value | Proposes the right value, only with `correct_mapping: true`, and only when this step's own write is the newest change |
 | The lead never got into its lemlist campaign | Proposes it only when lemlist shows the person in no campaign and not opted out. [How it works](#add-a-missing-lead-to-a-lemlist-campaign) |
-| The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it. [How it works](#send-a-missing-slack-message) |
+| The Slack message about the lead was not sent | Proposes it only when n8n provably never sent it, or Slack refused it, and [no other step](#when-the-workflow-handles-a-failure-itself) can have done it. [How it works](#send-a-missing-slack-message) |
 
 **Not supported**, and reported as such: other destinations and objects, creating contacts,
 associations, emails, several leads in one execution without `max_batch_size`, looking into sub-workflows, test runs with
@@ -120,6 +120,7 @@ dexraflow recovery validate policy.yaml
 | `mode` | `approval_required`, or `read_only`, whose plans cannot be approved |
 | `workflow.id` | The workflow's id in n8n |
 | `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
+| `workflow.check_successful` | Optional, `false` by default. `true`: `detect` also checks the runs that n8n calls successful. [What this means](#runs-that-n8n-calls-successful) |
 | `sources` | A short name for each n8n node a value may come from |
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
@@ -130,8 +131,8 @@ dexraflow recovery validate policy.yaml
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
-| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. [How it works](#several-leads-in-one-execution) |
-| `recovery.max_attempts` | 1 to 5, counted per operation, across plans |
+| `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. With 1, nothing says how many items were refused in front of the lead. [How it works](#several-leads-in-one-execution) |
+| `recovery.max_attempts` | 1 to 5, counted per operation, across plans. What was stopped before it was sent does not count |
 | `recovery.approval_expiry_minutes` | How long an approval lasts, 1 to 1440 |
 | `recovery.settle_minutes` | How long to wait after a lost answer before looking (default 5) |
 | `recovery.correct_mapping` | Allow correcting a value this step itself wrote wrongly (default false) |
@@ -362,6 +363,8 @@ dexraflow recovery apply RB-1                                       # go on with
   A lead that was interrupted half-way needs a new plan for what is left: run `plan` again. `PARTLY DONE` means that some
   corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
   such as a second message, or a contact that was deleted before the next `apply` could look at it again.
+- **It can go faster, as an experiment.** `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time. It
+  was tried with made-up leads on test accounts only ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)). See [the design](design.md#reading-together).
 - **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
   HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and
@@ -429,7 +432,7 @@ This check changed nothing in HubSpot or n8n. Look at one with `dexraflow recove
 - The same problem is told again after about a day (23 hours) at the earliest, and only when that
   many new runs failed.
 - Two causes at one step, such as timeouts and 503 errors, are counted apart.
-- Runs that n8n calls successful are looked at only with `--include-success`.
+- Runs that n8n calls successful are looked at only with `--include-success`, or with [`check_successful`](#runs-that-n8n-calls-successful) in the policy.
 - At most `--limit` runs are looked at (50 by default), and successful runs count towards it. Raise
   it for a busy workflow.
 - A message Slack did not take is sent again by the next look. Run one `detect --notify` per
@@ -442,6 +445,48 @@ It looks only while the command runs, or when cron starts it. **When n8n cannot 
 rejects the key or cannot be reached at the start, it prints that and sends no message.** So no alert
 does not prove that all is well. When only contacts cannot be read, the steps that n8n shows as failed
 are still told.
+
+## Runs that n8n calls successful
+
+n8n says that a run was successful when no step stopped it. The contact can still be wrong: a step was set to go on after an error, a branch ended early, or HubSpot said yes and
+changed nothing. With this in the policy, `detect` checks those runs too:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  check_successful: true
+```
+
+- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say.
+- What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
+- A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
+- A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.
+- With `--every`, a run that was confirmed once is not read again.
+- Tried on test accounts of HubSpot, lemlist and Slack with one kind of workflow: it goes on after a refused request, and n8n calls the run successful. All else was tested with simulated services.
+
+### When the workflow handles a failure itself
+
+Many workflows go on another way after a failure: over the error output of a step, or behind an IF node. That way can make the task, or send the message, in other words than your policy has.
+Making it as well would give the lead two.
+
+- **It is left to a person** when a step on such a way ran for this lead and can have done the same: a HubSpot node for tasks, a Slack or lemlist node, a request to one of them, a sub-workflow, or a request whose address cannot be read.
+  An expression that only stands for the number of a contact, company, deal or ticket does no harm.
+  When such a step shows the same error as the one before it, Dexraflow cannot tell whether it was refused too, and a person looks.
+- What counts is the way that this run took, as n8n recorded it, also through a loop, a retry, or one handler for several steps. A step in front of the failure is not another way.
+- Two tasks on purpose, with an IF node between them, look the same to Dexraflow. When the first one fails, it is left to a person.
+- It is left to a person too when any other step has the service's own answer that it made this, and it is not there any more. Somebody may have removed it.
+- A way that only tells somebody, or writes a row, does not stop the recovery. The plan names it.
+- **Some steps are only named in the plan, with "please check".** Dexraflow cannot tell whether they did the same, so look before you approve:
+  - a step that can do the same and ran beside this one, for example a second branch that looks for the task and makes one when there is none
+  - a step that can do the same behind a node that can let only the failed leads through without being drawn as a branch: a Code node, a text classifier, a Merge that
+    combines, Remove Duplicates, Limit, Split Out, a Switch, a sub-workflow, a node that is not n8n's own, or anything that looks something up (a GET request, a table, a database, a search).
+    So such a line can also stand there for a step that always runs
+  - a Code node on another way: what it does cannot be read
+  - the workflow's own error workflow, when n8n started it. Dexraflow does not read what it did.
+- **A plan without "please check" does not prove that nothing else made it.** Nothing is said of a step that every lead comes to after the failed one, such as a Code node or a sub-workflow right
+  behind a step that continues on error. Nor of a Code node, or a request to another service, behind a Code node that lets only failed leads through. A POST request counts as one that hands on every
+  lead, also when it only looks something up. If your workflow repairs failures in such a step, look in HubSpot, Slack or lemlist before you approve.
 
 ## Let Dexraflow find and plan by itself
 
@@ -609,7 +654,7 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | `DX206` | n8n rejected the key | Create one with the two execution scopes |
 | `DX603`, or "no saved detail" | The execution was pruned or never saved | Turn on saving of failed executions |
 | "redacted" | The workflow's redaction policy hides values | Allow the key to see them, or repair by hand |
-| "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. An approval you gave stands until it expires |
+| "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. If the later execution began at another trigger of the same workflow, such as its own Error Trigger, that does not help: look at it, and correct the lead by hand. Put the Error Trigger into a workflow of its own to avoid it. An approval you gave stands until it expires |
 | "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
 | "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |

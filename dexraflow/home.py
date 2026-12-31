@@ -46,7 +46,7 @@ def hubspot_status(http: Any = None) -> tuple[str, str]:
         return "HubSpot not set up", ui.BAD
     from . import doctor, http as transport
     facts = doctor.Facts(crm="hubspot", portal=(os.environ.get("HUBSPOT_PORTAL_ID") or "").strip())
-    doctor.check_hubspot_key(facts, http or transport.session())
+    doctor.check_hubspot_key(facts, http or transport.own_session())
     if facts.key_ok:
         return "HubSpot connected", ui.GOOD
     if facts.key_ok is False:

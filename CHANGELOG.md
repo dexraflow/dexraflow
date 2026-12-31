@@ -11,7 +11,7 @@ All notable changes to this project are recorded here. The format follows
 - A login in `~/.netrc` (for the host, or a `default` entry) no longer replaces the key of a connector. The service got
   that password instead of the key, and the call failed. This affected HubSpot, Salesforce, Calendly, the generic webhook,
   Slack in `dexraflow recovery`, `dexraflow doctor` and connectors made with `dexraflow connector new`. Pipedrive and n8n
-  got the password on top of the key. For a connector you made earlier, replace `requests.Session()` with `http.session()`
+  got the password on top of the key. For a connector you made earlier, replace `requests.Session()` with `http.own_session()`
   from `dexraflow/http.py`. A proxy and certificates from the environment still count.
 - The scorecard now shows HubSpot form names for requests saved by `run` and `audit`.
   Forms with the same name include their ids. If a name cannot be read, the id is shown instead.
@@ -25,6 +25,7 @@ All notable changes to this project are recorded here. The format follows
   - the follow-up task can be recovered after a retry in n8n that failed too
   - nothing is proposed after a "Stop and Error", or for a run of only a part of the workflow
   - a follow-up task that was seen in HubSpot and is gone is not made again, also after the policy is renamed
+  - also when it came and went while `apply` was correcting the same lead
   - a lead whose data is fine is no longer reported as invalid data when an earlier n8n step failed
   - test runs with pinned data are no evidence, and unsaved executions are not counted as "none"
   - the contact is read again right before a write, however long HubSpot kept Dexraflow waiting
@@ -38,6 +39,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The recovery ledger in PostgreSQL, for several customers and workers (in development, `pip install "dexraflow[server]"`). The command
+  line does not use it. Tested on a real PostgreSQL with simulated services, and with 10 made-up leads on test accounts.
+- A server around the recovery engine (in development, [how to start one](docs/recovery/server.md)): an API, a worker, approvals that are signed on the approver's computer, encrypted keys, and a guarded
+  way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services, and with 10 made-up leads on test accounts. Not ready for real customers.
+- `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
+  says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
+- `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.
+  Off by default. It took about half the time on test accounts. Everything is still checked, one lead and one write at a time.
 - `dexraflow recovery detect --plan` (experimental) also proposes a plan for what can be corrected, with `--every` and
   `--notify` too. It approves and writes nothing, and leaves alone what a person has decided. Tested on simulated services only.
 - For programs that use the recovery engine (experimental): `dexraflow/recovery/service.py` holds the rules that every

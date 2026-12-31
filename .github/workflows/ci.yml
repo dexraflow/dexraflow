@@ -68,6 +68,12 @@ jobs:
       - name: Run the tests
         run: '"$BIN/python" -m pytest -q'
 
+      - name: Run the recovery tests again, with the questions of one look sent together
+        if: matrix.python-version == '3.12'
+        env:
+          DEXRAFLOW_TEST_READS: together
+        run: '"$BIN/python" -m pytest -q tests/test_recovery*.py'
+
       - name: Run the demo with no keys, from an empty folder
         run: |
           mkdir .ci-empty-demo && cd .ci-empty-demo
@@ -92,3 +98,37 @@ jobs:
           if grep -q "Traceback" ../doctor.txt; then exit 1; fi
           "$BIN/dexraflow" report-bug
           if [ -n "$(ls -A)" ]; then echo "the setup check left files behind:"; ls -A; exit 1; fi
+
+  # The server: its own tests, and every recovery test once more with PostgreSQL instead of SQLite, and with the faster reading.
+  # The tests start a PostgreSQL of their own, from the programs that are on GitHub's machines.
+  server-ledger:
+    name: server (PostgreSQL)
+    runs-on: ubuntu-latest
+    env:
+      DEXRAFLOW_REQUIRE_POSTGRES: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[server,dev]"
+      - name: Run the server's tests
+        run: python -m pytest -q tests/test_server_*.py
+      - name: Run the recovery tests on PostgreSQL, in four parts at the same time
+        env:
+          DEXRAFLOW_TEST_LEDGER: postgres
+        run: |
+          ls -S tests/test_recovery*.py > all.txt
+          for i in 0 1 2 3; do python -m pytest -q $(awk "NR%4==$i" all.txt) > "part$i.txt" 2>&1 & pids="$pids $!"; done
+          bad=0; for p in $pids; do wait "$p" || bad=1; done
+          tail -n 40 part?.txt; exit $bad
+      - name: Run the recovery tests with the faster reading, in four parts at the same time
+        env:
+          DEXRAFLOW_TEST_READS: together
+        run: |
+          for i in 0 1 2 3; do python -m pytest -q $(awk "NR%4==$i" all.txt) > "fast$i.txt" 2>&1 & pids="$pids $!"; done
+          bad=0; for p in $pids; do wait "$p" || bad=1; done
+          tail -n 40 fast?.txt; exit $bad

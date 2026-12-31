@@ -135,7 +135,7 @@ def test_the_way_out_ends_only_when_nothing_is_on_its_way(asked, waits):
             time.sleep(1.2 if d == b"slow" else 0.01)
             x.sendall(b"answer to " + d)
     threading.Thread(target=serve, daemon=True).start()
-    p = egress.Proxy(("127.0.0.1", 0), lambda h: True, lambda h: ["93.184.215.14"], lambda a: socket.create_connection(up.getsockname()), total=1.0)
+    p = egress.Proxy(("127.0.0.1", 0), lambda h: True, lambda h: ["93.184.215.14"], lambda a, seconds: socket.create_connection(up.getsockname()), total=1.0)
     threading.Thread(target=p.serve_forever, daemon=True).start()
     try:
         c = socket.create_connection(p.server_address, timeout=8)

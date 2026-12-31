@@ -181,7 +181,7 @@ class Run:
         with closing(self.connect()) as own, alone(own, service):         # a login that is renewed at this moment would live on
             c = self.store.sealed(removed=True).get(service)
             if c is None:
-                return _connected_again(service)
+                return _not_here(self.store, service)
             if self.store.taken(service, c.account):           # it was never this customer's, and HubSpot could end the other one's with it
                 raise DexraflowError("DX602", "This account belongs to another customer of this server", reason="account_taken")
             if self.setup.hubspot is None:
@@ -455,15 +455,18 @@ def _said(e: Exception) -> dict[str, str]:
     return {"why": mask(e, emails=True)[:300], "code": code, "reason": getattr(e, "reason", ""), "fix": mask(getattr(e, "fix", "") or "", emails=True)[:300]}
 
 
-def _connected_again(service: str) -> tuple[str, dict, float | None]:
-    return FINISHED, {"service": service, "withdrawn": False, "why": "it was connected again in the meantime"}, None
+def _not_here(store: Store, service: str) -> tuple[str, dict, float | None]:
+    """There is no login that was removed. Somebody connected the service again, or a worker forgot it and could not say any more how that ended."""
+    if service in store.sealed():
+        return FINISHED, {"service": service, "withdrawn": False, "why": "it was connected again in the meantime"}, None
+    return FAILED, {"service": service, "withdrawn": False, "why": "the login is not stored here any more, and it is not known whether it was withdrawn", "code": "DX502", "fix": BY_HAND}, None
 
 
 def _forgotten(store: Store, service: str, said: dict) -> tuple[str, dict, float | None]:
-    """The end of a job that could not withdraw a login: it must not stay here for ever. It goes before the job ends, so a worker that dies in between only has to do it again."""
+    """The end of a job that could not withdraw a login: it must not stay here for ever. It goes before the job ends. When a worker dies in between, the next one finds nothing: see `_not_here`."""
     c = store.sealed(removed=True).get(service)
     if c is None:
-        return _connected_again(service)
+        return _not_here(store, service)
     store.forget(service, c.at)
     return FAILED, {**said, "service": service, "withdrawn": False, "fix": BY_HAND}, None
 

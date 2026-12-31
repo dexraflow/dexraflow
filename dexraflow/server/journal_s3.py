@@ -57,16 +57,18 @@ def open_journal(where: str | Path, clock: Callable[[], datetime] = utcnow, step
 
 
 def slowly(say: Callable[[str], None]) -> Step:
-    """Tells it when reading takes long, and says nothing when it does not."""
-    said = time.monotonic()
+    """Tells it when reading takes long, and says nothing when it does not. The notes of many customers, one after the other, are one reading."""
+    said = last = time.monotonic()
 
     def step(n: int, of: int) -> None:
-        nonlocal said
-        if of and time.monotonic() - said < SAY_EVERY:
+        nonlocal said, last
+        now, before, last = time.monotonic(), last, time.monotonic()
+        if not of and now - before > 1:         # there was other work in between
+            said = now
+        if now - said < SAY_EVERY:
             return
-        if of:
-            say(f"The journal of approvals is still being read: {n} of {of} notes")
-        said = time.monotonic()
+        say("The journal of approvals is still being read" + (f": {n} of {of} notes" if of else ""))
+        said = now
     return step
 
 

@@ -639,6 +639,27 @@ def test_a_withdrawal_whose_workers_die_ends_with_the_login_forgotten(w, meanwhi
         assert j["status"] == "finished" and j["result"]["why"].startswith("it was connected again") and w.row(c.tenant) == ""
 
 
+@pytest.mark.parametrize("how", ["the last try", "workers that died", "it worked"])
+def test_the_end_of_a_withdrawal_that_could_not_be_noted_does_not_say_that_somebody_connected_again(w, monkeypatch, how):
+    c, left = removed(w)
+    if how != "it worked":
+        w.hs.faults += [("/revoke", lambda: FakeResponse(503, {}))] * 100
+    if how == "the last try":
+        for _ in range(W.MOST_REVOKES - 1):
+            again(w)
+    elif how == "workers that died":
+        w.pg.sql("update jobs set status='running', lease_no=6, died=5, lease_until=clock_timestamp() - interval '1 second' where kind='revoke'")
+    w.pg.sql("update jobs set not_before = clock_timestamp() + case when kind='revoke' then interval '0' else interval '1 day' end")
+    with monkeypatch.context() as m:
+        m.setattr(W.Jobs, "finish", lambda *a, **kw: (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+        w.work()
+    assert left()[0] == 0 and revoke_job(w, c)["status"] == "running"
+    w.pg.sql("update jobs set lease_until = clock_timestamp() - interval '1 second' where kind = 'revoke'")
+    w.work()
+    j = revoke_job(w, c)
+    assert j["status"] == "failed" and "not known whether it was withdrawn" in j["result"]["why"] and j["result"]["fix"] == W.BY_HAND
+
+
 def test_a_login_for_an_account_of_another_customer_is_forgotten_and_not_withdrawn(w):
     c, left = removed(w)
     d = w.customer("Another made-up customer")

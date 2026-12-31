@@ -439,3 +439,25 @@ def test_a_removal_that_failed_is_not_repeated_after_a_restore(w, monkeypatch):
     monkeypatch.setattr(Journal, "_add", real)
     staff("restored")
     assert w.pg.sql("select id from tenants order by id") == [(a.tenant,), (b.tenant,)]
+
+
+def test_a_removal_that_was_noted_and_not_done_says_so(w, monkeypatch, capsys):
+    """S3 takes the note, its answer is lost, and S3 is away for the next seconds."""
+    from made_up_s3 import S3Error
+    w.environment(monkeypatch)
+    c, s3 = w.ready(), in_s3(w, monkeypatch)
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    put = s3.put_object
+
+    def lost(**kw):
+        if b"customer_removed" in kw["Body"]:
+            s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    monkeypatch.setattr(s3, "put_object", lost)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
+    said = capsys.readouterr().err
+    assert "Nothing was written" not in said and "the next `restored` deletes them" in said and "Run this again" in said
+    assert c.admin.call("GET", "/v1/me").status_code == 200
+    s3.trouble["list"] = []
+    monkeypatch.setattr(s3, "put_object", put)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 0 and w.pg.sql("select 1 from tenants") == []

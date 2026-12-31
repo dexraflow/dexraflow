@@ -232,18 +232,26 @@ class Admin:
         if self._there("select name from tenants where id=%s", (tenant,), "customer") != name:
             raise DexraflowError("DX602", f"Customer {tenant} has another name", "Nothing was deleted.")
         self._read(tenant)
-        with self._begin() as q:
-            def do(sql: str, args: tuple) -> None:
-                q.execute(sql, args)
-            do("select 1 from tenants where id=%s for update", (tenant,))
-            do("select 1 from jobs where tenant=%s and status='running' and lease_until > clock_timestamp()", (tenant,))
-            if q.fetchone():
-                raise DexraflowError("DX503", f"A worker does something for customer {tenant} in this moment", "Nothing was deleted.", f"Run `dexraflow-server pause {tenant}`, and this again after a minute.")
-            do("select 1 from connections where tenant=%s and kind='oauth' limit 1", (tenant,))       # also one that was removed and still waits for the worker
-            login = q.fetchone() is not None
-            remove(do, tenant)
-            self._note(tenant, CUSTOMER_REMOVED)        # when this fails nothing is deleted. The other way round a deletion that failed would leave the note, and `restored` would do it
+        noting = False
+        try:
+            with self._begin() as q:
+                def do(sql: str, args: tuple) -> None:
+                    q.execute(sql, args)
+                do("select 1 from tenants where id=%s for update", (tenant,))
+                do("select 1 from jobs where tenant=%s and status='running' and lease_until > clock_timestamp()", (tenant,))
+                if q.fetchone():
+                    raise DexraflowError("DX503", f"A worker does something for customer {tenant} in this moment", "Nothing was deleted.", f"Run `dexraflow-server pause {tenant}`, and this again after a minute.")
+                do("select 1 from connections where tenant=%s and kind='oauth' limit 1", (tenant,))       # also one that was removed and still waits for the worker
+                login = q.fetchone() is not None
+                remove(do, tenant)
+                noting = True                   # last: a deletion that failed would leave the note, and `restored` would do it
+                self._note(tenant, CUSTOMER_REMOVED)
             return login
+        except (DexraflowError, psycopg2.Error) as e:
+            if not noting:
+                raise
+            raise DexraflowError("DX502", f"The removal of customer {tenant} did not come to its end: {type(e).__name__ if isinstance(e, psycopg2.Error) else mask(e)}",
+                                 fix="Run this again, until it ends without an error. The customer is probably still there, but the removal can be in the journal already, and then the next `restored` deletes them.") from e
 
     def listed(self, file: Path | S3File, tenant: int, person: int, key: str | None) -> None:
         """The worker's own list, with a line in the audit log. When the list cannot be changed there is no such line."""
@@ -574,7 +582,8 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
             said = one.forget(a.contact)
         out(f"Removed everything about contact {a.contact} from {said['rows']} records. Remove them from HubSpot and from the executions of n8n too: what is there can be read again.")
         if said["left"]:
-            out(f"Not from {', '.join(said['left'])}: a worker is at it, or soon will be. Run this again in some minutes.")
+            out(f"Not from {', '.join(said['left'])}: " + ("it waits, because the customer is paused. Resume them, or have the job stopped, and run this again. If it runs, wait some minutes."
+                                                            if said["paused"] else "a worker is at it, or soon will be. Run this again in some minutes."))
             return 1
     elif a.what == "daily":
         where, reader = os.environ.get("DEXRAFLOW_AUDIT_COPY"), ""

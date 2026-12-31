@@ -176,9 +176,11 @@ class Jobs:
         """The same now, for the jobs that looked at one of these executions, or dealt with one of these plans or batches, and for each whose result names the contact:
         of an execution that was retried since, and in which the lead was right, nothing else knows any more."""
         with self._lock:
-            rows = [(json.loads(r[1]), r[0], r[2]) for r in self._c.execute("select id, request, strpos(coalesce(result, ''), ?) > 0 and exists (select 1 from json_array_elements(result::json -> 'leads') x where x ->> 'contact' = ?) "
-                    "from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)", (contact, contact)).fetchall()]
-        rows = [(request, job) for request, job, named in rows if named or request.get("execution") in executions or request.get("target") in targets]
+            # The database only chooses which results can name them. It cannot open one that holds a NUL, which any form in front of n8n lets through.
+            rows = [(json.loads(r[1]), r[0], r[2]) for r in self._c.execute("select id, request, case when strpos(result, ?) > 0 then result end "
+                    "from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)", (contact,)).fetchall()]
+        named = lambda result: any(isinstance(x, dict) and str(x.get("contact")) == contact for x in json.loads(result).get("leads") or [])      # noqa: E731
+        rows = [(request, job) for request, job, result in rows if request.get("execution") in executions or request.get("target") in targets or result and named(result)]
         for request, job in rows:
             request.pop("why", None)
             self._write(("update jobs set result=null, request=? where id=?", (json.dumps(request), job)))

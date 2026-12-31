@@ -350,6 +350,26 @@ def test_a_job_that_still_reads_the_contact_is_named(w, monkeypatch, kind, statu
     assert A.main(["forget", str(c.tenant), "1002"], said.append) == int(named) and (f"Not from job {n}: " in said[-1]) == named, said
 
 
+def test_a_job_of_a_paused_customer_waits_until_somebody_resumes_them(w, monkeypatch):
+    w.environment(monkeypatch)
+    c, said = w.ready(), []
+    assert A.main(["pause", str(c.tenant)], print) == 0
+    assert c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).status_code == 202
+    w.work()
+    assert A.main(["forget", str(c.tenant), "1002"], said.append) == 1 and "because the customer is paused" in said[-1] and "soon" not in said[-1], said
+
+
+def test_a_value_that_the_database_cannot_open_does_not_stop_forgetting(w, monkeypatch):
+    """A NUL in what somebody typed into a form, for another lead of the same execution. Without this the server would stay held after a restore, too."""
+    w.environment(monkeypatch)
+    c = w.ready(edit=("{expected_from: source.status, one_of: [qualified, unqualified]}", "{expected_from: source.status}"))
+    c.gtm.batch(3, fails=(3,), at="Create follow-up task", leads=[lead(1), lead(2, qualification_score=61.0625), lead(3, status="a\u0000b")])
+    c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    assert "\\u0000" in w.pg.sql("select result from jobs where kind='inspect'")[0][0] and VALUE in everything(w, c.tenant)
+    assert A.main(["forget", str(c.tenant), "1002"], print) == 0 and VALUE not in everything(w, c.tenant)
+    assert A.main(["restored"], print) == 0
+
+
 def test_an_open_plan_of_a_forgotten_contact_is_over(w, monkeypatch):
     w.environment(monkeypatch)
     c = w.ready()

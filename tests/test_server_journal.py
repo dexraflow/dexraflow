@@ -448,6 +448,17 @@ def test_whoever_waits_is_told_every_ten_seconds(monkeypatch):
     assert said == ["The journal of approvals is still being read: 10 of 24 notes", "The journal of approvals is still being read: 20 of 24 notes"]
 
 
+def test_many_short_journals_one_after_the_other_are_one_long_reading(monkeypatch):
+    now, said = [0.0], []
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    step = S.slowly(said.append)
+    for _ in range(50):
+        step(0, 0)
+        now[0] += 0.5
+        step(3, 3)
+    assert len(said) == 2 and said[0].startswith("The journal of approvals is still being read")
+
+
 def test_one_that_waits_for_s3_holds_up_no_other_customer(s3):
     j, free = s3.open(), threading.Event()
     j.add("cancelled", 1, target="RP-1")

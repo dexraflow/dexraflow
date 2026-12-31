@@ -20,6 +20,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 pytest.importorskip("jwt")
 import jwt  # noqa: E402
+import psycopg2  # noqa: E402
 import requests  # noqa: E402
 from batch_world import BatchWorld  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -742,9 +743,9 @@ class Programs:
         self.start("egress", "egress", "--port", str(self.worker_door), "--api-port", str(self.api_door), DEXRAFLOW_EGRESS_DSN=self.pg.egress, DEXRAFLOW_LOGIN_HOSTS="login.example.com")
         self.wait(lambda: health.check("egress", self.worker_door, self.api_door) == "", "egress")
 
-    def api(self):
+    def api(self, **more):
         self.start("api", "api", "--port", str(self.api_port), DEXRAFLOW_API_DSN=self.pg.api, DEXRAFLOW_WORKER_PUB=f"{self.folder}/worker.pub", DEXRAFLOW_LOGIN_ISSUER=ISSUER, DEXRAFLOW_LOGIN_AUDIENCE=AUDIENCE,
-                   DEXRAFLOW_LOGIN_CLIENT_ID="cli", DEXRAFLOW_LOGIN_CLIENTS="cli", DEXRAFLOW_PUBLIC_URL=PUBLIC, DEXRAFLOW_PROXIES="127.0.0.1/32", DEXRAFLOW_EGRESS=f"http://127.0.0.1:{self.api_door}")
+                   DEXRAFLOW_LOGIN_CLIENT_ID="cli", DEXRAFLOW_LOGIN_CLIENTS="cli", DEXRAFLOW_PUBLIC_URL=PUBLIC, DEXRAFLOW_PROXIES="127.0.0.1/32", DEXRAFLOW_EGRESS=f"http://127.0.0.1:{self.api_door}", **more)
         self.wait(lambda: socket.create_connection(("127.0.0.1", self.api_port), timeout=1).close() is None, "api")
 
     def worker(self, name="worker", door=None):
@@ -901,6 +902,39 @@ def test_a_name_that_changes_its_target_is_followed_by_nobody(programs):
     finally:
         p.lead(**{"n8n.example.com": ["93.184.215.14"], "api.hubapi.com": ["93.184.215.16"], "login.example.com": ["93.184.215.17"]})
     assert p.through(p.worker_door, "n8n.example.com") == "200"
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_api_ends_with_0_only_when_every_answer_is_out(programs, cut):
+    """The platform reads this number. A request waits in the database when the API is told to end. With its answer out in time that is a clean end, and else it is not."""
+    p, got = programs, []
+    p.end("api")
+    p.api(MADE_UP_LAST_REQUESTS="2" if cut else "20")
+    p.connect()
+
+    def ask():
+        try:
+            got.append(p.call("DELETE", "/v1/connections/n8n").status_code)
+        except requests.ConnectionError:
+            got.append(None)
+    asking, other = threading.Thread(target=ask), psycopg2.connect(p.pg.owner)
+    try:
+        with other.cursor() as q:
+            q.execute(f"select * from {p.pg.schema}.connections for update")
+        asking.start()
+        p.wait(lambda: p.pg.sql("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%connections%'"), "api")
+        api = p.started["api"]
+        api.send_signal(signal.SIGTERM)
+        time.sleep(1)
+        assert api.poll() is None
+        if not cut:
+            other.rollback()
+        assert p.end("api") == (1 if cut else 0), p.log("api")
+        asking.join(20)
+        assert got == [None if cut else 200]
+    finally:
+        other.close()
+        p.api()                                 # for the tests after this one
 
 
 def test_the_programs_end_when_they_are_told_to(programs):

@@ -244,7 +244,15 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         out("Not approved. Nothing changed.")
         return 1
     signed = approval.statement(*where, customer, target, code, str(me["person"]), now(), minutes)
-    client.recovery.approve(target, signed, approval.sign(signed, _signing_key(key)))
-    out(ui.verdict(f"{target} is approved by {text(me['name'])} for {minutes} minutes.", ui.GOOD))
+    refused = _said(client.recovery.approve(target, signed, approval.sign(signed, _signing_key(key))).get("refused") or [])       # of a batch, one plan can be too old or changed, and the others not
+    left = len(waiting) - len(refused)
+    if refused:
+        out(ui.verdict(f"{target}: {ui.plural(left, 'plan')} approved by {text(me['name'])}{f' for {minutes} minutes' if left else ''}.", ui.WARN))
+        for x in refused:
+            out(f"  RP-{x.get('plan')} was not approved: {x.get('why')}")
+    else:
+        out(ui.verdict(f"{target} is approved by {text(me['name'])} for {minutes} minutes.", ui.GOOD))
+    if not left:
+        return 1
     out("Nothing has been written yet. An operator starts it, and the server's worker checks your signature again before each write.")
-    return 0
+    return 1 if refused else 0

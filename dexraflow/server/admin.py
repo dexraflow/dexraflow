@@ -30,7 +30,7 @@ from . import audit_copy, db, health
 from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, STAFF
 from .approvals import ROLES as TAKEN
 from .auth import ADMIN, APPROVER, FOR_KEYS, OPERATOR, VIEWER, new_key
-from .journal_s3 import S3File, open_file, open_journal
+from .journal_s3 import S3File, open_file, open_journal, slowly
 from .restore import Guard, checked, fingerprint, introduce, remove, restored
 from .upkeep import INTERRUPTED_DAYS, KEEP_DAYS, Upkeep, customers, daily
 from .vault import make_key, public_half
@@ -71,6 +71,11 @@ class Admin:
     def _note(self, tenant: int, what: str, **more: Any) -> None:
         if self._journal:
             self._journal.add(what, tenant, **more, by=self.who)
+
+    def _read(self, tenant: int) -> None:
+        """Before a transaction in which something is noted. To read a long journal takes minutes, and the customer would be locked for so long."""
+        if self._journal:
+            self._journal.entries(tenant)
 
     def _there(self, sql: str, args: tuple, missing: str) -> Any:
         """Before anything is noted: a wrong number must not leave a note about somebody else's."""
@@ -214,6 +219,7 @@ class Admin:
         """Every row of theirs, for ever. `name` has to be theirs, letter by letter: a number is mistyped quickly."""
         if self._there("select name from tenants where id=%s", (tenant,), "customer") != name:
             raise DexraflowError("DX602", f"Customer {tenant} has another name", "Nothing was deleted.")
+        self._read(tenant)
         with self._begin() as q:
             def do(sql: str, args: tuple) -> None:
                 q.execute(sql, args)
@@ -221,11 +227,12 @@ class Admin:
             do("select 1 from jobs where tenant=%s and status='running' and lease_until > clock_timestamp()", (tenant,))
             if q.fetchone():
                 raise DexraflowError("DX503", f"A worker does something for customer {tenant} in this moment", "Nothing was deleted.", f"Run `dexraflow-server pause {tenant}`, and this again after a minute.")
-            self._note(tenant, CUSTOMER_REMOVED)
             remove(do, tenant)
+            self._note(tenant, CUSTOMER_REMOVED)        # when this fails nothing is deleted. The other way round a deletion that failed would leave the note, and `restored` would do it
 
     def listed(self, file: Path | S3File, tenant: int, person: int, key: str | None) -> None:
         """The worker's own list, with a line in the audit log. When the list cannot be changed there is no such line."""
+        self._read(tenant)
         with self._begin() as q:
             try:
                 self._audit(q, tenant, "approver_listed" if key else "approver_unlisted", f"p{person}{' ' + shown(key) if key else ''}")
@@ -349,6 +356,10 @@ def worker_key() -> str:
     return ""
 
 
+def _aloud(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
 SERVICES = ("n8n", "hubspot", "lemlist", "slack")
 WITH = {"purge": "WORKER", "reseal": "WORKER", "forget": "WORKER", "daily": "WORKER", "audit-check": "AUDIT"}      # everything else needs the owner of the tables. What runs each day must not
 ALONE = ("init", "upgrade", "restored", "checked")         # these are for a server that is not, or not yet, as it should be
@@ -444,7 +455,7 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     schema, owner, staff, environment = os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), _need(f"DEXRAFLOW_{WITH.get(a.what, 'OWNER')}_DSN"), _staff(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local"
     if a.what == "init":
         return _init(a.folder, owner, schema, environment, staff, out)
-    journal = open_journal(_need("DEXRAFLOW_JOURNAL"))
+    journal = open_journal(_need("DEXRAFLOW_JOURNAL"), step=slowly(_aloud))
     admin, guard = Admin(owner, schema, journal, staff), Guard(owner, schema, journal, "" if a.what == "upgrade" else worker_key(), os.environ.get("DEXRAFLOW_ENVIRONMENT", ""))
     if a.what not in ALONE and (why := guard.look(held=False)):      # what is done to the wrong database, or to one that was put back, would be lost or worse
         raise DexraflowError("DX502", why, "Nothing was done.", reason="held")
@@ -478,11 +489,15 @@ def _init(folder: Path | None, owner: str, schema: str, environment: str, staff:
                 with open(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
                     f.write(content)
                 made.append(name)
-    introduce(open_journal(elsewhere.get("DEXRAFLOW_JOURNAL") or f"{folder}/journal"), db.about(owner, schema), worker_key() if service else fingerprint(Path(f"{folder}/worker.pub").read_bytes()), f"staff {staff}")
+    introduce(open_journal(elsewhere.get("DEXRAFLOW_JOURNAL") or f"{folder}/journal", step=slowly(_aloud)), db.about(owner, schema), worker_key() if service else fingerprint(Path(f"{folder}/worker.pub").read_bytes()), f"staff {staff}")
     if "DEXRAFLOW_APPROVERS" in elsewhere:       # last, and never over one that is there
         file = open_file(elsewhere["DEXRAFLOW_APPROVERS"])
         assert isinstance(file, S3File)
-        file.replace("{}", None)
+        try:
+            file.replace("{}", None)
+        except DexraflowError:
+            _listed(file)                        # it came to its end before
+            out(f"{file} was there already, and stays as it is.")
     out("Made the tables" + (f", and in {folder}: {', '.join(made)}" if made else "") + "".join(f", and {v}" for v in elsewhere.values()))
     return 0
 
@@ -537,7 +552,7 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
             said = one.forget(a.contact)
         out(f"Removed everything about contact {a.contact} from {said['rows']} records. Remove them from HubSpot and from the executions of n8n too: what is there can be read again.")
         if said["left"]:
-            out(f"Not from {', '.join(said['left'])}: a worker is at it. Run this again in some minutes.")
+            out(f"Not from {', '.join(said['left'])}: a worker is at it, or soon will be. Run this again in some minutes.")
             return 1
     elif a.what == "daily":
         where, reader = os.environ.get("DEXRAFLOW_AUDIT_COPY"), ""
@@ -549,10 +564,14 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
         return 1 if bad else 0
     elif a.what == "audit-check":
         store, reader, bad = audit_copy.open_copy(_need("DEXRAFLOW_AUDIT_COPY")), _need("DEXRAFLOW_AUDIT_DSN"), 0
-        for t in customers(reader, schema):
+        there = customers(reader, schema)
+        for t in there:
             n, wrong = audit_copy.check(store, reader, schema, t, journal)
             bad += len(wrong)
             out(f"Customer {t}: {n} lines compared" + "".join(f"\n  {x}" for x in wrong))
+        for t in audit_copy.vanished(store, there, journal):
+            bad += 1
+            out(f"Customer {t}: is in the copy, but not in the database any more, and the journal does not say that they were removed")
         return 1 if bad else 0
     elif a.what == "customer":
         out(f"Customer {admin.add_customer(a.name)}")

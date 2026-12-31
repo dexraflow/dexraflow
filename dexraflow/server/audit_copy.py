@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import DexraflowError
-from .approvals import RESTORED
+from .approvals import CUSTOMER_REMOVED, RESTORED
 from .db import Connection
 from .journal_s3 import TAKEN, WAIT, _status, _unclear, client, place
 
@@ -39,6 +39,9 @@ class Folder:
     def names(self, under: str) -> list[str]:
         at = self._path / under
         return sorted(p.name for p in at.iterdir() if not p.name.startswith(".")) if at.is_dir() else []
+
+    def folders(self) -> list[str]:
+        return sorted(p.name for p in self._path.iterdir() if p.is_dir())
 
     def read(self, name: str) -> bytes:
         return (self._path / name).read_bytes()
@@ -93,6 +96,16 @@ class Bucket:
                 return sorted(out)
             more = {"KeyMarker": page["NextKeyMarker"], **({"VersionIdMarker": page["NextVersionIdMarker"]} if page.get("NextVersionIdMarker") else {})}
 
+    def folders(self) -> list[str]:
+        """Also one in which everything was deleted: its versions are still there."""
+        at, out, more = f"{self._prefix}/", set[str](), dict[str, Any]()
+        while True:
+            page = self._ask(self._s3.list_object_versions, Prefix=at, Delimiter="/", **more)
+            out |= {p["Prefix"][len(at):-1] for p in page.get("CommonPrefixes") or []}
+            if not page.get("IsTruncated"):
+                return sorted(out)
+            more = {"KeyMarker": page["NextKeyMarker"], **({"VersionIdMarker": page["NextVersionIdMarker"]} if page.get("NextVersionIdMarker") else {})}
+
     def read(self, name: str) -> bytes:
         return self._ask(lambda **kw: self._s3.get_object(**kw)["Body"].read(), Key=f"{self._prefix}/{name}")
 
@@ -138,7 +151,7 @@ def copy(store: Any, dsn: str, schema: str, tenant: int, settled: float = SETTLE
 def check(store: Any, dsn: str, schema: str, tenant: int, journal: Any) -> tuple[int, list[str]]:
     """(how many lines were compared, what is wrong). What a restore of the database lost is not wrong: the journal says between which numbers that was."""
     lost = [(int(e["kept"].get(str(tenant), 0)), int(e["next"])) for e in journal.entries(0) if e["what"] == RESTORED]
-    before, n, wrong = "", 0, []
+    before, n, wrong, start = "", 0, [], 0
     with closing(Connection(dsn, tenant, schema)) as c:
         for name, first, last in _files(store, tenant):
             body = store.read(name)
@@ -151,10 +164,19 @@ def check(store: Any, dsn: str, schema: str, tenant: int, journal: Any) -> tuple
                 rows = []
             before, n = hashlib.sha256(body).hexdigest(), n + len(rows)
             then = {r[0]: r for r in rows}
-            now = {r[0]: list(r) for r in c.execute(f"select {ROW} from audit_log where id between ? and ? order by id", (first, last)).fetchall()}
+            now = {r[0]: list(r) for r in c.execute(f"select {ROW} from audit_log where id between ? and ? order by id", (start, last)).fetchall()}
+            start = last + 1                     # so nothing can hide between two files. A number is free there when an act was rolled back, or was another customer's
             for x in sorted(then.keys() | now.keys()):
                 if x not in now and any(kept < x < following for kept, following in lost):
                     continue
                 if then.get(x) != now.get(x):
                     wrong.append(f"Line {x} of the audit log {'is gone' if x not in now else 'was added later' if x not in then else 'was changed'}")
     return n, wrong
+
+
+def vanished(store: Any, there: list[int], journal: Any) -> list[int]:
+    """Customers who are in the copy and not in the database any more, without a note that they were removed, and not lost by a restore either."""
+    restores = [e for e in journal.entries(0) if e["what"] == RESTORED]
+    return [t for t in (int(x) for x in store.folders() if re.fullmatch(r"\d{20}", x)) if t not in there
+            and not any(t < int(e.get("next_customer", 0)) and str(t) not in e["kept"] for e in restores)
+            and not any(e["what"] == CUSTOMER_REMOVED for e in journal.entries(t))]

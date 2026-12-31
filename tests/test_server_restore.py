@@ -16,13 +16,14 @@ pytest.importorskip("fastapi")
 import batch_world  # noqa: E402
 from batch_world import lead  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from made_up_s3 import MadeUpS3  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld  # noqa: E402
 
 from dexraflow.approval import usable_key  # noqa: E402
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
-from dexraflow.server import audit_copy, db, run  # noqa: E402
+from dexraflow.server import audit_copy, db, journal_s3, run  # noqa: E402
 from dexraflow.server import restore as R  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.admin import set_approver  # noqa: E402
@@ -144,7 +145,7 @@ def after(w, tmp_path, monkeypatch, capsys):
     assert a.admin.call("DELETE", "/v1/connections/n8n").status_code == 200
     assert b.admin.call("POST", f"/v1/policies/{b.policy}/disable").status_code == 200
     staff("four-eyes", b.tenant, "on")
-    staff("forget", a.tenant, 1003)
+    staff("forget", a.tenant, 1003, code=1)              # the job that still waits is named: it could store what it reads
     c = int(staff("customer", "Customer C").split()[-1])
     new = Person(w, c, "Nia New", ("viewer", "approver"), listed=False)
     staff("approver", c, new.id, "--signing-key", new.key.with_suffix(".key.pub"))
@@ -266,6 +267,60 @@ def test_the_numbers_of_the_copy_of_the_audit_log_count_too(after, tmp_path, mon
     after.staff("restored")
     after.staff("checked")
     assert rows(after.w, "select max(id) from audit_log")[0][0] > 6_000_000
+
+
+@needs_tools
+@pytest.mark.parametrize("cut", [False, True], ids=["at once", "interrupted"])
+def test_the_copy_of_the_audit_log_fits_after_a_restore(w, tmp_path, monkeypatch, capsys, cut):
+    """And a second run sees the backup as the first one did: what was given back long before it stays."""
+    w.environment(monkeypatch)
+    (tmp_path / "copy").mkdir()
+    monkeypatch.setenv("DEXRAFLOW_AUDIT_COPY", str(tmp_path / "copy"))
+    monkeypatch.setattr(audit_copy.copy, "__defaults__", (0,))
+
+    def staff(*args, code=0):
+        said = []
+        assert A.main([str(x) for x in args], said.append) == code, (args, said, capsys.readouterr().err)
+        return "\n".join(said)
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    helper = Person(w, a.tenant, "Hal Helper", ("viewer", "operator", "admin"))
+    long_ago = Journal(w.journal, lambda: utcnow() - timedelta(days=30))
+    long_ago.add("forbidden", a.tenant, service="hubspot", target="4242")
+    long_ago.add("roles", a.tenant, person=f"p{helper.id}", roles=["viewer"])
+    w.guard().mark()
+    back_up(w, tmp_path / "backup")
+    staff("four-eyes", a.tenant, "on")
+    staff("forget", a.tenant, 1002)
+    staff("four-eyes", b.tenant, "on")
+    c = int(staff("customer", "Customer C").split()[-1])
+    staff("daily")
+    before = rows(w, "select max(id) from audit_log")[0][0]
+    put_back(w, tmp_path / "backup")
+    if cut:                                                 # after the contact of the first customer was forgotten again: that made a line with a new, high number
+        real = Upkeep.close_plans
+        monkeypatch.setattr(Upkeep, "close_plans", lambda self, *x: real(self, *x) if self.tenant == a.tenant else ([], ["RP-1"]))
+        staff("restored", code=2)
+        assert rows(w, "select max(id) from audit_log")[0][0] > before + 1000
+        monkeypatch.setattr(Upkeep, "close_plans", real)
+    assert "again forbidden" not in staff("restored") and rows(w, "select value from dexraflow_meta where key='put_back'")
+    assert rows(w, "select target from allowed_targets where tenant=%s", a.tenant) == [("4242",)] and sorted(rows(w, "select roles from people where id=%s", helper.id)[0][0]) == ["admin", "operator", "viewer"]
+    staff("checked")
+    assert not rows(w, "select 1 from dexraflow_meta where key='put_back'")            # the next restore begins anew
+    assert all(n > before + 1000 for n, in rows(w, "select id from audit_log where what='restored'"))
+    for _ in range(2):
+        staff("daily")
+        said = staff("audit-check")                         # also about customer C, who was lost, and is in the copy
+        assert f"Customer {c}" not in said and "Line" not in said
+    assert "'restored'" in str([audit_copy.open_copy(str(tmp_path / "copy")).read(f).decode().replace('"', "'") for f, _, _ in audit_copy._files(audit_copy.open_copy(str(tmp_path / "copy")), b.tenant)])
+
+    d = int(staff("customer", "Customer D").split()[-1])
+    staff("daily")
+    staff("remove-customer", b.tenant, "--yes-delete", "Customer B")
+    staff("audit-check")
+    w.pg.sql("delete from audit_log where tenant=%s", (d,))
+    w.pg.sql("delete from recovery_events where tenant=%s", (d,))
+    w.pg.sql("delete from tenants where id=%s", (d,))      # by whoever owns the database, and without a word
+    assert f"Customer {d}: is in the copy, but not in the database" in staff("audit-check", code=1)
 
 
 def test_restored_repeats_the_removal_of_a_customer(w, monkeypatch):
@@ -495,6 +550,25 @@ def test_an_exchanged_worker_key_is_noted_once_somebody_said_so(two, monkeypatch
     assert A.main(["upgrade", "--new-worker-key"], print) == 0 and A.main(["customer", "Customer X"], print) == 0
     monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(a.folder / "worker.pub"))
     assert A.main(["customer", "Customer Y"]) == 2          # the old one does not count any more
+
+
+@pytest.mark.parametrize("which", ["api", "worker"])
+def test_a_server_with_a_journal_of_years_starts(w, monkeypatch, which, tmp_path):
+    """For as long as it is read. Meanwhile the worker says that it is alive, or it would be ended and would begin anew."""
+    s3, beats = MadeUpS3(), []
+    j = journal_s3.S3Journal(s3, "made-up-bucket", "journal")
+    for e in Journal(w.journal).entries(0):
+        j.add(**{k: v for k, v in e.items() if k != "at"})
+    for i in range(30):
+        j.add("made up", 0, n=i)
+    monkeypatch.setattr(journal_s3, "client", lambda: s3)
+    monkeypatch.setattr(journal_s3, "PORTION", 4)
+    monkeypatch.setattr(journal_s3, "WAIT", 0.0)
+    monkeypatch.setattr(run, "Heartbeat", lambda file: lambda: beats.append(len(s3.calls)))
+    begun, = start(monkeypatch, which, {**parts(w, which), "JOURNAL": "s3://made-up-bucket/journal"})
+    assert len(set(beats)) > 6 if which == "worker" else TestClient(begun, base_url="http://localhost:8710").get("/v1/me").status_code == 401
+    guard = begun.guard if which == "worker" else None
+    assert guard is None or guard._journal.step is None    # from now on each look is short again
 
 
 def test_a_server_that_was_put_back_starts_and_does_nothing(w, monkeypatch):

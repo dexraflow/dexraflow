@@ -121,10 +121,10 @@ class ServerLab(BatchLab):
                 time.sleep(0.2)
         al = self.person("al")
         for service, address, key in (("n8n", self.n8n, self.reader), ("hubspot", self.portal, self.token), ("lemlist", teams["lemlist"], self.key), ("slack", teams["slack"], self.bot)):
-            al.connections.add(service, address, key if self.real else key.ljust(12, "-"))         # the simulated services look at no key
+            al.connections.add(service, address, key if self.real else key.ljust(16, "-"))         # the simulated services look at no key, and the API takes none that is shorter
         c = psycopg2.connect(owner)                 # the batch ran before this server was made, and what began before an account was connected is not repaired
         with c, c.cursor() as q:
-            q.execute(f"update {self.schema}.connections set created_at = created_at - interval '1 day'")
+            q.execute(f"update {self.schema}.connections set since = since - interval '1 day'")
         c.close()
         self.policy = al.policies.store(self.path.read_text(encoding="utf-8"))["name"]
 
@@ -186,8 +186,8 @@ def rounds(lab: ServerLab) -> dict:
         said: list[str] = []
         code = remote.approve(target, str(lab.folder / "sam"), minutes, out=said.append, ask=lambda q: target, client=lab.person("sam"))
         must(code == 0 and any("is approved by Sam Sample" in x for x in said), "the approver's command did not approve it")
-    lab.begin()
     try:
+        lab.begin()
         # Nobody says which execution it is: the worker looks by itself, and proposes.
         began, start = time.time(), lab.size()
         lab.start("worker")

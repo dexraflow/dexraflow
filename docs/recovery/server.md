@@ -1,6 +1,7 @@
 # A Dexraflow server (in development)
 
-> **Status: tested with simulated services only.** No real HubSpot, lemlist or n8n account was changed through a server yet, and nobody runs one for customers. The command line does the same work today without it.
+> **Status: in development.** Batches of 10 made-up leads went through a server on one computer to test accounts of HubSpot, lemlist and Slack ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)).
+> Everything else about it was tested with simulated services only: its proxy, a real login service, several customers and workers. Nobody runs one for customers. The command line does the same work today without it.
 
 The server runs the same recovery engine as the command line, for several people. A program asks with an API key. A person approves, by signing the plan on their own computer.
 

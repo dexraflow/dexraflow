@@ -148,14 +148,15 @@ Nearly all the time of a recovery is waiting for answers. With `DEXRAFLOW_READ_T
 Sending several leads at once would be faster still. It is not done, because two leads can share a company, a campaign or a channel, and the stop after three
 failures in a row would come too late.
 
-Measured only in the simulation, with the answer times that were recorded on the test accounts on 2026-12-30, for 100 leads with five corrections: looking took about 125 seconds
+Measured in the simulation, with the answer times that were recorded on the test accounts on 2026-12-30, for 100 leads with five corrections: looking took about 125 seconds
 instead of 315, and applying about 430 instead of 1,220. The plans, the writes, their order for each lead and what was in the three services at the end were the same, also
-when people changed the leads during it, and when the process died in the middle of a write. It has **not** been run on real accounts.
+when people changed the leads during it, and when the process died in the middle of a write. On the test accounts, batches of 10, 25 and 100 leads took about half the time, with the same
+results: [record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server).
 
 ## The server, in development
 
 `dexraflow/server/` puts the same engine behind an API, with a ledger in PostgreSQL, for several customers and several workers. It was tested on a real PostgreSQL 14, with simulated n8n,
-HubSpot, lemlist and Slack. The command line goes on using SQLite and needs none of this. How to start one: [server.md](server.md).
+HubSpot, lemlist and Slack, and with batches of 10 leads on test accounts. The command line goes on using SQLite and needs none of this. How to start one: [server.md](server.md).
 
 ### The ledger
 

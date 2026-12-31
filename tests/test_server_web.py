@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from ipaddress import ip_network
+from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -683,11 +684,12 @@ def test_a_key_that_is_turned_off_is_a_stranger_again(w, c, shared):
     assert codes[0] == 401 and codes.count(429) > 20
 
 
-def test_somebody_without_a_project_is_a_stranger(w, c, shared):
+def test_somebody_without_a_project_is_a_stranger(w, c, shared, monkeypatch):
     """Anybody can have a login at the login service. Only a customer has a limit of their own."""
+    monkeypatch.setattr(web, "time", SimpleNamespace(monotonic=lambda at=time.monotonic(): at))      # the limit fills up again while a slow computer asks
     who = {"Authorization": "Bearer " + jwt.encode({"iss": ISSUER, "aud": AUDIENCE, "sub": "nobody-yet", "iat": int(time.time()), "exp": int(time.time()) + 600}, LOGIN_KEY, algorithm="RS256", headers={"kid": "one"})}
     codes = [shared.get("/v1/session", headers=who).status_code for _ in range(web.SENDER + 40)]
-    assert codes[0] == 200 and codes.count(429) > 10
+    assert codes[0] == 200 and codes.count(429) >= 40
 
 
 def test_the_senders_address_is_believed_from_our_own_proxy_only():

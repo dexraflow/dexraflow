@@ -71,6 +71,7 @@ You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexrafl
 | `DEXRAFLOW_LOGIN_CLIENTS` | if you like | | | The only clients whose tokens count. Without it, all of that service with the right audience |
 | `DEXRAFLOW_CONSOLE_CLIENT_ID`, `_SECRET` | for the console | | | A client of its own at the login service |
 | `DEXRAFLOW_HUBSPOT_CLIENT_ID`, `_SECRET` | for HubSpot's login | the same | | Your app at HubSpot |
+| `DEXRAFLOW_EGRESS` | with a login service or HubSpot's login, unless `--local` | yes, unless `--local` | | The address of the way out: port 8711 for the worker, and the one of `--api-port` for the API |
 | `DEXRAFLOW_TEST_ACCOUNTS` | only for `test` | the same | | `hubspot:12345678,n8n:n8n.example.com` |
 
 A test server uses the accounts on its list and no other. A server for customers has no such list, and neither starts without saying which one it is. API and worker also do not start when the database, the journal and the worker's key are not of the same server.
@@ -93,8 +94,12 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
 
 - **A project of one's own.** `dexraflow-server signup invite` lets somebody with an invite (`dexraflow-server invite "for whom"`) make a project and become its admin. `signup open` lets anybody who can log in, and `signup off` nobody. It begins with `off`.
 - **API keys** belong to whoever makes them, have only roles that this person has, last 1 to 366 days (90 when nothing is said), and are shown once. When the answer got lost, a key can be there that nobody has seen: turn it off in the list.
-- **A new version of a policy closes the open plans of the old one.** The page says how many before it is stored.
-- A session ends after an hour without a request, and after 12 hours at most. Signing out ends it here, not at the login service.
+- **A new version of a policy closes the open plans of the old one.** The page says how many before it is stored. When a colleague stored another version while you wrote, nothing is stored: you see theirs and choose.
+- A text that is not stored is kept as long as the tab is open, also when the session ends: sign in in a new tab, come back, and go on.
+- **The overview** says what waits for an approver, what was approved and not applied, and what needs a person. What was corrected by hand leaves it after the next look at its execution.
+- All tabs of a browser have one login. When somebody else signs in, a tab that still shows the first person does nothing more for them, and says so.
+- A session ends after an hour without a request, and after 12 hours at most. A page about a job asks by itself, and stops when nobody did anything there for 15 minutes. Signing out ends the session here, not at the login service.
+- A request without an answer is given up after 45 seconds. Nobody knows then whether it arrived. Press the button again: it sends the same request, not a second one.
 
 ## Use it from Python
 
@@ -115,6 +120,8 @@ dexraflow recovery approve RB-7 --remote
 
 Then `dx.recovery.apply("RB-7").wait()`. **A finished job does not mean that every lead is recovered**: look at the `status` of each.
 
+`dx.policies.store(text, instead_of=3)` stores a text only when version 3 is still the newest one. Without `instead_of` the last one who stores wins.
+
 ## Connect HubSpot with a login
 
 Without an app of your own at HubSpot, an admin connects it with the token of a private app. With one, they log in at HubSpot, see which account was opened, and say yes to it:
@@ -125,12 +132,15 @@ Without an app of your own at HubSpot, an admin connects it with the token of a 
 
 This follows HubSpot's documentation, and was **not tried at the real HubSpot**. One login reads and writes: HubSpot has no separate one for reading. How many accounts can install an app that is not in HubSpot's marketplace is limited by HubSpot.
 
+**Removing it.** When an admin disconnects HubSpot, the worker withdraws the login there too, also while the customer is paused. It tries five times in about an hour and a half. Then it forgets the login, and the job says when somebody has to remove
+Dexraflow by hand, at HubSpot under Settings, Integrations, Connected apps. **By hand is also the only way** after `release`, `remove-customer` and `restored`, and for a login that another login or a key took the place of.
+
 **What failed before an account was connected is not proposed**, because nobody here knows what was done about it since. A retry counts by its first execution. A new key for the same account does not change that moment.
 
 ## Failures are found without anybody asking
 
-A stored policy is looked at every 15 minutes, and within about a minute after n8n sends an event to `/v1/executions/events`. After a look that took too long the next one comes an hour later. What can be corrected becomes a plan that waits for an approver. Nothing is
-approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
+A stored policy is looked at every 15 minutes, and within about a minute after n8n sends an event to `/v1/executions/events`. After a look that took too long the next one comes an hour later. With `mode: approval_required`, what can be corrected becomes a plan that waits for an approver. With `read_only` there is no plan, and
+`only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
 [`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
 
@@ -145,27 +155,28 @@ approved or written by itself. `dx.policies.list()` says under `last_look` when 
 | A customer | `dexraflow-server pause 1`. A batch ends after the lead it is at, and goes on after `resume` |
 | Writes to one account | `dexraflow-server forbid 1 hubspot 12345678`, or disconnect it. A batch ends after the lead it is at |
 | Approving what one asked for oneself | `dexraflow-server four-eyes 1 on` |
-| A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. Take its approvers off the list too |
+| A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
-What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed.
+What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.
 When an account has to go to another customer: `dexraflow-server release hubspot 12345678`. When two customers are one company and share an n8n: `dexraflow-server company 1 2`.
 
 ## Each day
 
 Run `dexraflow-server daily` once a day. It closes what was interrupted long ago, takes the values of leads out of what ended more than 90 days ago (`--days`), and copies the audit log to `DEXRAFLOW_AUDIT_COPY`.
-What was done stays known, so that it is not done again. It needs the logins of the worker and of `dexraflow_audit` (`DEXRAFLOW_AUDIT_DSN`), and not that of the owner. `dexraflow-server audit-check` compares the audit log with its copy.
+What was done stays known, so that it is not done again. It needs the logins of the worker and of `dexraflow_audit` (`DEXRAFLOW_AUDIT_DSN`), and not that of the owner. `dexraflow-server audit-check` compares the audit log with its copy, and ends with 1 when a line was changed, taken out or put in between. It cannot see
+a line that the owner of the database adds at the end, after the last copy.
 
-**One contact**: `dexraflow-server forget 1 <number of the contact at HubSpot>` takes its values out everywhere. Remove it from HubSpot and n8n first, or the next look brings them back.
+**One contact**: `dexraflow-server forget 1 <number of the contact at HubSpot>` takes its values out everywhere. Remove it from HubSpot and n8n first, or the next look brings them back. It ends with 1 and names each job that still reads leads: run it again until it ends with 0.
 
 ## After the database was put back
 
 A backup also brings back access that was taken away, and forgets what was sent since. The server notices it by its journal, and then does nothing for anybody.
 
-1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer.
+1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
 2. Compare people, roles and accounts with what should be there.
 3. `dexraflow-server checked` ends the hold. Connect the accounts again, make new keys, and let each customer go on with `dexraflow-server resume 1`.
 
-What began before the restore is not repaired any more. **Do not run `restored` on a server that is well**: it does all of this there too.
+What began before the restore is not repaired any more. Logins at HubSpot that were removed since the backup have to be removed there by hand. **Do not run `restored` on a server that is well**: it does all of this there too.
 
 ## Run it for others
 
@@ -176,8 +187,7 @@ What began before the restore is not repaired any more. **Do not run `restored` 
 | `DEXRAFLOW_LISTEN` | The address to listen on. Without it, only this computer. Anything else needs the next two |
 | `DEXRAFLOW_PUBLIC_URL` | The https address of the API. It answers to this name only |
 | `DEXRAFLOW_PROXIES` | The networks of what stands in front and ends TLS. Only what they say about a sender is believed |
-| `DEXRAFLOW_EGRESS` | The way out: port 8711 for the worker, and the one of `--api-port` for the API |
-| `DEXRAFLOW_LOGIN_HOSTS` | For the way out: the servers of your login service, for the API's door |
+| `DEXRAFLOW_LOGIN_HOSTS` | For the way out: the servers of your login service. Start it with `dexraflow-server egress --api-port <port>`, and the API can reach these and HubSpot through that port, and nothing else |
 | `DEXRAFLOW_KMS_KEY`, `AWS_REGION` | A key at the key service of AWS in place of the worker's key file (`pip install "dexraflow[server,aws]"`) |
 | `DEXRAFLOW_JOURNAL`, `DEXRAFLOW_APPROVERS`, `DEXRAFLOW_AUDIT_COPY` | `s3://...` in place of a file |
 | `DEXRAFLOW_HEARTBEAT` | A file that the worker touches between its steps. `dexraflow-server health worker` reads it |
@@ -186,10 +196,12 @@ What began before the restore is not repaired any more. **Do not run `restored` 
 - **Database.** On another computer only over a checked connection: `sslmode=verify-full` with `sslrootcert`. Not through a pooler that changes the connection between two transactions: the locks do not hold there.
 - **The key of the key service.** The API may only make data keys (`kms:GenerateDataKey`), the worker may also open them (`kms:Decrypt`).
 - **The journal in S3.** The bucket keeps versions and is locked against deleting. A lock alone is not enough: the rights have to refuse writing over an object, and deleting it.
+- **In front of the API** only a load balancer may stand that passes on whole requests: the API does not limit connections that send nothing. It answers at `/healthz` only when it has read the whole journal, so give it more time at its start than that takes.
 - **`health` says that a part runs, not that all is well.** Set an alarm on lines with ` ERROR `, and on the absence of `the worker is at work`, which comes every 5 minutes.
 
 **Exchange the worker's key:** make a new pair in a new folder (`python -c "from pathlib import Path; from dexraflow.server.vault import make_key; make_key(Path('new'))"`), give the worker both files with the new one first, run `dexraflow-server upgrade --new-worker-key`,
-give the API the new `worker.pub`, run `dexraflow-server reseal 1` for each customer, and once more after 30 minutes. Then take the old one away.
+give the API the new `worker.pub`, run `dexraflow-server reseal 1` for each customer, and once more after 30 minutes. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
+A key at the key service cannot be exchanged for another one yet, and `upgrade` refuses it. That AWS renews it each year changes nothing. Do not delete the old one.
 
 **From an earlier version:** run `dexraflow-server upgrade` before you start the parts. The approvers need the new command line, and log in again.
 
@@ -207,9 +219,11 @@ give the API the new `worker.pub`, run `dexraflow-server reseal 1` for each cust
 - When the database does not answer a worker again and again, a job is tried once a minute and says so under `problem`. After about half an hour without any lead done it ends as failed, and can be asked for again. When three leads in a row failed or were interrupted, or their end could not be noted, a job begins no further one, also after a restart. It only looks at what was interrupted, and says so under `stopped`. The others stay approved until their approval ends, and a new job goes on with them. The look for failures goes on. Set an alarm on the worker's log.
 - One worker does one job at a time. Looks and plans end after 5 minutes when a service is slow. What applies plans has no such limit, because what was sent has to be read back.
 - The numbers of people are counted over all customers, so somebody can guess from theirs how many there are.
-- The first look into a long journal in S3 takes one request for each note. Until it is through, the API and the worker say that the journal is still being read.
-- The limits for people nobody knows yet count for each process of the API: 240 requests a minute from one address, and a refused login counts as 10. A whole office behind one address shares them, until its people are known.
-- A login at HubSpot that is replaced by another one, or that nobody said yes to, is not withdrawn there. One that is removed is.
+- The journal in S3 grows by at least one note an hour, and whatever starts reads all of it, with one request for each note. When that takes more than 10 seconds it says so. Let it go on.
+- The limits count for each process of the API. It works on 300 requests at once: 20 of one customer, and of people nobody knows yet 20 from one address and 100 in all. Each counts until its answer has left, and an answer that nobody takes is cut off after 20 seconds.
+- People nobody knows yet have 240 requests a minute from one address, and a refused login counts as 10. A whole office behind one address shares them. Somebody is known for a minute after each login that was checked, also when their key is turned off in that minute: it opens nothing any more, but still counts for its customer.
+- A login at HubSpot that nobody said yes to is not withdrawn there. At most two people can come back from HubSpot in the same moment. Another one is asked to load the page again.
+- An n8n server needs an https address with a name. The number of a computer in place of a name is refused.
 - When HubSpot gives a new secret and the answer gets lost, that login is over, and an admin has to connect HubSpot again.
 - A backup that is put back within an hour, and after a change that was made through the API, may not be noticed. Run `restored` after every restore.
 - There are no backups and no alarms: they belong to the place where it runs.

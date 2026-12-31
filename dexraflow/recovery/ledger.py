@@ -357,9 +357,9 @@ class Ledger:
         first = next((e for e in events if e["event"] == "plan_created"), None)          # it is made once. Of the others the last one counts
         return {k: v for k, v in {names[e["event"]]: e.get("by") for e in events if e["event"] != "plan_created" or e is first}.items() if v}
 
-    def plans(self, status: str | None = None, before: int | None = None, limit: int | None = None) -> list[dict]:
-        """The newest first. With `limit` only so many, of those with a smaller number than `before`."""
-        rows = self._read("select id from recovery_plans where (status = ? or ? = '') and id < ? order by id desc limit ?", (status or "", status or "", before or 2**62, limit or 2**31)).fetchall()
+    def plans(self, status: str | None = None, before: int | None = None, limit: int | None = None, approved: bool = False) -> list[dict]:
+        """The newest first. With `limit` only so many, of those with a smaller number than `before`. With `approved` those that somebody approved at some time."""
+        rows = self._read("select id from recovery_plans where (status = ? or ? = '') and id < ?" + (" and approval is not null" if approved else "") + " order by id desc limit ?", (status or "", status or "", before or 2**62, limit or 2**31)).fetchall()
         return [self.plan(r[0]) for r in rows]
 
     def move(self, plan_id: int, to: str, only_from: tuple[str, ...], result: str | None = None, approval: dict | None = None,

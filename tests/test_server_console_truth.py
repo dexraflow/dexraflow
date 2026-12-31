@@ -98,6 +98,35 @@ def test_a_tab_does_nothing_for_somebody_who_signed_in_since(tab, w, c):
     assert {r.headers.get("x-dexraflow-as") for r in t.sent[n:]} == {f"{other.tenant}.{other.admin.id}"}
 
 
+def n8n_of(t):
+    return t.page.locator("main section").filter(has=t.page.get_by_role("heading", name="n8n", exact=True))
+
+
+@pytest.mark.parametrize("pressed", ["before the answer", "after it", "not yet"])
+def test_what_was_pressed_for_one_project_is_not_done_in_another(tab, w, c, pressed):
+    """The tab learns from the first answer that somebody else signed in. Something else was pressed, or asked, before that."""
+    other, t, held, answers = w.ready("The other customer"), tab(c.admin), [], []
+    t.open("connections")
+    t.context.add_cookies([w.session(other.admin)])
+    t.page.route("**/v1/connections/n8n/check", lambda r: held.append(r))
+    t.page.route("**/v1/session", lambda r: answers.append(r) if pressed == "after it" else r.continue_())
+    n8n_of(t).get_by_role("button", name="Check it now").click()
+    t.page.wait_for_timeout(200)
+    if pressed == "after it":                               # nobody knows yet who it is now, and the page is still there
+        held[0].continue_()
+        t.page.wait_for_timeout(500)
+        assert len(answers) == 1
+    n8n_of(t).get_by_role("button", name="Disconnect").click()
+    if pressed != "not yet":
+        t.yes("Disconnect")
+    (answers if pressed == "after it" else held)[0].continue_()
+    expect(t.page.locator("#who")).to_contain_text("The other customer")
+    expect(t.page.get_by_role("dialog")).to_have_count(0)
+    t.page.wait_for_timeout(500)
+    assert {r.headers.get("x-dexraflow-as") for r in t.sent if r.method == "DELETE"} <= {f"{c.tenant}.{c.admin.id}"}
+    assert sorted(r[0] for r in w.pg.sql("select tenant from connections where service='n8n'")) == sorted([c.tenant, other.tenant])
+
+
 def test_the_server_refuses_what_a_tab_of_somebody_else_asks(w, c):
     other = w.ready("The other customer")
 
@@ -260,6 +289,46 @@ def test_a_colleagues_change_is_not_undone_without_a_word(tab, w, c):
     assert "max: 80" in main.get_by_label(TEXT).input_value() and "switched off" in words(main)
 
 
+def test_switching_off_does_not_hide_what_a_colleague_stored(tab, w, c):
+    b = tab(c.admin)
+    main = b.open("policies/" + c.policy)
+    old = main.get_by_label(TEXT).input_value()
+    main.get_by_label(TEXT).fill(old + "# mine\n")
+    assert everybody(c).call("POST", "/v1/policies", {"text": old.replace("max: 100", "max: 80")}).status_code < 300
+    b.press("Switch it off")
+    b.yes("Switch it off")
+    expect(main.get_by_role("alert")).to_contain_text("This policy was changed while you wrote")
+    b.press("Store it")
+    b.yes("Store it")
+    b.page.wait_for_timeout(500)
+    assert w.pg.sql("select count(*) from policy_versions")[0][0] == 3
+    main.get_by_label(TEXT).fill(old.replace("max: 100", "max: 80") + "# mine\n")        # the change is taken over by hand, and then they go on
+    b.press("Go on with my text")
+    expect(main.get_by_role("alert")).to_have_count(0)
+    b.press("Store it")
+    b.yes("Store it")
+    expect(b.page.locator("#said")).to_contain_text("Version 4 is stored")
+
+
+@pytest.mark.parametrize("where", ["an old one", "a new one"])
+def test_what_is_written_while_it_is_stored_is_kept(tab, w, c, where):
+    t, held = tab(c.admin), []
+    old = w.pg.sql("select body from policy_versions")[0][0]
+    if where == "a new one":
+        old = old.replace(f"policy: {c.policy}", "policy: another_name")
+    main = t.open("policies/" + (c.policy if where == "an old one" else "-new"))
+    main.get_by_label(TEXT).fill(old + "# mine\n")
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    t.press("Store it")
+    t.yes("Store it")
+    t.page.wait_for_timeout(300)
+    main.get_by_label(TEXT).fill(old + "# mine\n# and more\n")
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    expect(main).to_contain_text("It is not stored")
+    assert main.get_by_label(TEXT).input_value().endswith("# and more\n")
+
+
 def test_a_new_policy_does_not_take_the_place_of_another(tab, w, c):
     t = tab(c.admin)
     main = t.open("policies/-new")
@@ -413,6 +482,39 @@ def test_an_approval_that_ran_out_is_said(tab, w, c):
     assert words(t.go("recovery/" + target)).count(out) == 2
     w.pg.sql("update recovery_plans set status='expired' where id=%s", (plan,))         # the ledger noted an end, and that one need not be about an approval
     assert out not in words(t.go(f"recovery/RP-{plan}"))
+
+
+@pytest.mark.parametrize("when", ["the worker was late", "half of it was written"])
+def test_an_approval_that_the_worker_found_too_old_is_said(tab, w, c, when):
+    """The ledger notes then that the time is over, and the plan must not leave the overview by that."""
+    c.gtm.batch(3, fails=(2, 3))
+    target = c.planned()
+    c.approver.approve(target)
+    needs = lambda t: words(t.page.locator("section").filter(has=t.page.get_by_role("heading", name="Needs a person")))      # noqa: E731
+    if when == "the worker was late":
+        c.operator.call("POST", f"/v1/recovery/batches/{target}/apply")
+        c.gtm.now += timedelta(minutes=31)
+        w.work()
+    else:
+        real, done = c.gtm.hubspot.request, []
+
+        def slow(method, url, **kw):
+            out = real(method, url, **kw)
+            if method in ("PATCH", "POST") and "search" not in url and not done:
+                done.append(1)
+                c.gtm.now += timedelta(minutes=31)
+            return out
+        c.gtm.hubspot.request = slow
+        c.apply(target)
+    late = [p["id"] for p in c.ledger().plans() if p["status"] == "expired"]
+    t = tab(c.operator)
+    t.open("overview")
+    assert late and f"{target}, {len(late)} plan" in needs(t) and "ran out" in needs(t), needs(t)
+    new = c.planned()                                       # somebody asked again: from now on the new one says how it stands
+    assert new != target
+    t.go("jobs")
+    t.go("overview")
+    assert "ran out" not in needs(t) and new in words(t.page.locator("main"))
 
 
 def test_a_plan_that_can_never_be_approved_shows_no_command(tab, w, c):

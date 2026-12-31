@@ -2,6 +2,7 @@
 interruption that would leave out the leads before it."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any, Callable
 
@@ -27,11 +28,13 @@ def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict
 
 
 def settled(rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
-    """Which of these plans failed, are uncertain or ran out, while each operation of them is done by now: by a later plan, or by hand. The plan itself
-    keeps its end. It is as new as the last look at the execution. One question for all of them."""
-    keys = {p["id"]: {a["key"] for a in p["body"]["actions"]} for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPROVED)}
+    """Which of these plans failed, are uncertain or ran out, while each operation of them is done by now: by a later plan, or by hand. For one that
+    ran out a newer plan that is still open is enough, because somebody asked again. The plan itself keeps its end. It is as new as the last look at the execution. One question for all of them."""
+    keys = {p["id"]: {a["key"] for a in p["body"]["actions"]} for p in plans if p["status"] in (L.FAILED, L.UNRESOLVED, L.APPROVED, L.EXPIRED)}
     done = {r[0] for r in rows("select key from recovery_operations where key = any(?) and (recovery_state = ? or verification_state = ?)", (sorted(set().union(*keys.values())), RECOVERED, COMPLETE))} if keys else set()
-    return {n for n, mine in keys.items() if mine and mine <= done}
+    late = [p["id"] for p in plans if p["status"] == L.EXPIRED]
+    newer = [(n, {a["key"] for a in json.loads(data)["actions"]}) for n, data in rows("select id, data from recovery_plans where id > ? and status = any(?)", (min(late), list(L.OPEN)))] if late else []
+    return {n for n, mine in keys.items() if mine and (mine <= done or n in late and mine <= done.union(*(more for k, more in newer if k > n)))}
 
 
 def stand(engine: RecoveryEngine, p: dict) -> dict:

@@ -71,16 +71,19 @@ const pause = (s) => new Promise((done) => setTimeout(done, s * 1000));
 const word = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 function ask(path, method = "GET", body = undefined) {
-  const at = shown, mine = line.then(() => send(path, method, body, at));
+  const at = shown, as = shows(), mine = line.then(() => send(path, method, body, at, as));       // whom the page showed when this was pressed, and not when its turn comes
   line = mine.catch(() => {});
   return mine;
 }
 const post = (path, body) => ask(path, "POST", body);
 
-async function send(path, method, body, at) {
+let last_as = "";                                           // while nobody knows yet who signed in instead, the page still shows this one
+const shows = () => me ? me.as : last_as;
+
+async function send(path, method, body, at, as = shows()) {
   const what = method === "GET" ? "" : JSON.stringify([method, path, body]);
   if (what && !waiting.has(what)) waiting.set(what, word());
-  const headers = {"X-Dexraflow-Console": "1", Accept: "application/json", ...(body === undefined ? {} : {"Content-Type": "application/json"}), ...(what ? {"Idempotency-Key": waiting.get(what)} : {}), ...(me && me.as ? {"X-Dexraflow-As": me.as} : {})};
+  const headers = {"X-Dexraflow-Console": "1", Accept: "application/json", ...(body === undefined ? {} : {"Content-Type": "application/json"}), ...(what ? {"Idempotency-Key": waiting.get(what)} : {}), ...(as ? {"X-Dexraflow-As": as} : {})};
   for (let n = 1; ; n++) {
     if (method === "GET" && at !== shown) throw new Gone();
     const end = new AbortController(), clock = setTimeout(() => end.abort(), PATIENCE * 1000);
@@ -102,13 +105,16 @@ async function send(path, method, body, at) {
     if (r.ok || (r.status < 500 && r.status !== 408 && r.status !== 429)) waiting.delete(what);        // answered for certain. Whatever is sent next is something new
     if (r.ok) return said;
     if (said.reason === "other_login") {                     // another tab signed in as somebody else. Nothing was done, and this one starts anew
+      last_as = shows();
       me = null;
+      leaveQuestions();
       setTimeout(route);
       throw new Gone();
     }
     if (r.status === 401 && me && me.signed_in) {
       if (drafts.size && what) throw new Problem({detail: "Your session is over, so nothing was done.", fix: "Your text is still here. Sign in in a new tab, come back to this one, and press the button again.", reason: "session_over"}, 401);
       me = {signed_in: false, over: true, login: true};
+      leaveQuestions();
       setTimeout(route);
       throw new Gone();
     }
@@ -164,6 +170,8 @@ function sure(title, inside, yes, why = "") {
     it.showModal();
   });
 }
+/** What was asked about one person's project must not be answered for another's: as if "Go back" had been pressed. */
+const leaveQuestions = () => { for (const it of document.querySelectorAll("dialog")) it.close(); };
 function copied(text, name = "Copy") {
   const it = h("button", {type: "button", click: async () => {
     try { await navigator.clipboard.writeText(text); say("Copied."); } catch { getSelection().selectAllChildren(it.previousElementSibling); say("Select it and copy it by hand."); }
@@ -251,11 +259,11 @@ async function overview() {
   single.plans = single.plans.filter((x) => !x.expired && !onlyLooks(x.mode));
   const open = [], ready = {}, over = {};
   let further = false;
-  for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200]]) {
-    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}`);
+  for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200], ["expired", 200]]) {
+    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${status === "expired" ? "&approved=true" : ""}`);       // of those that ran out, only what somebody had approved
     further ||= Boolean(said.next);
     for (const x of said.plans.filter((y) => !y.settled || !y.expired && status === "approved"))
-      if (status !== "approved") open.push(x); else ((x.expired ? over : ready)[x.batch || x.id] ||= []).push(x);
+      if (!["approved", "expired"].includes(status)) open.push(x); else ((x.expired ? over : ready)[x.batch || x.id] ||= []).push(x);
   }
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
   const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
@@ -377,7 +385,7 @@ function meanwhile(x, mine) {
   const now = x.versions[0];
   return h("div", {class: "box look", role: "alert"}, h("h2", null, "This policy was changed while you wrote"), p(`Your text began from version ${mine.version}. `, val(now.by), now.enabled ? " stored" : " switched it off, which made", ` version ${x.version} at `, time(now.at), ". Your text is below, and is not stored."),
     h("details", null, h("summary", null, `The text of version ${x.version}`), shownText(x.text)),
-    h("div", {class: "row"}, button(`Take version ${x.version}`, async () => { drafts.delete(x.name); await route(); }), button("Go on with my text", async () => { mine.version = x.version; await route(); say(`When you store it, it takes the place of version ${x.version}.`); })));
+    h("div", {class: "row"}, button(`Take version ${x.version}`, async () => { drafts.delete(x.name); await route(); }), button("Go on with my text", async () => { (drafts.get(x.name) || mine).version = x.version; await route(); say(`When you store it, it takes the place of version ${x.version}.`); })));
 }
 const shownText = (text) => h("pre", {tabindex: 0}, text.split("\n").flatMap((t) => [t, h("br")]));
 function onePolicy(x) {
@@ -386,7 +394,10 @@ function onePolicy(x) {
     may("admin") && x.enabled && button("Switch it off", async () => {
       if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again.")], "Switch it off") === null) return;
       const done = await post(`/v1/policies/${encodeURIComponent(x.name)}/disable`), text = drafts.get(x.name);
-      if (text && text.version === x.version) text.version = done.version;       // it was this person who switched it off
+      if (text && text.version === x.version) {               // it was this person who switched it off. But a colleague can have stored a version just before
+        const [, before] = (await ask("/v1/policies/" + encodeURIComponent(x.name))).versions;
+        if (before && before.version === x.version) text.version = done.version;
+      }
       await route();
       say("Switched off.");
     }, "danger"),
@@ -406,7 +417,7 @@ function editPolicy(text, before) {
     } catch (e) {
       out.replaceChildren();                                // what the check said before does not belong beside what went wrong
       if (e.reason !== "other_version" || !before || name !== before.name) throw e;
-      drafts.set(key, {version: from, text: mine});
+      drafts.set(key, {version: from, text: read()});
       await route();                                        // the page says who changed what, and has the text all the same
       throw new Gone();
     }
@@ -427,7 +438,9 @@ function editPolicy(text, before) {
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
       said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
     const done = await store(mine, said.name);
+    const now = read();
     drafts.delete(key);
+    if (now !== mine) drafts.set(done.name, {version: done.version, text: now});       // written while it was on its way
     if (location.hash === "#policies/" + done.name) await route(); else location.hash = "policies/" + done.name;
     say(`Version ${done.version} is stored.`);
   }), out);
@@ -558,7 +571,7 @@ async function jobs(number) {
     every = Math.min(every * 1.3, 10);
     goOn();
   };
-  if (!OVER.includes(j.status) && j.kind !== "detect" && (may("operator") || may("approver"))) stop.append(button("Stop it", async () => { j = await post(`/v1/jobs/${number}/cancel`); fill(); clearTimeout(timer); goOn(); say("It stops after the lead it is at."); }, "danger"));
+  if (!OVER.includes(j.status) && !["detect", "revoke"].includes(j.kind) && (may("operator") || may("approver"))) stop.append(button("Stop it", async () => { j = await post(`/v1/jobs/${number}/cancel`); fill(); clearTimeout(timer); goOn(); say("It stops after the lead it is at."); }, "danger"));
   fill();
   goOn();
   return [box, rest, stop];
@@ -642,6 +655,8 @@ function known(said) {
   if (whose && said.as && said.as !== whose) {
     drafts.clear();
     waiting.clear();
+    leaveQuestions();
+    $("main").dataset.at = "";                              // its buttons go now, and not when the new page is there
     news = h("div", {class: "box look", role: "alert"}, h("h2", null, "You are signed in as somebody else now"), p("Another tab of this browser signed in as ", val(said.name), said.project && [", in the project ", val(said.project.name)], ". This tab shows that from now on. What you did here last was not done."));
   }
   if (whose && !said.signed_in) said.over = true;

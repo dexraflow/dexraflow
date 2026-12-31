@@ -384,11 +384,11 @@ def create(settings: Settings) -> FastAPI:
         return job_view(desk, desk.job(PLAN, what.model_dump(), needed(key)))
 
     @app.get("/v1/recovery/plans", tags=["recovery"])
-    def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200, alone: bool = False) -> dict:
-        """The newest plans, or those with this status, such as `awaiting_approval`. `next` is the value of `before` for the page after this one.
+    def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200, alone: bool = False, approved: bool = False) -> dict:
+        """The newest plans, or those with this status, such as `awaiting_approval`, and with `approved` only those that somebody approved at some time. `next` is the value of `before` for the page after this one.
         With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same.
-        `settled`: all that this plan was for is done by now, by a later plan or by hand, as far as the last look at it knows. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
-        rows = desk.engine.ledger.plans(status, before, limit + 1)
+        `settled`: all that this plan was for is done by now, by a later plan or by hand, as far as the last look at it knows. Of one whose time ran out also: a newer open plan is there for the same. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
+        rows = desk.engine.ledger.plans(status, before, limit + 1, approved)
         more, rows = len(rows) > limit, rows[:limit]
         in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.store._rows, rows)
         return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"]),

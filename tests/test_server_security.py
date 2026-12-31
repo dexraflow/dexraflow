@@ -1,6 +1,7 @@
 """Attacks on the server, one for each of the security requirements S1 to S15 that a program can carry. What is measured is what
 reaches HubSpot. The attacker has what the requirement says: another customer's login, the API's database user, or the whole database."""
 import base64
+import hashlib
 import json
 import time
 from datetime import timedelta
@@ -135,11 +136,14 @@ def test_s2_a_key_does_not_open_for_another_customer_service_or_address(tmp_path
     seal, unlock = Sealer((tmp_path / "worker.pub").read_bytes()), Opener((tmp_path / "worker.key").read_bytes())
     sealed = seal.seal(1, "n8n", "https://a.example.com", {"key": "made-up-secret-key"})
     assert unlock.open(1, "n8n", "https://a.example.com", sealed) == {"key": "made-up-secret-key"}
-    assert "made-up" not in sealed and b"made-up" not in base64.b64decode(sealed) and seal.seal(1, "n8n", "https://a.example.com", {"key": "made-up-secret-key"}) != sealed
-    raw = bytearray(base64.b64decode(sealed))
+    lock, text = sealed[:11], sealed[11:]
+    assert lock == f"2:{hashlib.sha256((tmp_path / 'worker.pub').read_bytes()).hexdigest()[:8]}:"
+    assert "made-up" not in sealed and b"made-up" not in base64.b64decode(text) and seal.seal(1, "n8n", "https://a.example.com", {"key": "made-up-secret-key"}) != sealed
+    raw = bytearray(base64.b64decode(text))
     raw[-1] ^= 1
     for args in ((2, "n8n", "https://a.example.com", sealed), (1, "hubspot", "https://a.example.com", sealed), (1, "n8n", "https://evil.example.com", sealed),
-                 (1, "n8n", "https://a.example.com", base64.b64encode(raw).decode()), (1, "n8n", "https://a.example.com", "AAAA"), (1, "n8n", "https://a.example.com", "")):
+                 (1, "n8n", "https://a.example.com", lock + base64.b64encode(raw).decode()), (1, "n8n", "https://a.example.com", lock + "AAAA"), (1, "n8n", "https://a.example.com", "AAAA"),
+                 (1, "n8n", "https://a.example.com", ""), (1, "n8n", "https://a.example.com", "2:00000000:" + text)):
         with pytest.raises(DexraflowError) as e:
             unlock.open(*args)
         assert e.value.reason == "key_does_not_open"

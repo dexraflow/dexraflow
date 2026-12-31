@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -27,12 +28,13 @@ from ..recovery.service import APPLY as WRITE
 from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id, within
 from ..util import utcnow
 from .approvals import Approvals, Journal
-from .capabilities import HOSTED, LOCAL, permitted
+from .capabilities import HOSTED, LOCAL, account_of, for_others, permitted
 from .db import Connection, clock_ahead
-from .jobs import APPLY, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, STOPPED, Jobs, Lease, me, next_jobs
+from .jobs import APPLY, CHECK, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, REVOKE, STOPPED, Jobs, Lease, me, next_jobs
 from .ledger import LEASE_LOST, LeaseLost, PostgresLedger
-from .store import Store
-from .vault import Opener
+from .store import Store, Stored
+from .tokens import READ, App, Tokens, alone, missing
+from .tokens import WRITE as MAY_WRITE
 from .views import planned_view
 
 log = logging.getLogger("dexraflow.server")
@@ -52,7 +54,8 @@ MOST_SILENT = 30                         # so often in a row a job is given back
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
-Services = Callable[[int, dict[str, dict[str, str]], bool, Store], dict[str, Any]]
+MOST_REVOKES = 5                         # tries to withdraw a login at HubSpot, a minute after the first and then longer
+Services = Callable[[int, dict[str, dict[str, Any]], bool, Store], dict[str, Any]]
 
 
 @dataclass
@@ -61,11 +64,12 @@ class Setup:
     dsn: str
     approvers: Path
     journal: Journal
-    opener: Opener
+    opener: Any                         # `vault.Opener`, or `kms.KmsOpener`
     schema: str = "public"
     services: Services | None = None    # for tests: the same as `real_services`
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server talks to these accounts and to no others, whatever the database says
+    hubspot: App | None = None          # Dexraflow's app at HubSpot, for connections that were made with a login there
     look_every: float = LOOK_EVERY
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
@@ -80,7 +84,7 @@ class Interrupted(DexraflowError):
         self.why = why
 
 
-def real_services(tenant: int, keys: dict[str, dict[str, str]], writes: bool, store: Store) -> dict[str, Any]:
+def real_services(tenant: int, keys: dict[str, dict[str, Any]], writes: bool, store: Store) -> dict[str, Any]:
     """The connectors with this customer's keys. Nothing is read from the environment, so no customer gets the keys of another or of this computer."""
     from ..crm.hubspot import HubSpotCRM
     from ..recovery.hubspot import HubSpotDestination
@@ -90,12 +94,10 @@ def real_services(tenant: int, keys: dict[str, dict[str, str]], writes: bool, st
 
     def allowed(service: str) -> set[str]:
         return store.allowed(service) if writes else set()
-    for service, name in (("n8n", "n8n"), ("hubspot", "HubSpot")):
-        if service not in keys:
-            raise DexraflowError("DX102", f"{name} is not connected", fix="An admin of the project connects it.", reason="not_connected")
-    hub, lem, sla = keys["hubspot"], keys.get("lemlist"), keys.get("slack")
-    return {"source": N8nEvidence(keys["n8n"]["address"], keys["n8n"]["key"], session=http.Session()),
-            "destination": HubSpotDestination(HubSpotCRM((hub.get("write_key") if writes else "") or hub["key"], hub["address"], allowed_writes=allowed("hubspot"), session=http.Session()), read_only=not writes),
+    n8n, hub, lem, sla = (keys.get(x) for x in ("n8n", "hubspot", "lemlist", "slack"))
+    token = (hub.get("tokens") or (hub.get("write_key") if writes else "") or hub["key"]) if hub else ""
+    return {"source": N8nEvidence(n8n["address"], n8n["key"], session=http.Session()) if n8n else None,
+            "destination": HubSpotDestination(HubSpotCRM(token, hub["address"], allowed_writes=allowed("hubspot"), session=http.Session()), read_only=not writes) if hub else None,
             "outreach": LemlistCampaigns(lem["key"], allowed("lemlist"), read_only=not writes, session=http.Session(), team=lem["address"]) if lem else None,
             "channel": SlackChannels(sla["key"], allowed("slack"), read_only=not writes, session=http.Session(), team=sla["address"]) if sla else None}
 
@@ -123,6 +125,7 @@ class Run:
         self.service = RecoveryService(self.engine)
         self.reach: tuple | None = None         # where it may write, as it was when the connections were made
         self.over: DexraflowError | None = None
+        self.tokens: Tokens | None = None       # the login at HubSpot, when the connection has one
         self.progress = False                   # did this run bring a lead to its end?
         self._until, self._asked, self._asking = time.monotonic() + AT_MOST, time.monotonic(), threading.Lock()
 
@@ -131,30 +134,82 @@ class Run:
 
     def close(self) -> None:
         self.ledger.close()
+        if self.tokens:
+            self.tokens.close()
+
+    def opened(self, service: str, c: Stored, writes: bool = False) -> dict[str, Any]:
+        """The secrets of a connection, after everything that can be known about it without asking anybody. The API looked at the address too, but the worker
+        does not rely on that: it is the one that would send a customer's leads there."""
+        if not permitted(self.setup.only, service, c.address):
+            raise DexraflowError("DX102", f"This server may not use the {service} account {c.address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
+        secrets: dict[str, Any] = self.setup.opener.open(self.tenant, service, c.address, c.sealed)
+        if account_of(service, c.address) != c.account or not self.setup.local and not for_others(service, c.address):
+            raise DexraflowError("DX102", f"This server does not talk to that {service} address", "n8n has to be at an https:// address on the internet, at the usual port." if service == "n8n" else "",
+                                 "Connect the service again, with the right address.", reason="address_refused")
+        if not c.confirmed and self.store.taken(service, c.account):         # nothing is sent to somebody else's server, not even the wrong key
+            raise DexraflowError("DX602", f"This {service} account cannot be used here", "An account belongs to one customer of this server.", "Write to Dexraflow if it is yours.", reason="account_taken")
+        if c.kind != "oauth":
+            return {**secrets, "address": c.address}
+        if lacks := [x for x in (READ, *([MAY_WRITE] if writes else [])) if x in missing(c.scopes)]:
+            raise DexraflowError("DX301", f"HubSpot was connected without {' and '.join(lacks)}, which this needs", "Whoever connected it did not allow it.", "Connect HubSpot again, and allow everything that is asked for.", reason="scope_missing")
+        if self.tokens is None or self.tokens.at != c.at:
+            if self.tokens:
+                self.tokens.close()
+            self.tokens = Tokens(self.connect, self.setup.opener, self.setup.hubspot, c.at)
+        self.tokens.now()                       # before anything is begun: a login that is over ends the job, and not one lead after the other
+        return {"tokens": self.tokens, "address": c.address}
+
+    def check(self, service: str) -> tuple[str, dict, float | None]:
+        """Open one connection, whatever else is connected. Afterwards the account is this customer's. Nothing is written there."""
+        c = self.store.sealed().get(service)
+        if c is None or service not in (LOCAL if self.setup.local else HOSTED):
+            raise DexraflowError("DX102", f"{service} is not connected", fix="An admin of the project connects it.", reason="not_connected")
+        part, check = OPENS[service]
+        getattr((self.setup.services or real_services)(self.tenant, {service: self.opened(service, c)}, False, self.store)[part], check)()
+        if not self.store.confirm(service, c.at):
+            raise Interrupted(CHANGED)
+        return FINISHED, {"service": service, "address": c.address, "works": True, "missing": missing(c.scopes) if c.kind == "oauth" else []}, None
+
+    def revoke(self, service: str) -> tuple[str, dict, float | None]:
+        """A customer removed HubSpot: end the login there too, as well as that can be done. Afterwards it is gone here in any case."""
+        said, tries = None, int((self.job["result"] or {}).get("tries", 0)) + 1
+        with closing(self.connect()) as own, alone(own, service):         # a login that is renewed at this moment would live on
+            c = self.store.sealed(removed=True).get(service)
+            if c is None:
+                return FINISHED, {"service": service, "withdrawn": False, "why": "it was connected again in the meantime"}, None
+            try:
+                if self.store.taken(service, c.account):       # it was never this customer's, and HubSpot could end the other one's with it
+                    raise DexraflowError("DX602", "This account belongs to another customer of this server", reason="account_taken")
+                if self.setup.hubspot is None:
+                    raise DexraflowError("DX102", "This worker does not know Dexraflow's app at HubSpot")
+                self.setup.hubspot.revoke(self.setup.opener.open(self.tenant, service, c.address, c.sealed)["refresh"])
+            except Exception as e:              # noqa: BLE001  whatever it is, the login must not stay here for ever
+                said = _said(e)
+                if tries < MOST_REVOKES and getattr(e, "reason", "") != "account_taken":
+                    return FINISHED, {"service": service, "withdrawn": False, "tries": tries, "why": said["why"]}, 60 * 4 ** (tries - 1)
+            self.store.forget(service, c.at)
+        if said:
+            return FAILED, {**said, "service": service, "withdrawn": False, "fix": "Dexraflow forgot the login. To end it at HubSpot too, remove Dexraflow there under Settings, Integrations, Connected apps."}, None
+        return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
         common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
-        keys: dict[str, dict[str, str]] = {}
-        new: dict[str, Any] = {}
         if use == WRITE:
             self.reach = self.store.reach()
-        for service, (address, sealed, unopened) in self.store.sealed().items():
-            if service not in (LOCAL if self.setup.local else HOSTED):
-                continue
-            if not permitted(self.setup.only, service, address):
-                raise DexraflowError("DX102", f"This server may not use the {service} account {address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
-            keys[service] = {**self.setup.opener.open(self.tenant, service, address, sealed), "address": address}
-            if unopened is not None:
-                new[service] = unopened
+        rows = {service: c for service, c in self.store.sealed().items() if service in (LOCAL if self.setup.local else HOSTED)}
+        for service, name in (("n8n", "n8n"), ("hubspot", "HubSpot")):
+            if service not in rows:
+                raise DexraflowError("DX102", f"{name} is not connected", fix="An admin of the project connects it.", reason="not_connected")
+        keys = {service: self.opened(service, c, use == WRITE) for service, c in rows.items()}
         found = (self.setup.services or real_services)(self.tenant, keys, use == WRITE, self.store)
-        for service in keys:
-            if service in new:                  # before anything else is done with it
+        for service, c in rows.items():
+            if not c.confirmed:                 # before anything else is done with it
                 part, check = OPENS[service]
                 getattr(found[part], check)()
-                if not self.store.confirm(service, new[service]):
+                if not self.store.confirm(service, c.at):
                     raise Interrupted(CHANGED)
         if use == WRITE and self.reach != self.store.reach():       # a single plan is not asked again before its first change
             raise Interrupted(CHANGED)
@@ -242,12 +297,16 @@ class Run:
         kind = self.job["kind"]
         if kind == APPLY:
             return self.apply(r["target"], by)
+        if kind == REVOKE:                      # also when whoever removed it was turned off since
+            return self.revoke(r["service"])
         if why := self.stop():
             return self.given_back(why)
         if kind == CLOSE:
             return self.close_started(r["target"], by, r.get("why", ""))
         if kind == DETECT:
             return self.detect(r)
+        if kind == CHECK:
+            return self.check(r["service"])
         policy = self.store.usable_policy(r["policy"])
         if kind == INSPECT:
             return FINISHED, {"execution": r["execution"], "leads": [as_json(x) for x in self.service.inspect(policy, r["execution"])]}, None

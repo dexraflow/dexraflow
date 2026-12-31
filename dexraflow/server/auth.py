@@ -237,6 +237,7 @@ class Auth:
             raise
         except psycopg2.Error as e:
             raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from e
+        request.state.session = found.session   # what belongs to one session of a browser, such as an account waiting for a yes, is bound to it
         with self._lock:
             if found.tenant:                    # whoever has no project is still a stranger: only a customer has limits of their own
                 self._lately[mark] = found.tenant

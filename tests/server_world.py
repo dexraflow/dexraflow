@@ -83,7 +83,7 @@ class ServerWorld:
     def services(self, tenant, keys, writes, store):
         """The made-up tools of this customer, behind the same lists as the real ones."""
         w = self.gtm[tenant]
-        assert keys["hubspot"]["key"] == f"made-up-hubspot-key-{tenant}"          # its own keys, and nobody else's
+        assert "hubspot" not in keys or keys["hubspot"]["key"] == f"made-up-hubspot-key-{tenant}"          # its own keys, and nobody else's
         w.allowed = store.allowed("hubspot")
         engine = w.engine(writes=writes)
         self.setup.engine["sleep"] = engine.sleep

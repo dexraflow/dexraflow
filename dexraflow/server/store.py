@@ -55,6 +55,9 @@ class Store:
         """In the audit log. It never holds a lead's values."""
         self._write("insert into audit_log (who, what, about) values (?,?,?)", (who, what, about))
 
+    def was_noted(self, who: str, what: str, about: str) -> bool:
+        return bool(self._rows("select 1 from audit_log where who=? and what=? and about=? limit 1", (who, what, about)))
+
     # -- policies: each version is kept, and the newest one of a name counts ----------
     def policies(self) -> list[dict]:
         rows = self._rows("select distinct on (name) id, name, digest, enabled, by_whom, created_at from policy_versions order by name, id desc")
@@ -118,10 +121,6 @@ class Store:
                 run("insert into connections (service, address, account, sealed, by_whom) values (?,?,?,?,?)", (service, address, account, sealed, by))
         self._together(put)
 
-    def unconfirmed(self) -> dict[str, Any]:
-        """service -> when it was connected, for what the worker has to open before it uses it."""
-        return dict(self._rows("select service, created_at from connections where confirmed_at is null"))
-
     def confirm(self, service: str, at: Any) -> None:
         """For the worker: the key opened the account. From now on it is this customer's."""
         try:
@@ -133,9 +132,10 @@ class Store:
     def disconnect(self, service: str) -> bool:
         return bool(self._write("delete from connections where service=?", (service,)))
 
-    def sealed(self) -> dict[str, tuple[str, str]]:
-        """For the worker: service -> (address, sealed key). The API's user is refused by the database."""
-        return {s: (a, k) for s, a, k in self._rows("select service, address, sealed from connections")}
+    def sealed(self) -> dict[str, tuple[str, str, Any]]:
+        """For the worker: service -> (address, sealed key, when it was connected if the worker has to open it before it uses it). In one
+        question: a connection can be exchanged between two. The API's user is refused by the database."""
+        return {s: (a, k, new) for s, a, k, new in self._rows("select service, address, sealed, case when confirmed_at is null then created_at end from connections")}
 
     def allowed(self, service: str) -> set[str]:
         return {r[0] for r in self._rows("select target from allowed_targets where service=?", (service,))}

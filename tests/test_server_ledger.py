@@ -334,6 +334,22 @@ def test_a_worker_that_hears_nothing_from_the_database_begins_no_further_lead(s,
         assert lease.lost and "no longer holds" in lease.stop()
 
 
+def test_the_lease_is_renewed_again_after_a_long_silence(s, a, monkeypatch):
+    jobs, n, number = job(s, a)
+    monkeypatch.setattr("dexraflow.server.jobs.SILENT_SECONDS", 0.1)
+    with Lease(Jobs(s.connect(a)), n, number, every=0.05) as lease:
+        with monkeypatch.context() as m:
+            m.setattr(lease.jobs, "renew", lambda *_: (_ for _ in ()).throw(psycopg2.OperationalError("gone")))
+            time.sleep(0.5)
+            assert lease.lost
+        s.sql("update jobs set lease_until = clock_timestamp() + interval '2 seconds'")
+        time.sleep(0.5)
+        assert not lease.lost and s.sql("select lease_until > clock_timestamp() + interval '100 seconds' from jobs")[0][0]
+        s.sql("update jobs set lease_no = lease_no + 1")                    # but one that another worker has never comes back
+        time.sleep(0.5)
+        assert lease.lost and not lease._thread.is_alive()
+
+
 @pytest.mark.parametrize("kind,then", [(APPLY, "waiting"), (DETECT, STOPPED), (PLAN, STOPPED)])
 def test_a_job_whose_worker_is_gone_can_be_cancelled(s, a, kind, then):
     """Otherwise it keeps every other job that applies something out, also the one that would settle what was interrupted."""

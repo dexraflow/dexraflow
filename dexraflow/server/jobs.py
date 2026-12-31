@@ -186,8 +186,7 @@ class Lease:
 
     def _go(self) -> None:
         while not self._end.wait(self.every):
-            self.renew()
-            if self.lost:
+            if self.renew() and self.lost:      # the database said so. After a silence the job can still be this worker's
                 return
 
     def renew(self) -> bool:

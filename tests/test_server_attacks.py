@@ -1603,10 +1603,153 @@ def test_a_check_that_never_works_does_not_keep_the_worker_busy(w, monkeypatch, 
 
     def job():
         return w.pg.sql("select status, result::json->>'silent', result::json->>'code' from jobs where kind=%s order by id desc limit 1", (kind,))[0]
-    assert job() == ("waiting", "2", None)              # again at once, and from then on with a pause
+    assert job() == ("waiting", "2", "DX502")           # again at once, and from then on with a pause
     assert sum("in a row" in r.getMessage() for r in caplog.records) >= 2
     monkeypatch.setattr(worker, "MOST_SILENT", 2)
     w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting'")
     w.work()
-    assert job() == (("waiting", "3", None) if kind == "detect" else ("failed", None, "DX502"))
+    assert job() == (("waiting", "3", "DX502") if kind == "detect" else ("failed", None, "DX502"))
     assert not c.gtm.hubspot.writes
+
+
+@pytest.mark.parametrize("when", ["during a lead", "after the last lead"])
+def test_a_ledger_that_fails_once_loses_no_approved_lead(w, monkeypatch, when):
+    from dexraflow.server.ledger import PostgresLedger
+    c, target = batch(w, 4)
+    c.approver.approve(target)
+    name, broken = ("finish_attempt", [1]) if when == "during a lead" else ("event", [1])
+    real = getattr(PostgresLedger, name)
+
+    def breaks(self, *a, **k):
+        if self.lease and broken and (name != "event" or a[0] == "batch_finished"):
+            broken.pop()
+            raise DexraflowError("DX502", "The server's ledger is not available (LockNotAvailable)")
+        return real(self, *a, **k)
+    monkeypatch.setattr(PostgresLedger, name, breaks)
+    sent = []
+    at_every_write(c, sent)
+    job = c.apply(target)
+    w.work()
+    job = c.operator.call("GET", f"/v1/jobs/{job['id']}").json()
+    done = sorted(x["status"] for x in job["leads"])
+    assert not broken and job["status"] in ("finished", "waiting") and len(sent) == len(set(sent))
+    assert "approved" not in done and done.count("recovered") >= 3      # the one it failed in was looked at, and nothing was sent for it again
+
+
+def at_every_write(c, sent):
+    ask = c.gtm.hubspot.request
+
+    def request(method, url, **kw):
+        if method in ("PATCH", "PUT") or method == "POST" and not url.endswith("/search"):
+            sent.append((method, url, json.dumps(kw.get("json"), sort_keys=True)))
+        return ask(method, url, **kw)
+    c.gtm.hubspot.request = request
+
+
+def test_a_ledger_that_never_takes_one_lead_ends_the_job_and_not_in_a_fast_loop(w, monkeypatch):
+    """A lead that cannot be started is no progress: otherwise the count would begin anew each time, without a pause."""
+    from dexraflow.server import worker
+    from dexraflow.server.ledger import PostgresLedger
+    c, target = batch(w, 3)
+    c.approver.approve(target)
+    first, claim, tries = min(p["id"] for p in c.ledger().plans()), PostgresLedger.claim, []
+
+    def breaks(self, record, plan):
+        if plan == first:
+            tries.append(1)
+            assert len(tries) < 20
+            raise DexraflowError("DX502", "The server's ledger is not available (DataError)")
+        return claim(self, record, plan)
+    monkeypatch.setattr(PostgresLedger, "claim", breaks)
+    monkeypatch.setattr(worker, "MOST_SILENT", 3)
+    job = c.apply(target)
+    assert job["status"] == "waiting" and len(tries) <= 3 and sorted(x["status"] for x in job["leads"]) == ["approved", "recovered", "recovered"]
+    for _ in range(4):
+        w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting' and kind='apply'")
+        w.work()
+    job = c.operator.call("GET", f"/v1/jobs/{job['id']}").json()
+    assert job["status"] == "failed" and job["result"]["code"] == "DX502"
+
+
+def test_a_check_that_fails_after_every_lead_does_not_end_a_batch_that_goes_on(w, monkeypatch):
+    from dexraflow.server import worker
+    from dexraflow.server.store import Store
+    c, target = batch(w, 5)
+    c.approver.approve(target)
+    broken, ask = [], Store.paused
+
+    def breaks(self):
+        if broken:
+            broken.clear()
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return ask(self)
+    monkeypatch.setattr(Store, "paused", breaks)
+    monkeypatch.setattr(worker, "MOST_SILENT", 2)
+    tell = worker.Run.why_not
+    seen = [0]
+
+    def why_not(self):
+        n = [p["status"] for p in self.ledger.plans()].count("recovered")
+        if n > seen[0]:
+            seen[0] = n
+            broken.append(1)
+        return tell(self)
+    monkeypatch.setattr(worker.Run, "why_not", why_not)
+    c.apply(target)
+    w.work()
+    assert [p["status"] for p in c.ledger().plans()] == ["recovered"] * 5
+    assert w.pg.sql("select status from jobs where kind='apply'")[0][0] == "finished"
+
+
+def test_a_silence_is_told_as_one_and_the_problem_before_it_comes_back(w, monkeypatch):
+    from dexraflow.server.store import Store
+    from dexraflow.testing.fake_http import FakeResponse
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2))
+    monkeypatch.setattr(c.gtm.n8n, "request", lambda *a, **k: FakeResponse(401, {"message": "unauthorized"}))
+
+    def last():
+        said = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+        return said["code"], said["problem"]
+    w.work()
+    before = last()
+    assert before[0] == "DX206"
+    with monkeypatch.context() as m:
+        m.setattr(Store, "paused", lambda self: (_ for _ in ()).throw(psycopg2.OperationalError("gone")))
+        look_again(w)
+        assert last()[0] == "DX502" and "database" in last()[1]
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind='detect'")
+    (n,), = w.pg.sql("select id from jobs where kind='detect'")
+    w.setup.ending.set()
+    W.do(w.setup, c.tenant, n)
+    assert last() == before
+
+
+def test_a_ledger_that_never_notes_an_end_does_not_begin_lead_after_lead(w, monkeypatch):
+    """After three it only looks: whatever is wrong there, a person should see it before the rest of the batch is written."""
+    from dexraflow.server.ledger import PostgresLedger
+    c, target = batch(w, 6)
+    c.approver.approve(target)
+    sent, broken, real = [], [1], PostgresLedger.finish_attempt
+    at_every_write(c, sent)
+
+    def breaks(self, *a, **k):
+        if broken:
+            raise DexraflowError("DX502", "The server's ledger is not available (DataError)")
+        return real(self, *a, **k)
+    monkeypatch.setattr(PostgresLedger, "finish_attempt", breaks)
+    number = c.apply(target)["id"]
+
+    def state():
+        w.pg.sql("update jobs set not_before=clock_timestamp() where status='waiting' and kind='apply'")
+        w.work()
+        return c.operator.call("GET", f"/v1/jobs/{number}").json()
+    for _ in range(4):
+        job = state()
+    begun = len(sent)
+    assert sorted(x["status"] for x in job["leads"]) == ["applying"] * 3 + ["approved"] * 3 and len(set(sent)) == begun
+    broken.clear()                              # the database is well again. What was begun is settled by reading, and nothing more is sent
+    c.gtm.now += timedelta(minutes=10)
+    for _ in range(3):
+        job = state()
+    assert len(sent) == begun and "applying" not in {x["status"] for x in job["leads"]} and [x["status"] for x in job["leads"]].count("approved") == 3

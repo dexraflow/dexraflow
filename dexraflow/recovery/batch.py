@@ -184,7 +184,7 @@ class Batches:
                         status = self.ledger.plan(n)["status"]
                     except DexraflowError:          # the ledger is what does not answer. It may have been written
                         status = L.APPLYING
-                    row = {**_lead(plan), "status": status, "why": str(e), "results": [], **({"reason": e.reason} if e.reason else {})}
+                    row = {**_lead(plan), "status": status, "why": str(e), "results": [], "code": e.code, **({"reason": e.reason} if e.reason else {})}
                     if not busy and not isinstance(e, Refused):
                         stopped = str(e)            # it was not about this lead
                 rows.append(row)

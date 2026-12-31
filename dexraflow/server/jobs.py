@@ -63,12 +63,13 @@ class Jobs:
                     raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
                 raise
 
-    def add(self, kind: str, request: dict, by: str = "", key: str | None = None, person: int | None = None, api_key: int | None = None, after: float = 0) -> tuple[dict, bool]:
-        """(the job, whether it is new). The same key with the same request is the same job, however often it is sent."""
-        same = digest([kind, request])
-        rows, n = self._write(("insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
+    def add(self, kind: str, request: dict, by: str = "", key: str | None = None, person: int | None = None, api_key: int | None = None, after: float = 0, audit: bool = False) -> tuple[dict, bool]:
+        """(the job, whether it is new). The same key with the same request is the same job, however often it is sent. With `audit` it gets its line in the audit
+        log together with it: when the same is sent again there is no new job, and so nobody would write the line any more."""
+        same, line = digest([kind, request]), f"), line as (insert into audit_log (who, what, about) select by_whom, 'job_' || kind, 'job ' || id from made) select {FIELDS} from made"
+        rows, n = self._write((("with made as (" if audit else "") + "insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
                                "select ?,?,?,?,?,?,?, clock_timestamp() + make_interval(secs => ?::double precision) where (select count(*) from jobs where status in (?,?,?) and (kind <> 'detect' or strpos(idempotency_key, 'event ') = 1)) < ? "
-                               f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}",
+                               f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}" + (line if audit else ""),
                                (kind, json.dumps(request), by, person, api_key, key, same, after, QUEUED, RUNNING, PAUSED, MOST_OPEN)))[0]
         if n:
             return _job(rows[0]), True

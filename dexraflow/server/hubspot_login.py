@@ -131,5 +131,4 @@ def add(p: Any) -> None:
         """Yes, this account. It has to be the one that was shown."""
         if not desk.store.take_pending("hubspot", what.account, desk.caller.person, session_of(request), desk.caller.label):
             raise _over()
-        desk.store.note(desk.caller.label, "connected", "hubspot")
         return {"service": "hubspot", "address": what.account}

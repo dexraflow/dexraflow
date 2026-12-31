@@ -372,6 +372,11 @@ def _staff() -> str:
     return name
 
 
+def key_setting() -> str:
+    """The setting that says which key of the worker counts here: the first of these that is there."""
+    return next((x for x in ("DEXRAFLOW_KMS_KEY", "DEXRAFLOW_WORKER_PUB", "DEXRAFLOW_WORKER_KEY") if os.environ.get(x)), "")
+
+
 def worker_key() -> str:
     """Which key the customers' keys are locked with, as the journal names it. "" where this program was not told. Each part knows it another way:
     the API has the public half, the worker the private one (the newest first, when there are several), and with a key service both have its name."""
@@ -490,7 +495,7 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     journal = open_journal(_need("DEXRAFLOW_JOURNAL"), step=slowly(_aloud))
     admin, guard = Admin(owner, schema, journal, staff), Guard(owner, schema, journal, "" if a.what == "upgrade" else worker_key(), os.environ.get("DEXRAFLOW_ENVIRONMENT", ""))
     if a.what not in ALONE and (why := guard.look(held=False)):      # what is done to the wrong database, or to one that was put back, would be lost or worse
-        raise DexraflowError("DX502", why, "Nothing was done.", "After an exchange of the worker's key, DEXRAFLOW_WORKER_PUB names the new one here too." if "worker's key" in why else "", reason="held")
+        raise DexraflowError("DX502", why, "Nothing was done.", f"After an exchange of the worker's key, {key_setting()} names the new one here too." if "worker's key" in why else "", reason="held")
     code = _alone(a, out, owner, schema, environment, journal, admin) if a.what in ALONE else _do(a, out, schema, journal, admin)
     if a.what not in (*ALONE, "audit-check", "qualification"):
         try:
@@ -543,10 +548,18 @@ def _alone(a: argparse.Namespace, out: Callable[[str], None], owner: str, schema
         if a.new_worker_key:
             admin.other_kms_key(key)
         before = any(e["what"] == SERVER and e.get("key") == key for e in journal.entries(0))
-        if not introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key) and a.new_worker_key:
-            raise DexraflowError("DX102", "The journal names this key of the worker already", fix="Set DEXRAFLOW_WORKER_PUB to the new worker.pub, and run this again. If that is the new one, this was done before: go on.")
+        try:
+            new_note = introduce(journal, db.about(owner, schema), key, admin.who, a.new_worker_key)
+        except DexraflowError as e:
+            if a.new_worker_key and getattr(e, "maybe_noted", False):       # "until it ends without an error" would never come: a key that counts already is one
+                e.fix = "It is not known whether the new key was noted. Run this again. When it then says that the journal names this key already, it was: go on."
+            raise
+        if a.new_worker_key and not new_note:
+            since = next(e for e in reversed(journal.entries(0)) if e["what"] == SERVER)
+            raise DexraflowError("DX102", f"The journal names this key of the worker already, since {since['at'][:16].replace('T', ' ')} UTC (by {since.get('by', '')})",
+                                 fix=f"If that is the new one, this was done before: go on. If not, let {key_setting()} name the new one, and run this again.")
         if before and a.new_worker_key:
-            out("The journal named this key before: the worker goes back to it. If that is not what you want, set DEXRAFLOW_WORKER_PUB to the new worker.pub, and run this again.")
+            out(f"The journal named this key before: the worker goes back to it. If that is not what you want, let {key_setting()} name the new one, and run this again.")
         out("The database is now at this version." if new else "The database was at this version already.")
     elif a.what == "restored":
         said = restored(owner, _need("DEXRAFLOW_WORKER_DSN"), schema, journal, _listed(open_file(_need("DEXRAFLOW_APPROVERS"))), admin.who, _copied())
@@ -595,7 +608,11 @@ def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal:
     elif a.what == "reseal":                    # as the worker too: nobody else can open them
         from .run import opener
         from .tokens import reseal
-        n, left = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, opener())
+        keys = opener()
+        if keys.name != next((e.get("key") for e in reversed(journal.entries(0)) if e["what"] == SERVER), None):       # the first look compared what the API locks with, and that can be set too
+            raise DexraflowError("DX102", "The key that this would lock everything with is not the one that the journal names", fix="Nothing was changed. " + (
+                "Look at DEXRAFLOW_KMS_KEY." if os.environ.get("DEXRAFLOW_KMS_KEY") else "DEXRAFLOW_WORKER_KEY has to name the new key's file first, and then the old one's, with a colon between them."))
+        n, left = reseal(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, keys)
         with Upkeep(_need("DEXRAFLOW_WORKER_DSN"), schema, a.customer, journal, admin.who) as one:
             one.store.note(admin.who, "resealed", f"{n} connections" + (f", not {', '.join(left)}" if left else ""))
         out(f"Locked {n} connections with the key that counts now.")

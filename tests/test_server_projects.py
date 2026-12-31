@@ -55,7 +55,8 @@ def test_somebody_new_makes_a_project_with_an_invite(w, c):
     invite(w, "made-up-invite")
     b = Browser(w)
     b.login("new-here", "Neo Invented")
-    assert b.call("GET", "/v1/session").json() == {"signed_in": True, "name": "Neo Invented", "project": None, "roles": [], "may_create": "invite", "login": True}
+    said = b.call("GET", "/v1/session").json()
+    assert re.fullmatch("0[.][0-9a-f]{16}", said.pop("as")) and said == {"signed_in": True, "name": "Neo Invented", "project": None, "roles": [], "may_create": "invite", "login": True}
     r = b.call("GET", "/v1/project")
     assert r.status_code == 401 and r.json()["reason"] == "no_project"
     for wrong in ({}, {"invite": "another"}):

@@ -411,6 +411,8 @@ def test_an_approval_that_ran_out_is_said(tab, w, c):
     main = t.go(f"recovery/RP-{plan}")
     assert out not in words(main) and "sent, not verified yet" in words(main)
     assert words(t.go("recovery/" + target)).count(out) == 2
+    w.pg.sql("update recovery_plans set status='expired' where id=%s", (plan,))         # the ledger noted an end, and that one need not be about an approval
+    assert out not in words(t.go(f"recovery/RP-{plan}"))
 
 
 def test_a_plan_that_can_never_be_approved_shows_no_command(tab, w, c):

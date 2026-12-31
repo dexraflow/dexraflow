@@ -407,17 +407,19 @@ function onePolicy(x) {
 /** Characters that do not show in the field, by line. The server refuses or keeps them, and either way whoever stores the text has to know. */
 const hidden = (text) => text.split(/\r?\n/).flatMap((t, i) => spelled(t.replaceAll("\t", " ")) === t.replaceAll("\t", " ") ? [] : [{line: i + 1, field: "", message: "holds a character that does not show: " + spelled(t).slice(0, 200)}]);
 function editPolicy(text, before) {
-  const key = before ? before.name : NEW, kept = drafts.get(key), from = kept ? kept.version : before ? before.version : 0;
+  const key = before ? before.name : NEW, kept = drafts.get(key);
+  let from = kept ? kept.version : before ? before.version : 0;
   const keep = (e) => { if (e.target.value === text) drafts.delete(key); else drafts.set(key, {version: from, ...drafts.get(key), text: e.target.value}); };
   const out = h("div", {"aria-live": "polite"}), area = field("Text of the policy", {tag: "textarea", name: "text", rows: 28, wrap: "off", required: true, value: kept ? kept.text : text, input: keep}, "YAML. The guide of Dexraflow has examples for a start.");
   const read = () => area.querySelector("textarea").value;
+  const newest = (mine) => (drafts.get(key) || {text: mine}).text;       // not of this field: the page can have been left and opened again while something was on its way
   const store = async (mine, name) => {                     // under another name it is a new policy, wherever its text came from
     try {
       return await post("/v1/policies", {text: mine, instead_of: before && name === before.name ? from : 0});
     } catch (e) {
       out.replaceChildren();                                // what the check said before does not belong beside what went wrong
       if (e.reason !== "other_version" || !before || name !== before.name) throw e;
-      drafts.set(key, {version: from, text: read()});
+      drafts.set(key, {version: from, text: newest(mine)});
       await route();                                        // the page says who changed what, and has the text all the same
       throw new Gone();
     }
@@ -438,8 +440,9 @@ function editPolicy(text, before) {
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
       said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
     const done = await store(mine, said.name);
-    const now = read();
+    const now = newest(mine);
     drafts.delete(key);
+    if (before && done.name === before.name) from = done.version;       // for what is written here until the new page is there
     if (now !== mine) drafts.set(done.name, {version: done.version, text: now});       // written while it was on its way
     if (location.hash === "#policies/" + done.name) await route(); else location.hash = "policies/" + done.name;
     say(`Version ${done.version} is stored.`);
@@ -656,7 +659,8 @@ function known(said) {
     drafts.clear();
     waiting.clear();
     leaveQuestions();
-    $("main").dataset.at = "";                              // its buttons go now, and not when the new page is there
+    $("main").dataset.at = "";
+    $("main").replaceChildren(h("p", {class: "loading"}, "Reading..."));       // its buttons go now, and not when the new page is there: that can take a while, or belong to a later route
     news = h("div", {class: "box look", role: "alert"}, h("h2", null, "You are signed in as somebody else now"), p("Another tab of this browser signed in as ", val(said.name), said.project && [", in the project ", val(said.project.name)], ". This tab shows that from now on. What you did here last was not done."));
   }
   if (whose && !said.signed_in) said.over = true;

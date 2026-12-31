@@ -127,6 +127,26 @@ def test_what_was_pressed_for_one_project_is_not_done_in_another(tab, w, c, pres
     assert sorted(r[0] for r in w.pg.sql("select tenant from connections where service='n8n'")) == sorted([c.tenant, other.tenant])
 
 
+def test_a_page_of_the_first_project_is_gone_when_the_tab_knows_of_the_second(tab, w, c):
+    """Two pages were opened one after the other, and the answer to the first says who it is now. The old buttons must not work for them."""
+    other, t, held = w.ready("The other customer"), tab(c.admin), []
+    t.open("connections")
+    t.context.add_cookies([w.session(other.admin)])
+    t.page.route("**/v1/session", lambda r: held.append(r))
+    n8n_of(t).get_by_role("button", name="Check it now").click()
+    t.page.wait_for_timeout(300)
+    t.page.evaluate("location.hash = 'jobs'")
+    t.page.wait_for_timeout(200)
+    held[0].continue_()
+    t.page.wait_for_timeout(500)
+    assert len(held) == 2
+    expect(t.page.get_by_role("button", name="Disconnect")).to_have_count(0)
+    assert "example.com" not in words(t.page.locator("main"))
+    held[1].continue_()
+    expect(t.page.locator("#who")).to_contain_text("The other customer")
+    expect(t.page.locator("main h1")).to_have_text("Jobs")
+
+
 def test_the_server_refuses_what_a_tab_of_somebody_else_asks(w, c):
     other = w.ready("The other customer")
 
@@ -482,6 +502,67 @@ def test_an_approval_that_ran_out_is_said(tab, w, c):
     assert words(t.go("recovery/" + target)).count(out) == 2
     w.pg.sql("update recovery_plans set status='expired' where id=%s", (plan,))         # the ledger noted an end, and that one need not be about an approval
     assert out not in words(t.go(f"recovery/RP-{plan}"))
+
+
+def test_what_is_written_on_the_page_that_was_opened_again_is_kept(tab, w, c):
+    t, held = tab(c.admin), []
+    text = w.pg.sql("select body from policy_versions")[0][0].replace(f"policy: {c.policy}", "policy: another_name")
+    main = t.open("policies/-new")
+    main.get_by_label(TEXT).fill(text)
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    t.press("Store it")
+    t.yes("Store it")
+    t.page.wait_for_timeout(300)
+    for where in ("jobs", "policies/-new"):                  # what `jobs` asks waits behind the policy
+        t.page.evaluate("(to) => { location.hash = to; }", where)
+        t.page.wait_for_timeout(300)
+    assert main.get_by_label(TEXT).input_value() == text
+    main.get_by_label(TEXT).fill(text + "# an hour of work\n")
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    expect(main).to_contain_text("It is not stored")
+    assert main.get_by_label(TEXT).input_value().endswith("# an hour of work\n")
+
+
+def test_what_is_written_right_after_storing_is_no_conflict(tab, w, c):
+    t, held, stored = tab(c.admin), [], []
+    main = t.open("policies/" + c.policy)
+    old = main.get_by_label(TEXT).input_value()
+    main.get_by_label(TEXT).fill(old + "# one\n")
+    t.page.route("**/v1/policies/" + c.policy, lambda r: held.append(r) if stored else r.continue_())
+    t.page.on("response", lambda r: stored.append(1) if r.request.method == "POST" and r.url.endswith("/v1/policies") else None)
+    t.press("Store it")
+    t.yes("Store it")
+    t.page.wait_for_timeout(500)
+    assert len(held) == 1
+    main.get_by_label(TEXT).fill(old + "# one\n# two\n")
+    held[0].continue_()
+    expect(main).to_contain_text("It is not stored")
+    assert main.get_by_label(TEXT).input_value().endswith("# two\n") and "changed while you wrote" not in words(main)
+
+
+@pytest.mark.parametrize("newer, listed", [("nobody approved it", True), ("it can only look", True), ("applying", False), ("unresolved", False), ("failed", False), ("rejected", False)])
+def test_which_newer_plan_takes_the_place_of_a_late_approval(w, c, newer, listed):
+    """One that says itself how it stands, and not one that ran out as well."""
+    c.gtm.batch(1, fails=(1,))
+    old = c.planned()
+    c.approver.approve(old)
+    c.operator.call("POST", f"/v1/recovery/plans/{old}/apply")
+    c.gtm.now += timedelta(minutes=31)
+    w.work()
+    if newer == "it can only look":
+        c.gtm.edit("mode: approval_required", "mode: read_only")
+        assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    new = c.planned()
+    assert new != old
+    if newer == "nobody approved it":
+        c.gtm.now += timedelta(hours=25)
+    elif newer == "rejected":
+        assert c.approver.call("POST", f"/v1/recovery/plans/{new}/reject", {"why": "no"}).status_code == 200
+    elif not listed:
+        w.pg.sql("update recovery_plans set status=%s where id=%s", (newer, int(new[3:])))
+    said = {p["id"]: p for p in c.operator.call("GET", "/v1/recovery/plans?status=expired&approved=true").json()["plans"]}
+    assert said[old]["settled"] is not listed
 
 
 @pytest.mark.parametrize("when", ["the worker was late", "half of it was written"])

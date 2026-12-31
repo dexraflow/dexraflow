@@ -200,8 +200,8 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 - **`health` says that a part runs, not that all is well.** Set an alarm on lines with ` ERROR `, and on the absence of `the worker is at work`, which comes every 5 minutes.
 
 **Exchange the worker's key:** make a new pair in a new folder (`python -c "from pathlib import Path; from dexraflow.server.vault import make_key; make_key(Path('new'))"`), give the worker both files with the new one first. Then
-`export DEXRAFLOW_WORKER_PUB=new/worker.pub`, which stays so for every command of the staff from now on, and run `dexraflow-server upgrade --new-worker-key`. It refuses a key that counts already. Then
-give the API the new `worker.pub`, start both again, run `dexraflow-server reseal 1` for each customer (with both files in `DEXRAFLOW_WORKER_KEY`, the new one first), and once more after 30 minutes. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
+`export DEXRAFLOW_WORKER_PUB=new/worker.pub`, which stays so for every command of the staff from now on, and run `dexraflow-server upgrade --new-worker-key`. It refuses a key that counts already, and says since when it does. When it is not known whether the new key was noted, run it again: when it then says that the journal names this key already, it was. Then
+give the API the new `worker.pub`, start both again, run `dexraflow-server reseal 1` for each customer (with both files in `DEXRAFLOW_WORKER_KEY`, the new one first), and once more after 30 minutes. It locks only with the key that the journal names, and changes nothing with the old file alone or in front. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
 A key at the key service cannot be exchanged for another one yet, and `upgrade` refuses it. That AWS renews it each year changes nothing. Do not delete the old one.
 
 **From an earlier version:** run `dexraflow-server upgrade` before you start the parts. The approvers need the new command line, and log in again.

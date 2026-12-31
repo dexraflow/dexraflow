@@ -48,7 +48,14 @@ def _not_noted(what: str) -> DexraflowError:
 
 def _unknown(what: str) -> DexraflowError:
     """The note can be there."""
-    return DexraflowError("DX502", what, fix="It is not known whether this was noted. Do it again, until it ends without an error.")
+    e = DexraflowError("DX502", what, fix="It is not known whether this was noted. Do it again, until it ends without an error.")
+    e.maybe_noted = True        # type: ignore[attr-defined]
+    return e
+
+
+def _noted(what: str) -> DexraflowError:
+    """The note is there, and the journal cannot be used."""
+    return DexraflowError("DX502", what, fix="The note was written, but what it is about may not be done yet. Repair the journal, because no approval can be checked until then. Then do it again.")
 
 
 class Journal:

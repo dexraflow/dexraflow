@@ -329,6 +329,19 @@ def test_a_bucket_that_keeps_no_versions_is_refused():
     assert "versions" in unusable(S3Journal(s3, "made-up-bucket", "journal").add, "server", 0, id="s")
 
 
+def test_a_note_that_is_in_the_bucket_is_not_called_nothing():
+    """Somebody suspended the versions. The bucket takes the note, and only then the journal sees that it cannot be used."""
+    s3 = MadeUpS3()
+    S3Journal(s3, "made-up-bucket", "journal").add("server", 0, id="s")
+    s3.versioning = False
+    j = S3Journal(s3, "made-up-bucket", "journal")
+    with pytest.raises(DexraflowError) as e:
+        j.add("paused", 1, on=True)
+    assert json.loads(s3.rows[f"journal/{1:020d}/{1:012d}"][0][1])["notes"] == [{"what": "paused", "on": True}]
+    assert "versions" in str(e.value) and "The note was written" in e.value.fix and "Nothing" not in e.value.fix and not getattr(e.value, "nothing_noted", False)
+    assert "Nothing was written" in str(pytest.raises(DexraflowError, j.entries, 1).value.fix)          # a look writes nothing
+
+
 def test_a_lead_with_five_corrections_is_well_within_the_time_of_the_engine(s3):
     """Eleven looks and five notes, at 50 ms for each request. LATE is 20 seconds."""
     j = s3.open()

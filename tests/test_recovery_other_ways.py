@@ -161,10 +161,24 @@ def drops(kind, parameters=None):
     return build
 
 
+def a_switch_with_two_rules(s):
+    """Both lead to the same step, and what worked fits no rule."""
+    line(s, "Which error?").node("Which error?", "switch", lambda i, item: (i % 2, item) if item.get("error") else None)
+    s.link("Which error?", "Fallback").link("Which error?", "Fallback", out=1)
+
+
+def a_switch_in_the_loop(s):
+    in_a_loop(s, "Which error?").node("Which error?", "switch", lambda i, item: (i % 2, item) if item.get("error") else (2, item))
+    s.link("Which error?", "Fallback", "Loop").link("Which error?", "Fallback", out=1).link("Which error?", "Loop", out=2)
+
+
 @pytest.mark.parametrize("lead", [1, 2])
 @pytest.mark.parametrize("build", [a_code_node_that_drops, a_code_node_in_the_loop, a_model_that_sorts, beside_the_step, a_code_node_and_back_into_the_loop, beside_the_step_and_back_into_the_loop, in_the_loop_and_behind_it,
                                    drops("merge", {"mode": "combine"}), drops("removeDuplicates"), drops("limit"), drops("splitOut"), drops("executeWorkflow"), drops(AI + "code"),
-                                   drops("n8n-nodes-other.keepFailed")], ids=lambda x: x.__name__)
+                                   drops("n8n-nodes-other.keepFailed"), drops("dataTable", {"operation": "rowNotExists"}), drops("postgres", {"operation": "executeQuery", "query": "select 1"}),
+                                   drops("googleSheets", {"operation": "read"}), drops("httpRequest", {"method": "GET", "url": "https://x.example.com/failed"}),
+                                   drops("hubspot", {"resource": "contact", "operation": "search"}), drops("airtable", {"operation": "search"}), drops(AI + "guardrails"),
+                                   a_switch_with_two_rules], ids=lambda x: x.__name__)
 def test_a_step_that_may_have_made_it_is_named(tmp_path, build, lead):
     """n8n's record does not tell whether that was instead of the step. So the plan says where a person has to look."""
     f, = tasks(qualification(tmp_path, build, ON, bad=(lead,)), lead)
@@ -205,6 +219,21 @@ def test_a_step_that_brings_two_things_back_into_the_loop_does_not_hide_a_lead(t
         in_a_loop(s, "Deals", "Loop").node("Deals", "httpRequest", lambda i, item: [(0, {"deal": 1}), (0, {"deal": 2})], {"method": "GET", "url": "https://api.hubapi.com/crm/v3/objects/deals"})
     w = qualification(tmp_path, build, ON, bad=(lead,))
     assert tasks(w, lead)[0].recoverable and tasks(w, 3 - lead)[0].verification == "VERIFIED_COMPLETE"
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+def test_a_switch_that_shows_where_the_others_go_is_a_branch(tmp_path, lead):
+    f, = tasks(qualification(tmp_path, a_switch_in_the_loop, ON, bad=(lead,)), lead)
+    assert not f.recoverable and "'Fallback', which can have done it in another way" in f.reason
+
+
+@pytest.mark.parametrize("kind, parameters", [("set", {}), ("wait", {"amount": 1, "unit": "minutes"}), ("merge", {"mode": "append"}), ("hubspot", {"resource": "contact", "operation": "upsert"}),
+                                              ("googleSheets", {"operation": "append"}), (AI + "chainLlm", {})])
+def test_behind_a_step_that_always_hands_on_nothing_is_named(tmp_path, kind, parameters):
+    def build(s):
+        line(s, "Mid", "Report").node("Mid", kind, None, parameters).node("Report", "executeWorkflow")
+    f, = tasks(qualification(tmp_path, build, ON, bad=(1,)), 1)
+    assert f.recoverable and not any("please check" in e for e in f.evidence)
 
 
 def test_what_comes_anyway_or_makes_no_task_is_not_named(tmp_path):

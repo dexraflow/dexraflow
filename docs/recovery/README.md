@@ -480,7 +480,8 @@ Making it as well would give the lead two.
 - **Some steps are only named in the plan, with "please check".** Dexraflow cannot tell whether they did the same, so look before you approve:
   - a step that can do the same and ran beside this one, for example a second branch that looks for the task and makes one when there is none
   - a step that can do the same behind a node that can let only the failed leads through without being drawn as a branch: a Code node, a text classifier, a Merge that
-    combines, Remove Duplicates, Limit, Split Out, a sub-workflow, or a node that is not n8n's own
+    combines, Remove Duplicates, Limit, Split Out, a Switch, a sub-workflow, a node that is not n8n's own, or anything that looks something up (a GET request, a table, a database, a search).
+    So such a line can also stand there for a step that always runs
   - a Code node on another way: what it does cannot be read
   - the workflow's own error workflow, when n8n started it. Dexraflow does not read what it did.
 

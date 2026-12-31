@@ -384,9 +384,10 @@ def _may_drop(node: dict) -> bool:
     """Can it hand on some of its items only, without being drawn as a branch? n8n's record of one lead does not tell."""
     kind, own = _kind(node), str(node.get("type", "")).lower()
     if not kind:
-        return "langchain" not in own or own.rpartition(".")[2] in ("code", "textclassifier")
-    return kind in ("code", "function", "functionItem", "compareDatasets", "splitOut", "removeDuplicates", "limit", "itemLists", "executeWorkflow") \
-        or kind == "merge" and _parameters(node).get("mode", "append") != "append"
+        return "langchain" not in own or own.rpartition(".")[2] in ("code", "textclassifier", "sentimentanalysis", "guardrails")
+    if kind in ("if", "filter", "splitInBatches", "stopAndError"):      # drawn as a branch, so the record tells
+        return False
+    return kind in _BRANCHES or not _passes_on({**node, "onError": ""})     # a Switch hands on nothing when no rule fits, a lookup when it finds nothing
 
 
 def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:

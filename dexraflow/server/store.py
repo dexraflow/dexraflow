@@ -81,6 +81,11 @@ class Store:
         rows = self._rows("select id, name, digest, enabled, body from policy_versions where name=? order by id desc limit 1", (name,))
         return dict(zip(("version", "name", "digest", "enabled", "body"), rows[0])) if rows else None
 
+    def policy_versions(self, name: str) -> list[dict]:
+        """The newest first."""
+        rows = self._rows("select id, digest, enabled, by_whom, created_at from policy_versions where name=? order by id desc limit 200", (name,))
+        return [dict(zip(("version", "digest", "enabled", "by", "at"), r)) for r in rows]
+
     def policy_in_use(self, name: str) -> dict:
         """As it is stored. To read it takes longer, and is the worker's work."""
         found = self.policy(name)

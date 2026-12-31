@@ -151,7 +151,7 @@ failures in a row would come too late.
 Measured in the simulation, with the answer times that were recorded on the test accounts on 2026-12-30, for 100 leads with five corrections: looking took about 125 seconds
 instead of 315, and applying about 430 instead of 1,220. The plans, the writes, their order for each lead and what was in the three services at the end were the same, also
 when people changed the leads during it, and when the process died in the middle of a write. On the test accounts, batches of 10, 25 and 100 leads took about half the time, with the same
-results.
+results: [record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server).
 
 ## The server, in development
 

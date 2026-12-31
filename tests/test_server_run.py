@@ -920,7 +920,8 @@ def test_a_name_that_changes_its_target_is_followed_by_nobody(programs):
 
 @pytest.mark.parametrize("cut", [False, True])
 def test_the_api_ends_with_0_only_when_every_answer_is_out(programs, cut):
-    """The platform reads this number. A request waits in the database when the API is told to end. With its answer out in time that is a clean end, and else it is not."""
+    """The platform reads this number. A request waits in the database when the API is told to end. With its answer out in time that is a clean end, and else it is not.
+    It has a body that nobody reads, and arrived whole all the same."""
     p, got = programs, []
     p.end("api")
     p.api(MADE_UP_LAST_REQUESTS="2" if cut else "20")
@@ -928,7 +929,7 @@ def test_the_api_ends_with_0_only_when_every_answer_is_out(programs, cut):
 
     def ask():
         try:
-            got.append(p.call("DELETE", "/v1/connections/n8n").status_code)
+            got.append(p.call("DELETE", "/v1/connections/n8n", {"nobody": "reads this"}).status_code)
         except requests.ConnectionError:
             got.append(None)
     asking, other = threading.Thread(target=ask), psycopg2.connect(p.pg.owner)
@@ -948,6 +949,20 @@ def test_the_api_ends_with_0_only_when_every_answer_is_out(programs, cut):
         assert got == [None if cut else 200]
     finally:
         other.close()
+        p.api()                                 # for the tests after this one
+
+
+def test_half_an_upload_does_not_look_like_a_request_that_was_cut_off(programs):
+    """Anybody can leave one behind, also without a login. Nothing was begun for it, and whoever reads the number would look for what broke off."""
+    p = programs
+    p.end("api")
+    p.api(MADE_UP_LAST_REQUESTS="2")
+    try:
+        with socket.create_connection(("127.0.0.1", p.api_port), timeout=5) as s:
+            s.sendall(b"POST /v1/policies HTTP/1.1\r\nHost: dexraflow.example.com\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+            time.sleep(0.5)
+            assert p.end("api") == 0 and "Cancel 1 running task" in p.log("api"), p.log("api")
+    finally:
         p.api()                                 # for the tests after this one
 
 

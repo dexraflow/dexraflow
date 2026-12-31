@@ -188,7 +188,7 @@ class Named:
         from .web import UNTIL_SENT
         self.app, self.hosts, self.until_sent = app, hosts, UNTIL_SENT
         self.url, self.api, self.api_hosts = url, api, api_hosts
-        self._here = self.open = 0              # `open`: requests that have no whole answer yet, those for nobody too
+        self._here = self.open = 0              # `open`: requests that have no whole answer yet, those for nobody too, and at the end those that were cut off
         self._resting: OrderedDict[Any, float] = OrderedDict()       # the other end of a connection -> when it was answered. One that was closed there counts until its time is over
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -199,7 +199,7 @@ class Named:
         try:
             await self._one(scope, receive, send)
         except asyncio.CancelledError:          # uvicorn does that only at the end, when LAST_REQUESTS are over. So this one stays in `open`. uvicorn's own list of tasks forgets it, often before the program ends
-            cut = True
+            cut = not getattr(getattr(send, "__self__", None), "more_body", False)      # but not half an upload, which anybody can leave behind. uvicorn knows it, also of a body that nobody here reads
             raise
         finally:
             self.open -= not cut
@@ -353,7 +353,7 @@ def api(port: int, local: bool) -> int:
     _says(settings.record, settings.server)
     # Who sent a request is read by Dexraflow itself (`web.sender`), from `proxies`: uvicorn would believe every program on this computer. Its own log goes through the filter above.
     # At the end uvicorn sends itself the signal that ended it once more. Unhandled that would be exit code 143, which looks like a program that broke off.
-    # 0 says that every answer is out. When a request was cut off after LAST_REQUESTS it is 1: whoever sent it does not know what became of it.
+    # 0 says that every request that arrived whole has its answer. When one was cut off after LAST_REQUESTS it is 1: whoever sent it does not know what became of it.
     app = Named(create(settings), where.hosts, where.url, where.api, where.api_hosts)
     before = signal.signal(signal.SIGTERM, lambda *_: os._exit(bool(app.open)))
     try:

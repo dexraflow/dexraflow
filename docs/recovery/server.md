@@ -254,7 +254,7 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 - **The key of the key service.** The API may only make data keys (`kms:GenerateDataKey`), the worker may also open them (`kms:Decrypt`).
 - **The journal in S3.** The bucket keeps versions and is locked against deleting. A lock alone is not enough: the rights have to refuse writing over an object, and deleting it.
 - **In front of the API** only a load balancer may stand that passes on whole requests: the API does not limit connections that send nothing. It answers at `/healthz` only when it has read the whole journal, so give it more time at its start than that takes.
-- **A stop.** After SIGTERM the API answers what it has taken for up to 25 seconds. It ends with 0 when every request had its answer, and with 1 when one was cut off: whoever sent that one looks what became of it.
+- **A stop.** After SIGTERM the API answers what it has taken for up to 25 seconds. It ends with 0 when every request that arrived whole had its answer, and with 1 when one was cut off: whoever sent that one looks what became of it. Half an upload does not count.
 - **`health` says that a part runs, not that all is well.** Set an alarm on lines with ` ERROR `, and on the absence of `the worker is at work`, which comes every 5 minutes.
 
 **Exchange the worker's key:** make a new pair in a new folder (`python -c "from pathlib import Path; from dexraflow.server.vault import make_key; make_key(Path('new'))"`), give the worker both files with the new one first. Then

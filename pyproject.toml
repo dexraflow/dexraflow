@@ -33,6 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["anthropic>=1.0"]
 terminal = ["prompt_toolkit>=3.0.36"]       # the "/" command list of the guided terminal
+server = ["psycopg2-binary>=2.9.9"]      # the ledger of the server. In development
 dev = ["pytest>=8.0", "prompt_toolkit>=3.0.36"]
 
 [project.urls]

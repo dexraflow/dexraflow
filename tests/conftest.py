@@ -1,11 +1,16 @@
 """Shared fixtures: an in-memory CRM, a fixed list of form fills, a temporary SQLite file."""
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent)]
+
+if os.environ.get("DEXRAFLOW_TEST_LEDGER") == "postgres":      # the same recovery tests, with the server's ledger
+    import pg_server  # noqa: E402
+    pg_server.use_everywhere()
 
 from dexraflow.config import load_rules  # noqa: E402
 from dexraflow.crm.memory import MemoryCRM  # noqa: E402

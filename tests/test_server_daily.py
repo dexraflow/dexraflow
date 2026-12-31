@@ -69,7 +69,7 @@ def test_what_a_worker_is_at_is_left_for_the_next_day(w):
     n = interrupted(c)
     w.pg.sql("insert into jobs (tenant, kind, status, request, by_whom, lease_no, lease_until) values (%s, 'apply', 'running', '{}', 'x', 1, now() + interval '1 minute')", (c.tenant,))
     bad, said = daily(w, 31)
-    assert bad == 1 and f"Still open: RP-{n}" in said and c.ledger().plan(n)["status"] == "applying"
+    assert bad == 1 and f"Still open: RP-{n}" in said and c.ledger().plan(n)["status"] == "applying" and not w.pg.sql("select 1 from jobs where kind='close'")
     w.pg.sql("update jobs set status='finished', lease_until=null where kind='apply'")
     assert daily(w, 31)[0] == 0 and c.ledger().plan(n)["status"] == "unresolved"
 
@@ -279,9 +279,13 @@ def test_a_forgotten_contact_leaves_no_value_and_is_still_not_done_twice(w, monk
         assert c.approver.approve(target).status_code == 200 and c.apply(target)["status"] == "finished"
     writes, said = len(a.gtm.hubspot.writes), []
     assert VALUE in everything(w, a.tenant)
+    n, data = next(x for x in w.pg.sql("select key, data from recovery_operations where tenant=%s", (a.tenant,)) if json.loads(x[1])["object_id"] == "1003")
+    data = json.dumps({**json.loads(data), "observed": {"made_up": "1002"}})
+    w.pg.sql("update recovery_operations set data=%s where tenant=%s and key=%s", (data, a.tenant, n))      # the same number as a value of somebody else
     assert A.main(["forget", str(a.tenant), "1002"], said.append) == 0 and "Remove them from HubSpot" in said[0]
     left = everything(w, a.tenant)
-    assert VALUE not in left and "62.0625" in left and VALUE in everything(w, b.tenant)              # nobody else, and no other customer
+    assert VALUE not in left and VALUE in everything(w, b.tenant)              # nobody else, and no other customer
+    assert "62.0625" in str(w.pg.sql("select data from recovery_plans where tenant=%s", (a.tenant,))) and w.pg.sql("select data from recovery_operations where tenant=%s and key=%s", (a.tenant, n)) == [(data,)]
     assert Journal(w.journal).entries(a.tenant)[-1]["what"] == "forgotten" and ("staff Kim Keeper", "forgot", "contact 1002") in w.pg.sql("select who, what, about from audit_log")
     j = a.job(a.operator, "/v1/recovery/plans", {"policy": a.policy, "execution": "7001"})
     assert not j["result"]["approve_with"] and len(a.gtm.hubspot.writes) == writes, json.dumps(j)

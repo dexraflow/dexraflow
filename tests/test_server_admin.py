@@ -113,6 +113,19 @@ def test_nothing_is_taken_away_that_cannot_be_noted(w, c, act, monkeypatch):
     assert state(w) == before
 
 
+@pytest.mark.parametrize("how, path, note, table", [("DELETE", "/v1/connections/hubspot", {"what": "disconnected", "service": "hubspot"}, "connections"), ("POST", "/v1/policies/{policy}/disable", {"what": "policy_off", "policy": "{policy}"}, "policy_versions")])
+def test_what_an_admin_takes_away_in_the_api_is_noted_first_too(w, c, how, path, note, table, monkeypatch):
+    fill = lambda x: x.replace("{policy}", c.policy)      # noqa: E731
+    before = str(w.pg.sql(f"select * from {table} order by 1, 2"))
+    with monkeypatch.context() as m:
+        m.setattr(Journal, "_add", lambda *a: (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+        assert c.admin.call(how, fill(path)).status_code >= 400
+    assert str(w.pg.sql(f"select * from {table} order by 1, 2")) == before
+    assert c.admin.call(how, fill(path)).status_code == 200
+    e = next(e for e in Journal(w.journal).entries(c.tenant) if e["what"] == note["what"])
+    assert {k: e[k] for k in note} == {k: fill(v) for k, v in note.items()} and str(w.pg.sql(f"select * from {table} order by 1, 2")) != before
+
+
 @pytest.mark.parametrize("act", [*ACTS, "allow", "resume", "key", "person"])
 def test_nothing_is_done_without_its_line_in_the_audit_log(w, c, act, monkeypatch):
     before = state(w)

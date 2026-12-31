@@ -114,6 +114,20 @@ def test_only_the_public_name_is_answered():
         assert r.status_code == 421 and r.json()["reason"] == "other_host" and r.headers["cache-control"] == "no-store", host
         assert c.get("/healthz/../v1/me", headers={"host": host}).status_code == 421
     assert not asked and c.get("/healthz", headers={"host": "10.0.0.7:8710"}).status_code == 200
+    for hosts in ((), (b"evil.example.com", b"dexraflow.example.com"), (b"dexraflow.example.com", b"evil.example.com")):        # two names: whoever stands in front may have read the other one
+        assert _status(run.Named(app, frozenset({"dexraflow.example.com"})), hosts) == 421
+    assert _status(run.Named(app, frozenset({"dexraflow.example.com"})), (b"dexraflow.example.com",)) == 200
+
+
+def _status(app, hosts):
+    """Ask without a client, which would write one Host header of its own."""
+    import asyncio
+    said = []
+
+    async def send(message):
+        said.append(message)
+    asyncio.run(app({"type": "http", "path": "/v1/me", "method": "GET", "headers": [(b"host", h) for h in hosts]}, None, send))
+    return said[0]["status"]
 
 
 # ---------------------------------------------------------------- how the programs get out
@@ -227,6 +241,23 @@ def test_the_worker_gives_its_sign_between_its_steps_and_not_beside_them(monkeyp
     monkeypatch.setattr(W, "once", hangs)
     W.serve(setup, 0.01)
     assert len(beats) == 1
+
+
+def test_the_worker_gives_its_sign_before_each_lead_and_each_request_that_changes_something(monkeypatch):
+    """A long batch is one job. Without a sign inside of it, a worker that is well would be ended in the middle."""
+    from types import SimpleNamespace as Made
+
+    from dexraflow.server import worker as W
+    told = []
+    monkeypatch.setattr(W, "NotifyingLedger", lambda *a: Made())          # the real one asks its database at once
+    setup = W.Setup("host=/nowhere", Path("x"), None, None, beat=lambda: told.append("sign"))
+    run_ = W.Run(setup, 1, {"id": "j1"}, Made(number=1, renew=lambda: told.append("lease") or True, stop=lambda: ""), None)
+    run_.why_not = lambda: ""
+    assert run_.stop() == "" and told == ["sign", "lease"]
+    told.clear()
+    run_.approvals = Made(used=told.append)
+    run_.ledger.before_sending(7)
+    assert told == ["sign", 7]
 
 
 # ---------------------------------------------------------------- the settings of the database's users

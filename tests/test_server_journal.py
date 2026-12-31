@@ -1,0 +1,402 @@
+"""One contract for both journals: the file, and the store in S3. And what only the one in S3 can meet."""
+import json
+import multiprocessing
+import threading
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+pytest.importorskip("psycopg2", reason="the server is an extra")
+
+from made_up_s3 import MadeUpS3, S3Error  # noqa: E402
+
+from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.server import approvals as A  # noqa: E402
+from dexraflow.server import journal_s3 as S  # noqa: E402
+from dexraflow.server.approvals import Journal  # noqa: E402
+from dexraflow.server.journal_s3 import S3File, S3Journal  # noqa: E402
+
+NOW = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+
+def notes(j, tenant=1):
+    return [{k: v for k, v in e.items() if k not in ("at", "tenant")} for e in j.entries(tenant)]
+
+
+class InAFile:
+    def __init__(self, folder):
+        self.path = folder / "journal"
+        self.path.touch()
+        self.open().add("server", 0, id="s")
+
+    def open(self):
+        return Journal(self.path, lambda: NOW)
+
+    def away(self):
+        self.path.unlink()
+
+    def spoil(self):
+        self.path.write_bytes(self.path.read_bytes() + b'{"what": 7}\n')
+
+    def shorten(self):
+        self.path.write_bytes(b"".join(self.path.read_bytes().splitlines(True)[:-1]))
+
+    def change(self):
+        self.path.write_bytes(self.path.read_bytes().replace(b"RP-2", b"RP-9"))
+
+    def broken(self):
+        self.path.chmod(0)
+
+
+class InS3:
+    def __init__(self, folder, **more):
+        self.s3 = MadeUpS3(page=2, **more)
+        self.open().add("server", 0, id="s")
+
+    def open(self):
+        return S3Journal(self.s3, "made-up-bucket", "journal", lambda: NOW)
+
+    def last(self):
+        return max(k for k in self.s3.rows if k.startswith(f"journal/{1:020d}/"))
+
+    def away(self):
+        self.s3.rows.clear()
+
+    def spoil(self):
+        self.s3.put_object(Bucket="made-up-bucket", Key=self.last()[:-1] + "9", Body=b"{", ChecksumAlgorithm="SHA256")
+
+    def shorten(self):
+        self.s3.delete_object(Bucket="made-up-bucket", Key=self.last())
+
+    def change(self):
+        self.s3.put_object(Bucket="made-up-bucket", Key=self.last(), Body=self.s3.rows[self.last()][0][1].replace(b"RP-2", b"RP-9"), ChecksumAlgorithm="SHA256")
+
+    def broken(self):
+        self.s3.trouble = {w: [S3Error(403, "AccessDenied")] * 99 for w in ("put", "get", "list")}
+
+
+@pytest.fixture(params=[InAFile, InS3], ids=["file", "s3"])
+def where(request, tmp_path):
+    return request.param(tmp_path)
+
+
+def unusable(do, *a, **kw):
+    with pytest.raises(DexraflowError) as e:
+        do(*a, **kw)
+    assert e.value.code == "DX502", e.value
+    return str(e.value)
+
+
+# ------------------------------------------------------------ the contract
+def test_the_notes_of_a_customer_have_one_order_that_everybody_sees(where):
+    one, two = where.open(), where.open()
+    for i in range(1, 8):
+        assert (one if i % 2 else two).add("cancelled", 1, target=f"RP-{i}") == ""
+        assert notes(one) == notes(two) == [{"what": "cancelled", "target": f"RP-{n}"} for n in range(1, i + 1)]       # at once, also through the other one
+    assert notes(where.open()) == notes(one) and one.entries(1)[0]["at"] == NOW.isoformat() and one.entries(1)[0]["tenant"] == 1
+
+
+def test_customers_do_not_see_each_other(where):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    j.add("cancelled", 2, target="RP-2")
+    j.add("cancelled", 11, target="RP-11")
+    assert [notes(where.open(), t) for t in (1, 2, 3, 11)] == [[{"what": "cancelled", "target": "RP-1"}], [{"what": "cancelled", "target": "RP-2"}], [], [{"what": "cancelled", "target": "RP-11"}]]
+    assert j.tenants() == where.open().tenants() == {1, 2, 11}
+    seen = []
+    j.add("sent", 1, lambda known: seen.append(known) or "", plan="x")
+    assert [e["target"] for e in seen[0]] == ["RP-1"]
+
+
+def test_what_somebody_does_with_the_answer_changes_nothing(where):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    j.entries(1).clear()
+    assert len(j.entries(1)) == 1
+
+
+def test_a_refusal_notes_nothing_and_its_words_are_the_answer(where):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    assert j.add("sent", 1, lambda known: "it was cancelled" if known else "", plan="x") == "it was cancelled"
+    assert j.add_all(1, [{"what": "a"}, {"what": "b"}], lambda known: "no") == "no"
+    assert len(j.entries(1)) == len(where.open().entries(1)) == 1
+
+
+def test_several_notes_are_all_there_or_none(where):
+    j = where.open()
+    many = [{"what": "cancelled", "target": f"RP-{i}", "by": 'S}"am', "plans": ["x", "y"]} for i in range(100)]
+    assert j.add_all(1, many) == "" and notes(j) == notes(where.open()) == many
+    assert {e["at"] for e in j.entries(1)} == {NOW.isoformat()} and j.add_all(1, []) == "" and len(j.entries(1)) == 100
+    assert j.add_all(1, [{"what": "one"}]) == "" and notes(j)[-1] == {"what": "one"}
+
+
+def test_a_journal_that_is_not_there_is_not_an_empty_one(where):
+    seen = where.open()
+    seen.add("cancelled", 1, target="RP-1")
+    where.away()
+    for j in (seen, where.open()):
+        unusable(j.entries, 1)
+        unusable(j.entries, 2)
+        unusable(j.add, "sent", 1, plan="x")
+        unusable(j.tenants)
+
+
+@pytest.mark.parametrize("how", ["shorten", "change"])
+def test_a_history_that_changed_is_an_error_for_whoever_read_it(where, how):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    j.add("cancelled", 1, target="RP-2")
+    j.entries(1)
+    getattr(where, how)()
+    unusable(j.entries, 1)
+    unusable(j.add, "sent", 1, plan="x")
+
+
+def test_what_cannot_be_read_as_a_note_is_an_error(where):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    where.spoil()
+    unusable(j.entries, 1)
+    unusable(where.open().entries, 1)
+
+
+def test_no_right_to_the_journal_is_an_error_at_once(where):
+    j = where.open()
+    j.add("cancelled", 1, target="RP-1")
+    where.broken()
+    began = time.monotonic()
+    for one in (j, where.open()):
+        assert "example.com" not in unusable(one.entries, 1) + unusable(one.add, "sent", 1, plan="x")
+    assert time.monotonic() - began < 2
+
+
+def _sender(path, go, out):
+    j = Journal(path)
+    go.wait(20)
+    out.put([i for i in range(400) if not j.add("sent", 1, lambda known: "over" if any(e["what"] == "cancelled" for e in known) else "", plan=str(i))])
+
+
+def test_many_processes_note_a_use_until_one_cancels(tmp_path):
+    """After the cancellation there is no note of a use, whoever wrote it."""
+    where, ctx = InAFile(tmp_path), multiprocessing.get_context("spawn")
+    go, out = ctx.Event(), ctx.Queue()
+    all_of_them = [ctx.Process(target=_sender, args=(where.path, go, out)) for _ in range(3)]
+    for p in all_of_them:
+        p.start()
+    go.set()
+    j = where.open()
+    end = time.monotonic() + 30
+    while len(j.entries(1)) < 20 and time.monotonic() < end:
+        time.sleep(0.002)
+    j.add("cancelled", 1)
+    said = sum(len(out.get(timeout=30)) for _ in all_of_them)
+    for p in all_of_them:
+        p.join(20)
+    kinds = [e["what"] for e in j.entries(1)]
+    assert kinds[-1] == "cancelled" and kinds.count("sent") == said >= 20
+
+
+def test_many_computers_note_a_use_until_one_cancels():
+    """The same in S3, where each has its own view, and some answers are lost."""
+    where, said, stop = InS3(None, slow=0.001), [], threading.Event()
+    where.s3.page = 100
+    where.s3.trouble["put"] = [None] * 9 + ["lost after", "lost before", S3Error(409, "ConditionalRequestConflict"), S3Error(503, "SlowDown")] * 3
+
+    def sender(k):
+        j = where.open()
+        for i in range(400):
+            if j.add("sent", 1, lambda known: "over" if any(e["what"] == "cancelled" for e in known) else "", plan=f"{k}-{i}"):
+                return
+            said.append(f"{k}-{i}")
+    threads = [threading.Thread(target=sender, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    j = where.open()
+    end = time.monotonic() + 20
+    while len(j.entries(1)) < 25 and time.monotonic() < end:
+        stop.wait(0.005)
+    j.add("cancelled", 1)
+    for t in threads:
+        t.join(20)
+    noted = [e.get("plan") for e in where.open().entries(1)]
+    assert noted[-1] is None and sorted(noted[:-1]) == sorted(said) and len(said) >= 24 and not any(t.is_alive() for t in threads)
+
+
+# ------------------------------------------------------------ S3 only
+@pytest.fixture
+def s3():
+    return InS3(None)
+
+
+def test_the_names_and_the_condition_of_each_object(s3):
+    j = s3.open()
+    j.add("cancelled", 7, target="RP-1")
+    j.add("cancelled", 7, target="RP-2")
+    assert [k for k in sorted(s3.s3.rows)] == ["journal/" + "0" * 20 + "/000000000001", "journal/00000000000000000007/000000000001", "journal/00000000000000000007/000000000002"]
+    with pytest.raises(S3Error):          # what the journal relies on
+        s3.s3.put_object(Bucket="made-up-bucket", Key="journal/00000000000000000007/000000000002", Body=b"{}", IfNoneMatch="*", ChecksumAlgorithm="SHA256")
+
+
+def test_a_folder_without_the_servers_own_note_is_no_journal(s3):
+    other = S3Journal(s3.s3, "made-up-bucket", "journl")
+    assert "no journal" in unusable(other.entries, 1)
+    unusable(other.add, "cancelled", 1, target="RP-1")
+    unusable(other.tenants)
+    assert not [k for k in s3.s3.rows if k.startswith("journl")]
+    assert other.add("server", 0, id="new") == "" and other.entries(1) == []
+
+
+@pytest.mark.parametrize("trouble", [["lost after"], ["lost before"], ["lost before", "lost after"], [S3Error(409, "ConditionalRequestConflict")], [S3Error(500, "InternalError"), "lost after"]], ids=str)
+def test_a_note_without_an_answer_is_there_exactly_once(s3, trouble):
+    j, asked = s3.open(), []
+    j.add("cancelled", 1, target="RP-1")
+    s3.s3.trouble["put"] = list(trouble)
+    assert j.add("sent", 1, lambda known: asked.append(len(known)) or ("used before" if any(e["what"] == "sent" for e in known) else ""), plan="x") == ""       # its own note is no earlier use
+    assert [e["what"] for e in s3.open().entries(1)] == ["cancelled", "sent"] and set(asked) == {1}
+
+
+def test_whoever_lost_the_number_is_asked_again(s3):
+    """Between the look and the note, somebody cancelled."""
+    j, other = s3.open(), s3.open()
+    j.entries(1), other.entries(1)
+
+    def before(what, kw):
+        if what == "put":
+            s3.s3.before = None
+            other.add("cancelled", 1, target="RP-1")
+    s3.s3.before = before
+    assert j.add("sent", 1, lambda known: "it was cancelled" if known else "", plan="x") == "it was cancelled"
+    assert [e["what"] for e in j.entries(1)] == ["cancelled"]
+
+
+def test_when_s3_does_not_answer_for_long_the_note_fails(s3, monkeypatch):
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    j = s3.open()
+    j.add("cancelled", 1, target="RP-1")
+    for what in ("put", "list"):
+        s3.s3.trouble = {what: ["lost before"] * 999}
+        began = time.monotonic()
+        unusable(j.add, "sent", 1, plan="x")
+        assert time.monotonic() - began < 1.5
+    s3.s3.trouble = {}
+    assert len(j.entries(1)) == 1
+
+
+def test_a_hole_a_second_version_and_a_foreign_name_are_errors(s3):
+    j = s3.open()
+    for i in range(5):
+        j.add("cancelled", 1, target=f"RP-{i}")
+    where, whole = f"journal/{1:020d}/", dict(s3.s3.rows)
+    for change in ({where + "000000000003": None}, {where + "000000000003": [("v99", b"{}"), *whole[where + "000000000003"]]}, {where + "note.txt": [("v98", b"{}")]},
+                   {where + "000000000003": [("v97", None), *whole[where + "000000000003"]]}):
+        s3.s3.rows = {k: v for k, v in {**whole, **change}.items() if v}
+        unusable(s3.open().entries, 1)
+        unusable(s3.open().add, "sent", 1, plan="x")
+    s3.s3.rows = whole
+    assert len(s3.open().entries(1)) == 5
+
+
+def test_an_older_note_that_was_deleted_is_noticed_by_those_who_run(s3, monkeypatch):
+    """Between two whole looks only the end is looked at: each look is one request."""
+    j = s3.open()
+    for i in range(5):
+        j.add("cancelled", 1, target=f"RP-{i}")
+    s3.s3.delete_object(Bucket="made-up-bucket", Key=f"journal/{1:020d}/000000000002")
+    assert len(j.entries(1)) == 5
+    monkeypatch.setattr(S, "AGAIN", -1.0)
+    unusable(j.entries, 1)
+
+
+def test_a_note_of_another_customer_does_not_count_here(s3):
+    j = s3.open()
+    j.add("cancelled", 1, target="RP-1")
+    s3.s3.rows[f"journal/{2:020d}/000000000001"] = [("v77", s3.s3.rows[f"journal/{1:020d}/000000000001"][0][1])]
+    unusable(j.entries, 2)
+
+
+def test_a_bucket_that_keeps_no_versions_is_refused():
+    s3 = MadeUpS3(versioning=False)
+    assert "versions" in unusable(S3Journal(s3, "made-up-bucket", "journal").add, "server", 0, id="s")
+
+
+def test_a_lead_with_five_corrections_is_well_within_the_time_of_the_engine(s3):
+    """Eleven looks and five notes, at 50 ms for each request. LATE is 20 seconds."""
+    j = s3.open()
+    for i in range(30):
+        j.add("cancelled", 1, target=f"RP-{i}")
+    j = s3.open()
+    j.entries(1)
+    s3.s3.slow, s3.s3.page, s3.s3.calls = 0.05, 1000, []
+    began = time.monotonic()
+    for i in range(5):
+        j.entries(1)
+        j.add("sent", 1, lambda known: "", plan=str(i))
+        j.entries(1)
+    j.entries(1)
+    assert time.monotonic() - began < 2 and len(s3.s3.calls) == 21
+
+
+def test_the_first_look_reads_many_notes_at_the_same_time(s3):
+    j = s3.open()
+    for i in range(100):
+        j.add("cancelled", 1, target=f"RP-{i}")
+    s3.s3.slow, s3.s3.page = 0.05, 1000
+    began = time.monotonic()
+    assert [e["target"] for e in s3.open().entries(1)] == [f"RP-{i}" for i in range(100)]
+    assert time.monotonic() - began < 2
+
+
+def test_one_that_waits_for_s3_holds_up_no_other_customer(s3):
+    j, free = s3.open(), threading.Event()
+    j.add("cancelled", 1, target="RP-1")
+    j.add("cancelled", 2, target="RP-1")
+    s3.s3.before = lambda what, kw: free.wait(10) if f"{1:020d}" in (kw.get("Key") or kw["Prefix"]) else None
+    slow = threading.Thread(target=lambda: j.entries(1))
+    slow.start()
+    began = time.monotonic()
+    assert j.add("cancelled", 2, target="RP-2") == "" and time.monotonic() - began < 1
+    free.set()
+    slow.join(10)
+
+
+# ------------------------------------------------------------ the settings
+def test_where_a_journal_is(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "client", MadeUpS3)
+    assert isinstance(S.open_journal(tmp_path / "journal"), Journal)
+    j = S.open_journal("s3://made-up-bucket/one/journal/")
+    assert isinstance(j, S3Journal) and j._key(1, 1) == f"one/journal/{1:020d}/{1:012d}"
+    for bad in ("s3://", "s3://bucket", "s3://bucket/", "s3://Bu/x", "s3://bucket/../x", "s3://bucket/a b"):
+        with pytest.raises(DexraflowError):
+            S.open_journal(bad)
+
+
+def test_a_file_in_s3_is_changed_only_when_it_is_the_one_that_was_read():
+    s3 = MadeUpS3()
+    f = S3File(s3, "made-up-bucket", "approvers.json")
+    with pytest.raises(FileNotFoundError):
+        f.read()
+    f.replace("{}", None)
+    text, was = f.read()
+    assert text == "{}" == f.read_text()
+    with pytest.raises(DexraflowError):
+        f.replace("[]", None)
+    f.replace('{"1": {}}', was)
+    with pytest.raises(DexraflowError):
+        f.replace("[]", was)
+    s3.trouble["get"] = ["lost before"]
+    with pytest.raises(OSError):
+        f.read_text()
+    assert f.read_text() == '{"1": {}}'
+
+
+def test_a_worker_reads_its_list_from_s3_each_time():
+    s3 = MadeUpS3()
+    f = S3File(s3, "made-up-bucket", "approvers.json")
+    mine = A.Approvals(f, None, 1, "a run")
+    unusable(mine._keys, "p1")
+    f.replace(json.dumps({"1": {"p1": ["a key"]}}), None)
+    assert mine._keys("p1") == ["a key"] and mine._keys("p2") == []
+    f.replace("{}", f.read()[1])
+    assert mine._keys("p1") == []

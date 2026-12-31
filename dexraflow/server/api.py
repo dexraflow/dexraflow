@@ -440,10 +440,8 @@ def create(settings: Settings) -> FastAPI:
     def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
         """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the
         database may be wrong about it, and somebody else can approve it in this moment."""
-        if target.startswith("RB-"):
-            settings.journal.add(CANCELLED, who.tenant, target=target, by=who.label)
-        for p in plans:
-            settings.journal.add(CANCELLED, who.tenant, target=f"RP-{p['id']}", plan=digest(p["body"]), by=who.label)
+        whole = [{"what": CANCELLED, "target": target, "by": who.label}] if target.startswith("RB-") else []
+        settings.journal.add_all(who.tenant, [*whole, *({"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": who.label} for p in plans)])
 
     def end(desk: Desk, plan: dict, why: str, cancel: bool) -> None:
         """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal."""

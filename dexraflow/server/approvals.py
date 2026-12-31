@@ -25,6 +25,7 @@ from ..recovery.model import digest
 from ..util import parse_ts, utcnow
 
 SENT, CANCELLED, REMOVED, BATCH = "sent", "cancelled", "approver_removed", "batch"
+SERVER, SEVERAL = "server", "several"    # whose journal this is, for customer 0. And several notes that are one
 AHEAD = timedelta(minutes=2)             # the clock of the approver's computer may be ahead by this
 LOCK_WAIT = 5.0                          # seconds. One process that hangs with the journal in its hands must not hold up all customers
 
@@ -73,7 +74,21 @@ class Journal:
 
     def add(self, what: str, tenant: int, unless: Callable[[list[dict]], str] | None = None, **more: Any) -> str:
         """`unless` gets what the journal holds in the very moment of the note, and can say why there must be none. That is the answer."""
-        line = json.dumps({"at": self._clock().isoformat(), "what": what, "tenant": tenant, **more})
+        return self._add(tenant, {"what": what, "tenant": tenant, **more}, unless)
+
+    def add_all(self, tenant: int, notes: list[dict], unless: Callable[[list[dict]], str] | None = None) -> str:
+        """All of them or none, with nothing in between: they are one line."""
+        if len(notes) < 2:
+            return self.add(tenant=tenant, unless=unless, **notes[0]) if notes else ""
+        return self._add(tenant, {"what": SEVERAL, "tenant": tenant, "notes": [json.dumps(n) for n in notes]}, unless)
+
+    def tenants(self) -> set[int]:
+        """Every customer of whom anything was noted."""
+        self.entries(0)
+        return set(self._known) - {0}
+
+    def _add(self, tenant: int, note: dict, unless: Callable[[list[dict]], str] | None) -> str:
+        line = json.dumps({"at": self._clock().isoformat(), **note})
         line = line[:-1].replace("}", "\\u007d") + "}\n"       # so that only a whole line ends with one, whatever a person is called
         try:
             with self._open(fcntl.LOCK_EX) as fd:
@@ -116,7 +131,7 @@ class Journal:
         except ValueError as e:
             raise _unusable(f"The journal of approvals cannot be read ({type(e).__name__})") from e
         for e in read:
-            self._known.setdefault(e["tenant"], []).append(e)
+            self._known.setdefault(e["tenant"], []).extend(_each(e))
         self._at += len(new)
         self._end = (self._end + new)[-300:]
         return list(self._known.get(tenant, ()))
@@ -127,9 +142,18 @@ class Journal:
         if not line.rstrip().endswith(b"}"):
             return None
         e = json.loads(line)
-        if not isinstance(e, dict) or not isinstance(e.get("tenant"), int) or not isinstance(e.get("what"), str):
+        if not isinstance(e, dict) or not isinstance(e.get("tenant"), int) or not isinstance(e.get("what"), str) or not isinstance(e.get("at"), str):
             raise ValueError("not a note")
+        if e["what"] == SEVERAL:                # each is a text of its own, so that no line that was cut off ends like a whole one
+            e = {**e, "notes": [json.loads(n) for n in e.get("notes") or ()]}
+            if not e["notes"] or not all(isinstance(n, dict) and isinstance(n.get("what"), str) for n in e["notes"]):
+                raise ValueError("not several notes")
         return e
+
+
+def _each(e: dict) -> list[dict]:
+    """The notes of a line or an object. When it was, and about whom, is said once for all of them."""
+    return [{**n, "at": e["at"], "tenant": e["tenant"]} for n in e["notes"]] if "notes" in e else [e]
 
 
 def fits(said: dict[str, str], plan: dict, now: datetime) -> str:
@@ -165,8 +189,8 @@ class Approvals:
 
     `run` must never come twice, also not after the database was restored: it tells the writes of this run from an earlier use."""
 
-    def __init__(self, approvers: Path | str, journal: Journal, tenant: int, run: str, clock: Callable[[], datetime] = utcnow):
-        self._approvers, self.journal, self.tenant, self.run, self._clock = Path(approvers), journal, tenant, run, clock
+    def __init__(self, approvers: Any, journal: Any, tenant: int, run: str, clock: Callable[[], datetime] = utcnow):
+        self._approvers, self.journal, self.tenant, self.run, self._clock = Path(approvers) if isinstance(approvers, str) else approvers, journal, tenant, run, clock
         self._checked: dict[int, tuple[str, dict[str, str], list[str]]] = {}      # plan -> the code that was found genuine, what was signed, and the keys that counted
         self._used: set[int] = set()
         self._over_with: list[str] = []          # the codes of the plans that this run has sent something for. The last one is the one it is at

@@ -38,6 +38,27 @@ def _logs() -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
+def sealer() -> Any:
+    """What the API locks other people's keys with: AWS's key service, or the public half of the worker's key. It does not start when it could open them too."""
+    if not (key := os.environ.get("DEXRAFLOW_KMS_KEY")):
+        return Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes())
+    from . import kms
+    out = kms.KmsSealer(kms.client(), key)
+    out.only_seals()
+    return out
+
+
+def opener() -> Any:
+    """What the worker opens them with. DEXRAFLOW_WORKER_KEY can name several files, the newest first and with a colon between: all of them open, and the first one seals.
+    With AWS's key service it is only needed for what was sealed before."""
+    def files() -> Opener:
+        return Opener(*(Path(x).read_bytes() for x in _need("DEXRAFLOW_WORKER_KEY").split(os.pathsep) if x))
+    if not (key := os.environ.get("DEXRAFLOW_KMS_KEY")):
+        return files()
+    from . import kms
+    return kms.KmsOpener(kms.client(), key, files() if os.environ.get("DEXRAFLOW_WORKER_KEY") else None)
+
+
 def api(port: int, local: bool) -> int:
     import uvicorn
 
@@ -49,9 +70,8 @@ def api(port: int, local: bool) -> int:
     if issuer and not issuer.startswith("https://"):
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     _logs()
-    settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
-                        Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local, _only(local))
+    settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), Journal(_need("DEXRAFLOW_JOURNAL")), Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local))
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
     uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
     return 0
@@ -75,7 +95,7 @@ def worker(local: bool) -> int:
         for name in ("NO_PROXY", "no_proxy"):
             os.environ.pop(name, None)
     _logs()
-    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), Opener(Path(_need("DEXRAFLOW_WORKER_KEY")).read_bytes()),
+    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), opener(),
                   os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local),
                   engine={"together": at_once} if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else {})
 

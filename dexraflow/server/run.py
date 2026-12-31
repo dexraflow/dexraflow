@@ -30,6 +30,7 @@ from .vault import Opener, Sealer
 MOST_REQUESTS, MOST_RESTING = 300, 300
 # uvicorn's own limit, over every connection. Above it /healthz is refused too, and a load balancer would have the API replaced in the middle of a flood. So requests alone never reach it
 MOST_CONNECTIONS = 900
+HUBSPOT_WAIT = 3                         # seconds until HubSpot is asked again, at most, while somebody waits at their browser
 # Seconds. A load balancer keeps a connection that rests for 60: were it closed here first, a request that comes in that moment would get a 502
 KEEP_ALIVE, KEEP_ALIVE_HERE = 75, 5
 LAST_REQUESTS, LAST_ANSWERS = 25, 100    # and until what is on its way is over, when the program is told to end
@@ -92,13 +93,13 @@ def opener() -> Any:
     return kms.KmsOpener(kms.client(), key, files() if os.environ.get("DEXRAFLOW_WORKER_KEY") else None)
 
 
-def hubspot() -> Any:
+def hubspot(**more: Any) -> Any:
     """Dexraflow's own app at HubSpot, for connecting with a login there. The API finishes the login with it, and the worker renews it. None without the two settings."""
     number, secret = os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "")
     if bool(number) != bool(secret):
         raise DexraflowError("DX102", "DEXRAFLOW_HUBSPOT_CLIENT_ID and DEXRAFLOW_HUBSPOT_CLIENT_SECRET belong together", fix="Set both, or none.")
     from .tokens import App
-    return App(number, hide(secret)) if number else None
+    return App(number, hide(secret), **more) if number else None
 
 
 def _listen() -> Any:
@@ -237,7 +238,7 @@ def api(port: int, local: bool) -> int:
     settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), journal,
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE"), clients=frozenset(os.environ.get("DEXRAFLOW_LOGIN_CLIENTS", "").replace(",", " ").split())) if issuer else None,
                         os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"),
-                        public_url=where.url, proxies=where.proxies, console=_console(), hubspot=hubspot(), local=local, only=only)
+                        public_url=where.url, proxies=where.proxies, console=_console(), hubspot=hubspot(wait=HUBSPOT_WAIT), local=local, only=only)
     settings.ready = guard = _guard(settings.dsn, journal)
     settings.server = guard.start()             # last: a mix of the parts of two servers does not start
     # Who sent a request is read by Dexraflow itself (`web.sender`), from `proxies`: uvicorn would believe every program on this computer. Its own log goes through the filter above.

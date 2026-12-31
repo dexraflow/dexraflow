@@ -859,7 +859,7 @@ def test_the_api_starts_with_its_settings(tmp_path, monkeypatch):
     make_key(tmp_path)
     (tmp_path / "journal").touch()
     for name, value in {"API_DSN": "host=/tmp", "WORKER_PUB": str(tmp_path / "worker.pub"), "JOURNAL": str(tmp_path / "journal"), "LOGIN_ISSUER": ISSUER, "LOGIN_AUDIENCE": AUDIENCE, "LOGIN_CLIENT_ID": "cli", "LOGIN_CLIENTS": "cli, another",
-                        "CONSOLE_CLIENT_ID": CONSOLE, "CONSOLE_CLIENT_SECRET": SECRET, "ENVIRONMENT": "", "TEST_ACCOUNTS": "", "WORKER_KEY": "", "PUBLIC_URL": ""}.items():
+                        "CONSOLE_CLIENT_ID": CONSOLE, "CONSOLE_CLIENT_SECRET": SECRET, "HUBSPOT_CLIENT_ID": "made-up-app", "HUBSPOT_CLIENT_SECRET": "made-up-secret-of-the-app", "ENVIRONMENT": "", "TEST_ACCOUNTS": "", "WORKER_KEY": "", "PUBLIC_URL": ""}.items():
         monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
     made, how = [], {}
     monkeypatch.setattr(api, "create", lambda settings: made.append(settings))
@@ -869,4 +869,5 @@ def test_the_api_starts_with_its_settings(tmp_path, monkeypatch):
     assert run.api(8710, True) == 0
     s = made[0]
     assert (s.client_id, s.local, s.public_url, s.console, s.only, s.logins.clients) == ("cli", True, "http://localhost:8710", web.Console(CONSOLE, SECRET), None, {"cli", "another"})
+    assert (s.hubspot.client_id, s.hubspot.wait, run.hubspot().wait) == ("made-up-app", run.HUBSPOT_WAIT, 60)       # the worker has the time that HubSpot asks for
     assert how["proxy_headers"] is False            # or uvicorn itself would believe what a sender on this computer writes

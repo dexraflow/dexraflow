@@ -364,7 +364,7 @@ dexraflow recovery apply RB-1                                       # go on with
   corrections of a lead were written before one failed, and names them. A reason behind `RECOVERED` is something to look at,
   such as a second message, or a contact that was deleted before the next `apply` could look at it again.
 - **It can go faster, as an experiment.** `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time. It
-  was tried with made-up leads on test accounts only. See [the design](design.md#reading-together).
+  was tried with made-up leads on test accounts only ([record 10](validation.md#record-10-found-by-itself-read-together-and-through-a-server)). See [the design](design.md#reading-together).
 - **The approval can end before the batch does.** One lead took about 20 to 27 seconds on the test accounts of
   HubSpot, lemlist and Slack, so 30 minutes are enough for about 65. Raise `approval_expiry_minutes`, or work in parts.
 - **Whose contact it is** is checked twice: Dexraflow follows n8n's links only through nodes that are known to keep them, and

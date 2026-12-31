@@ -1,0 +1,370 @@
+{
+ "what": "the batch of record 11: 10 made-up leads through a server on one computer, one HubSpot test account, one lemlist draft campaign without steps, one private Slack channel and a self-hosted n8n",
+ "verification": "examples/recovery-lab/batch_check.py, which uses none of Dexraflow's code, and a count of everything in the accounts by a second script",
+ "count of everything afterwards": {
+  "note": "what should be there after all runs, and what is there",
+  "HubSpot contacts": [
+   491,
+   491
+  ],
+  "HubSpot tasks": [
+   472,
+   472
+  ],
+  "lemlist leads": [
+   398,
+   398
+  ],
+  "Slack messages, with 2 notices of who joined and the trace of 1 that was deleted, all of 2026-12-29": [
+   394,
+   394
+  ],
+  "HubSpot addresses there twice": 0,
+  "people twice in the campaign": 0,
+  "leads with more than one message": 0
+ },
+ "runs": [
+  {
+   "run": "h",
+   "how": "through a server",
+   "date": "2026-12-31T08:17:10+00:00",
+   "commit": "v0.4.0-62-gdb39d8d",
+   "n8n": {
+    "real": true,
+    "version": "2.50.21"
+   },
+   "environment": "one test account of each service",
+   "real services": true,
+   "leads": 10,
+   "reads together": true,
+   "after a failed request the workflow": "goes on",
+   "kinds of lead": {
+    "task arrived, answer lost": 1,
+    "all refused": 2,
+    "changed by a person": 1,
+    "all arrived": 2,
+    "opted out": 1,
+    "lead refused": 1,
+    "message never arrived": 1,
+    "value not allowed": 1
+   },
+   "result": "pass",
+   "seconds until n8n was done": 26.0,
+   "found by itself": {
+    "n8n called the execution": "success",
+    "proposed": "RB-1"
+   },
+   "wrote nothing": {
+    "without an approval": "not_approved",
+    "another customer sees it": "not_found",
+    "another customer applies it": "not_found",
+    "an operator approves it": "role_missing",
+    "an approval that ran out": "expired",
+    "an approval that was taken back": "not_approved"
+   },
+   "batches": [
+    {
+     "leads": 6,
+     "ended": {
+      "failed": 1,
+      "recovered": 5
+     }
+    },
+    {
+     "leads": 1,
+     "ended": {
+      "recovered": 1
+     }
+    }
+   ],
+   "rounds": 2,
+   "found in the end": {
+    "complete": 6,
+    "conflict": 2,
+    "invalid_data": 1,
+    "unknown": 1
+   },
+   "the journal": {
+    "batch": 4,
+    "sent": 18,
+    "cancelled": 7
+   },
+   "keys or addresses in the logs": 0,
+   "seconds from the first plan to nothing left": 559.2,
+   "check without Dexraflow's code": {
+    "leads": 10,
+    "as expected": 10,
+    "wrong": [],
+    "messages that belong to no lead": 0,
+    "there": {
+     "tasks": 10,
+     "leads": 7,
+     "messages": 6,
+     "contacts": 10
+    },
+    "made twice": 0,
+    "requests of this check": {
+     "slack": 1,
+     "hubspot": 40,
+     "lemlist": 10
+    },
+    "seen": [
+     {
+      "number": 1,
+      "kind": "task arrived, answer lost",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 2,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete",
+      "killed at": "task, after the answer"
+     },
+     {
+      "number": 3,
+      "kind": "changed by a person",
+      "fields": "person",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 4,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 5,
+      "kind": "opted out",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "conflict"
+     },
+     {
+      "number": 6,
+      "kind": "lead refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "Dexraflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 7,
+      "kind": "all refused",
+      "fields": "right",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "Dexraflow",
+      "message": "Dexraflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 8,
+      "kind": "message never arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "nobody",
+      "Dexraflow says": "unknown"
+     },
+     {
+      "number": 9,
+      "kind": "all arrived",
+      "fields": "right",
+      "owner": "right",
+      "task": "workflow",
+      "lead": "workflow",
+      "message": "workflow",
+      "Dexraflow says": "complete"
+     },
+     {
+      "number": 10,
+      "kind": "value not allowed",
+      "fields": "nobody",
+      "owner": "right",
+      "task": "Dexraflow",
+      "lead": "nobody",
+      "message": "nobody",
+      "Dexraflow says": "invalid_data"
+     }
+    ]
+   },
+   "processes killed": [
+    "task, after"
+   ],
+   "all requests of Dexraflow": {
+    "requests": {
+     "n8n": 85,
+     "hubspot": 300,
+     "lemlist": 252,
+     "slack": 27
+    },
+    "writes accepted": {
+     "update": 3,
+     "owner": 5,
+     "task": 5,
+     "lead": 3,
+     "message": 2
+    },
+    "refused for too many requests": 0,
+    "without an answer": 0,
+    "HubSpot's own count": 300
+   },
+   "repeated": {
+    "writes accepted": 18,
+    "the same kind twice for one lead": 0
+   },
+   "commands": [
+    {
+     "what": "look by itself",
+     "seconds": 18.5,
+     "requests": {
+      "n8n": 14,
+      "hubspot": 28,
+      "lemlist": 34,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 28
+    },
+    {
+     "what": "plan",
+     "seconds": 16.3,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 27,
+      "lemlist": 34,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 27
+    },
+    {
+     "what": "plan",
+     "seconds": 24.9,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 27,
+      "lemlist": 34,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 26
+    },
+    {
+     "what": "apply, until the worker was killed",
+     "seconds": 10.5,
+     "requests": {
+      "hubspot": 23,
+      "lemlist": 7,
+      "slack": 2,
+      "n8n": 9
+     },
+     "writes accepted": {
+      "update": 1,
+      "owner": 1,
+      "task": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 23,
+     "killed": "task, after"
+    },
+    {
+     "what": "apply",
+     "seconds": 225.7,
+     "requests": {
+      "hubspot": 116,
+      "lemlist": 65,
+      "slack": 10,
+      "n8n": 21
+     },
+     "writes accepted": {
+      "owner": 4,
+      "task": 4,
+      "update": 2,
+      "lead": 2,
+      "message": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 116
+    },
+    {
+     "what": "plan",
+     "seconds": 24.9,
+     "requests": {
+      "n8n": 9,
+      "hubspot": 31,
+      "lemlist": 30,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 31
+    },
+    {
+     "what": "apply",
+     "seconds": 16.4,
+     "requests": {
+      "hubspot": 17,
+      "lemlist": 20,
+      "slack": 5,
+      "n8n": 9
+     },
+     "writes accepted": {
+      "lead": 1,
+      "message": 1
+     },
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 17
+    },
+    {
+     "what": "plan",
+     "seconds": 24.9,
+     "requests": {
+      "n8n": 5,
+      "hubspot": 31,
+      "lemlist": 28,
+      "slack": 2
+     },
+     "writes accepted": {},
+     "refused for too many requests": 0,
+     "without an answer": 0,
+     "HubSpot's own count": 31
+    }
+   ]
+  }
+ ]
+}

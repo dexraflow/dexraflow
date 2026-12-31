@@ -180,7 +180,7 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 
 ## Run it for others
 
-`docker/server.Dockerfile` describes one image for all parts. The image runs as a user without rights and needs one folder it can write to, `/work`. It is built and started for each pull request, without a network. **It has not run in a cloud yet.**
+`docker/server.Dockerfile` describes one image for all parts. The image runs as a user without rights and needs one folder it can write to, `/work`. For each pull request it is built, and `docker/test-server.sh` starts all parts from it with a database, in a network without a way to the internet: it sends requests, stops the database, freezes the worker and ends the programs. **It has not run in a cloud yet.**
 
 | Setting | What it is |
 |---|---|

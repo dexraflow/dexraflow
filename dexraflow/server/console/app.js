@@ -258,13 +258,15 @@ const planRows = (said) => table("Recovery plans for one lead", ["Plan", "Policy
 async function overview() {
   const project = await ask("/v1/project"), {policies} = await ask("/v1/policies"), {connections} = await ask("/v1/connections"), batches = await ask("/v1/recovery/batches?waiting=true"), single = await ask("/v1/recovery/plans?status=awaiting_approval&alone=true");
   single.plans = single.plans.filter((x) => !x.expired && !onlyLooks(x.mode));
-  const open = [], ready = {}, over = {};
+  const ready = {}, needs = new Map();                      // one row for a batch, or a plan of its own, and each way in which its plans need somebody
   let further = false;
   for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200], ["expired", 200], ["invalidated", 200]]) {
     const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${["expired", "invalidated"].includes(status) ? "&approved=true" : ""}`);       // of those that were closed, only what somebody had approved
     further ||= Boolean(said.next);
-    for (const x of said.plans.filter((y) => !y.settled || !y.expired && status === "approved"))
-      if (!["approved", "expired", "invalidated"].includes(status)) open.push(x); else ((x.expired || status === "invalidated" ? over : ready)[x.batch || x.id] ||= []).push(x);
+    for (const x of said.plans) {
+      const to = x.batch || x.id, now = standing(x), row = to + " " + now;
+      if (now === "approved") (ready[to] ||= []).push(x); else if (!x.settled) needs.set(row, [...needs.get(row) || [], x]);
+    }
   }
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
   const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
@@ -275,8 +277,8 @@ async function overview() {
     section("Waits for a decision", !n && p("Nothing waits."), some(batches.batches, () => batchRows(batches)), some(single.plans, () => planRows(single)), (batches.next || single.next) && p("There are more. ", link("recovery", "See all plans"))),
     some(Object.entries(ready), (x) => section("Approved, and not applied yet", p(project.paused ? "Nothing is written while the project is paused." : may("operator") ? "Nothing is written until somebody applies it. Open it to do that." : "Nothing is written until an operator of this project applies it."),
       table("Plans that are approved", ["Plan or batch", "Approved", "Counts"], x.map(([to, y]) => [link("recovery/" + to), many(y.length, "plan"), ["until ", time(y.map((z) => z.expires_at).sort()[0])]])))),
-    section("Needs a person", !open.length && !not.length && !Object.keys(over).length && !further && p("Nothing."),
-      some([...open.map((y) => [[link("recovery/" + (y.batch || y.id), y.id), y.batch && ` in ${y.batch}`], stands(y.status), FOR_A_PERSON[y.status]]), ...Object.entries(over).map(([to, y]) => [[link("recovery/" + to), to.startsWith("RB") && `, ${many(y.length, "plan")}`], stands(y.some((z) => z.expired) ? "expired" : "invalidated"), y.some((z) => z.expired) ? RAN_OUT() : CLOSED()])],
+    section("Needs a person", !needs.size && !not.length && !further && p("Nothing."),
+      some([...needs.values()].map((y) => [[link("recovery/" + (y[0].batch || y[0].id)), y[0].batch && `, ${many(y.length, "plan")}`, y[0].batch && !y[1] && [": ", link("recovery/" + y[0].id)]], stands(standing(y[0])), ({expired: RAN_OUT, invalidated: CLOSED}[standing(y[0])] || (() => FOR_A_PERSON[y[0].status]))()]),
         (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x), note("When it was corrected since, it leaves this list after the next look at its execution. ", may("operator") && link("look", "Look at an execution"))]),
       further && p("There are more. ", link("recovery", "See all plans")),
       some(not, (x) => list(x.map((c) => [link("connections", SERVICES[c.service] || c.service), " was not opened with its key yet. Check the connection."])))),

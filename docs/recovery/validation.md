@@ -31,6 +31,17 @@ same computer, with a signed approval. **Nothing was tried with real leads, nobo
 
 **Nothing is at level 4 or 5.** Level 3 means one test account of each service, on one to three days.
 
+**Which record is which kind of evidence.** A result with simulated services is never counted as one with real services, and neither says that Dexraflow is ready for production.
+
+| Kind | Records | What was real | What it cannot say |
+|---|---|---|---|
+| Simulation (level 2) | 7, 9, the first run of 1, all unit tests, the [benchmark](benchmark.md) | At most n8n. HubSpot, lemlist and Slack were stand-ins that we wrote | How the real services behave |
+| Partly real (level 3 for the service named) | 4: Slack. 5: lemlist | That service and n8n. HubSpot was a stand-in | Anything about HubSpot |
+| Real services (level 3) | The second run of 1, and 3, 6, 8, 10, 11 | n8n, and each service that the record names, with test accounts and made-up leads | Real leads, other accounts, daily use, load |
+| Pilot, production (levels 4 and 5) | **none** | | |
+
+Record 2 looked at a real n8n alone. In records 8, 10 and 11 the runs with simulated services are named as such, and do not count for level 3.
+
 ## Integrations
 
 | Service | Tested on | What it is used for | Level | Not tried |
@@ -758,6 +769,7 @@ Limits of this record, besides those of record 8:
 
 - Date: 2026-12-31. The batch of 10 of record 10, run g, once more: the same lab, n8n, HubSpot test account, lemlist draft campaign and private Slack channel, with new made-up leads at `example.com`.
   No email was sent. Nothing was deleted. One of the made-up addresses was put on lemlist's unsubscribe list, as in the earlier runs.
+- Kind of evidence: **real services, level 3**, on test accounts. Not a simulation, and not a qualification for production: no real lead, no customer, no load, one computer.
 - Why: after g, about 40 mistakes were corrected or named as a limit, and since then nothing had run against the real services.
 - Machine-readable, with the outcome of every lead: [run h](validation/2026-12-31-n8n-2.50.21-server-on-main.json).
 

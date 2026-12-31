@@ -1,6 +1,7 @@
 """Shared fixtures: an in-memory CRM, a fixed list of form fills, a temporary SQLite file."""
 import os
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,14 +60,15 @@ class World:
 
 
 @pytest.fixture(autouse=True)
-def clean_settings(monkeypatch):
-    """No test sees the developer's own keys, and none writes a log file into the repository."""
+def clean_settings(monkeypatch, tmp_path_factory):
+    """No test sees the developer's own keys, and none writes a log file into the repository or a login into the home folder."""
     for name in ("HUBSPOT_ACCESS_TOKEN", "HUBSPOT_PORTAL_ID", "ALLOWED_WRITE_PORTALS", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "ALLOWED_WRITE_CHANNELS", "LEMLIST_API_KEY", "ALLOWED_WRITE_CAMPAIGNS", "ANTHROPIC_API_KEY",
                  "LEAD_WEBHOOK_SECRET", "DEXRAFLOW_CRM", "DEXRAFLOW_NOTIFIER", "DEXRAFLOW_RULES", "DEXRAFLOW_DB", "DEXRAFLOW_DEBUG", "DEXRAFLOW_AI_TIMEOUT",
                  "N8N_API_URL", "N8N_API_KEY", "HUBSPOT_WRITE_TOKEN",
                  "EMAIL_HOST", "EMAIL_PORT", "EMAIL_USER", "EMAIL_PASSWORD", "EMAIL_FROM", "EMAIL_TO"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DEXRAFLOW_LOG", "off")
+    monkeypatch.setenv("DEXRAFLOW_LOGIN_FILE", str(tmp_path_factory.getbasetemp() / uuid.uuid4().hex / "login.json"))
 
 
 @pytest.fixture

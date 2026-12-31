@@ -23,11 +23,14 @@ import jwt  # noqa: E402
 import requests  # noqa: E402
 from batch_world import BatchWorld  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from made_up_s3 import MadeUpS3  # noqa: E402
 from pg_server import Server, owner_dsn  # noqa: E402
 from server_world import AUDIENCE, ISSUER, LOGIN_KEY  # noqa: E402
 
 from dexraflow.errors import DexraflowError  # noqa: E402
-from dexraflow.server import admin, health, run  # noqa: E402
+from dexraflow.server import admin, db, health, journal_s3, run  # noqa: E402
+from dexraflow.server.approvals import Journal  # noqa: E402
+from dexraflow.server.restore import fingerprint, introduce  # noqa: E402
 from dexraflow.server.vault import make_key  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +87,7 @@ def test_uvicorn_gets_its_limits_and_believes_nobody(monkeypatch, tmp_path):
           egress="http://127.0.0.1:8712")
     monkeypatch.delenv("DEXRAFLOW_TEST_ACCOUNTS", raising=False)
     monkeypatch.setattr(run, "_logs", lambda: None)
+    monkeypatch.setattr(run.Guard, "start", lambda self: ("made-up", "production"))
     seen = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.append((app, kw)))
     assert run.api(8710, False) == 0
@@ -320,9 +324,13 @@ def test_the_owner_of_the_tables_needs_no_superuser(monkeypatch):
         sql(real(owner_dsn(), user=name), f"create database {name}")
         admin.set_users(mine, {"dexraflow_made_up_2": "a made-up password 1"})
         admin.set_users(mine, {"dexraflow_made_up_2": "a made-up password 2"})
-        given(monkeypatch, owner_dsn=mine, environment="test", server_schema="public")
+        s3 = MadeUpS3()
+        monkeypatch.setattr(journal_s3, "client", lambda: s3)
+        given(monkeypatch, owner_dsn=mine, environment="test", server_schema="public", staff="Sam", journal="s3://made-up-bucket/journal", approvers="s3://made-up-bucket/approvers.json")
         said = []
-        assert admin.main(["init"], said.append) == 0 and said == ["Made the tables."]
+        assert admin.main(["init"], said.append) == 2 and not said and not s3.rows      # where would the worker's key go?
+        given(monkeypatch, kms_key="alias/made-up")
+        assert admin.main(["init"], said.append) == 0 and said == ["Made the tables, and s3://made-up-bucket/journal, and s3://made-up-bucket/approvers.json"]
         assert admin.main(["customer", "Made-up customer"], said.append) == 0 and said[-1] == "Customer 1"
         sql(mine, "insert into connections (tenant, service, address, account, sealed, by_whom) values (1, 'n8n', 'https://n8n.example.com/api/v1', 'n8n.example.com', '\\x00', 'p1')")
         allowed = egress.connected(real(mine, user="dexraflow_egress", password="made-up"))
@@ -360,6 +368,8 @@ class Programs:
         a.add_person(self.tenant, ISSUER, "al", "Al Invented", ["viewer", "operator", "admin"])
         make_key(folder)
         (folder / "journal").touch()
+        self.pg.sql("update dexraflow_meta set value = 'test' where key = 'environment'")
+        introduce(Journal(folder / "journal"), db.about(self.pg.owner, self.pg.schema), fingerprint((folder / "worker.pub").read_bytes()), "a test")
         (folder / "approvers.json").write_text("{}")
         self.api_port, self.worker_door, self.api_door = free(), free(), free()
 
@@ -447,7 +457,7 @@ class Programs:
 
     def connect(self):
         for service, address in (("n8n", "https://n8n.example.com/api/v1"), ("hubspot", "4242")):
-            r = self.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key"})
+            r = self.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key-1"})
             assert r.status_code == 201, r.text
 
     def ask_for_work(self, execution):
@@ -558,7 +568,7 @@ def test_a_worker_reaches_what_is_connected_through_its_door(programs):
     job = p.ask_for_work("7001")
     p.wait(lambda: p.call("GET", f"/v1/jobs/{job}").json()["status"] in ("finished", "failed"), "worker", 60)
     assert p.confirmed() == {"n8n": True, "hubspot": True}, p.log("worker") + p.log("egress")
-    assert ("n8n.example.com", "/api/v1/executions", "made-up-n8n-key") in p.asked and ("api.hubapi.com", "/account-info/v3/details", "Bearer made-up-hubspot-key") in p.asked
+    assert ("n8n.example.com", "/api/v1/executions", "made-up-n8n-key-1") in p.asked and ("api.hubapi.com", "/account-info/v3/details", "Bearer made-up-hubspot-key-1") in p.asked
     assert p.direct.read_text() == ""                       # neither the worker nor the API looked up a name
     done = subprocess.run([sys.executable, "-m", "dexraflow.server.health", "worker"], env=p.env(DEXRAFLOW_HEARTBEAT=f"{p.folder}/worker.beat"), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

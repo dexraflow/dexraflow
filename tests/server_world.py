@@ -11,11 +11,13 @@ from pg_server import Server
 
 from dexraflow import approval
 from dexraflow.recovery.ledger import APPROVED
+from dexraflow.server import db
 from dexraflow.server import worker as W
 from dexraflow.server.admin import Admin, set_approver
 from dexraflow.server.api import Settings, create
 from dexraflow.server.approvals import Journal
 from dexraflow.server.auth import Logins
+from dexraflow.server.restore import Guard, fingerprint, introduce
 from dexraflow.server.vault import Opener, Sealer, make_key
 
 ISSUER, AUDIENCE = "https://login.example.com", "dexraflow"
@@ -47,8 +49,8 @@ class Person:
     def call(self, method, path, body=None, **headers):
         return self.world.call(self.token(), method, path, body, **headers)
 
-    def signed(self, target, code, minutes=30, key=None, tenant=None, who=None, at=None):
-        text = approval.statement(tenant or self.tenant, target, code, who or f"p{self.id}", at or self.world.now(), minutes)
+    def signed(self, target, code, minutes=30, key=None, tenant=None, who=None, at=None, server=None):
+        text = approval.statement(*(server or self.world.identity), tenant or self.tenant, target, code, who or f"p{self.id}", at or self.world.now(), minutes)
         return {"statement": text, "signature": approval.sign(text, key or self.key)}
 
     def approve(self, target, body=None, **more):
@@ -65,12 +67,24 @@ class ServerWorld:
         self.journal, self.approvers = self.folder / "journal", self.folder / "approvers.json"
         self.journal.touch()
         self.approvers.write_text("{}")
+        about = db.about(self.pg.owner, self.pg.schema)
+        self.identity = (about["server"], about["environment"])
+        introduce(Journal(self.journal), about, fingerprint((self.folder / "worker.pub").read_bytes()), "a test")
         self.admin, self.gtm, self.n = Admin(self.pg.owner, self.pg.schema), {}, 0
         self.settings = Settings(self.pg.api, Sealer((self.folder / "worker.pub").read_bytes()), Journal(self.journal, lambda: self.now()), Logins(ISSUER, AUDIENCE, lambda token: LOGIN_KEY.public_key()), "cli",
-                                 self.pg.schema, local=local, clock=lambda: self.now(), **settings)
+                                 self.pg.schema, local=local, server=self.identity, clock=lambda: self.now(), **settings)
         self.client = TestClient(create(self.settings), raise_server_exceptions=False)
         self.setup = self.worker()
         self.tmp = tmp_path
+
+    def environment(self, monkeypatch, **more):
+        """What an operator sets to run a command on this server."""
+        for name, value in {"OWNER_DSN": self.pg.owner, "WORKER_DSN": self.pg.worker, "API_DSN": self.pg.api, "AUDIT_DSN": self.pg.audit, "SERVER_SCHEMA": self.pg.schema, "JOURNAL": self.journal, "APPROVERS": self.approvers,
+                            "WORKER_PUB": self.folder / "worker.pub", "STAFF": "Kim Keeper", **more}.items():
+            monkeypatch.setenv(f"DEXRAFLOW_{name}", str(value))
+
+    def guard(self):
+        return Guard(self.pg.worker, self.pg.schema, Journal(self.journal), fingerprint((self.folder / "worker.pub").read_bytes()), self.identity[1])
 
     def now(self):
         return next(iter(self.gtm.values())).now
@@ -78,7 +92,7 @@ class ServerWorld:
     def worker(self, **more):
         """Another worker, with its own settings and view of the journal."""
         return W.Setup(self.pg.worker, self.approvers, Journal(self.journal, lambda: self.now()), Opener((self.folder / "worker.key").read_bytes()), self.pg.schema, services=self.services, local=True,
-                       clock=lambda: self.now(), **more)
+                       clock=lambda: self.now(), server=self.identity, **more)
 
     def services(self, tenant, keys, writes, store):
         """The made-up tools of this customer, behind the same lists as the real ones."""
@@ -88,6 +102,10 @@ class ServerWorld:
         engine = w.engine(writes=writes)
         self.setup.engine["sleep"] = engine.sleep
         return {"source": engine.source, "destination": engine.destination, "channel": engine.channel, "outreach": engine.outreach}
+
+    def long_ago(self, tenant):
+        """The accounts were connected before the executions here, which are of December 2026. What began earlier is not repaired."""
+        self.pg.sql("update connections set since='2026-11-01' where tenant=%s", (tenant,))
 
     def customer(self, name="Made-up customer", **more):
         tenant = self.pg.tenant(name)
@@ -109,6 +127,7 @@ class ServerWorld:
         for service, address in (("n8n", f"https://n8n{tenant}.example.com/api/v1"), ("hubspot", f"{4242000 + tenant}")):
             r = out.admin.call("POST", "/v1/connections", {"service": service, "address": address, "key": f"made-up-{service}-key-{tenant}"})
             assert r.status_code == 201, r.text
+        self.long_ago(tenant)
         r = out.admin.call("POST", "/v1/policies", {"text": out.gtm.path.read_text()})
         assert r.status_code == 201, r.text
         out.policy = r.json()["name"]

@@ -208,7 +208,13 @@ def test_reseal_locks_everything_of_one_customer_with_the_new_key(w, monkeypatch
     monkeypatch.setenv("DEXRAFLOW_SERVER_SCHEMA", w.pg.schema)
     monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", f"{folder / 'worker.key'}:{w.folder / 'worker.key'}")
     monkeypatch.delenv("DEXRAFLOW_KMS_KEY", raising=False)
+    for name, value in (("STAFF", "Sam"), ("JOURNAL", w.journal), ("OWNER_DSN", w.pg.owner)):
+        monkeypatch.setenv(f"DEXRAFLOW_{name}", str(value))
+    monkeypatch.delenv("DEXRAFLOW_WORKER_PUB", raising=False)
+    monkeypatch.delenv("DEXRAFLOW_ENVIRONMENT", raising=False)
     before = w.stored(a.tenant)
+    assert A.main(["reseal", str(a.tenant)], out=[].append) == 2 and w.stored(a.tenant) == before and "not the one that the journal names" in capsys.readouterr().err
+    assert A.main(["upgrade", "--new-worker-key"], out=[].append) == 0
     ats = w.pg.sql("select created_at from connections order by tenant, service")
     out = []
     assert A.main(["reseal", str(a.tenant)], out=out.append) == 0 and out == ["Locked 2 connections with the key that counts now."]

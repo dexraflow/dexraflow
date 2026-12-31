@@ -18,9 +18,10 @@ from urllib.parse import urlsplit
 
 from ..errors import DexraflowError, hide
 from ..logs import Masked
-from .admin import _need
-from .approvals import Journal
+from .admin import _need, worker_key
 from .health import Heartbeat
+from .journal_s3 import open_file, open_journal
+from .restore import Guard
 from .vault import Opener, Sealer
 
 # Requests that the API works on or waits for, over all customers. Each can hold 256 KB, and every connection counts, also one that rests
@@ -172,6 +173,10 @@ def _way_out(where: str) -> None:
         os.environ[name] = AWS
 
 
+def _guard(dsn: str, journal: Any) -> Guard:
+    return Guard(dsn, os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), journal, worker_key(), os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local")
+
+
 def api(port: int, local: bool) -> int:
     import uvicorn
 
@@ -186,10 +191,13 @@ def api(port: int, local: bool) -> int:
     if os.environ.get("DEXRAFLOW_EGRESS"):      # the API's door: the login service and HubSpot's login
         _way_out(os.environ["DEXRAFLOW_EGRESS"])
     _logs()
-    settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), Journal(_need("DEXRAFLOW_JOURNAL")),
+    only, journal = _only(local), open_journal(_need("DEXRAFLOW_JOURNAL"))
+    settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), journal,
                         Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE"), clients=frozenset(os.environ.get("DEXRAFLOW_LOGIN_CLIENTS", "").replace(",", " ").split())) if issuer else None,
                         os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"),
-                        public_url=where.url, proxies=where.proxies, console=_console(), hubspot=hubspot(), local=local, only=_only(local))
+                        public_url=where.url, proxies=where.proxies, console=_console(), hubspot=hubspot(), local=local, only=only)
+    settings.ready = guard = _guard(settings.dsn, journal)
+    settings.server = guard.start()             # last: a mix of the parts of two servers does not start
     # Who sent a request is read by Dexraflow itself (`web.sender`), from `proxies`: uvicorn would believe every program on this computer. Its own log goes through the filter above.
     uvicorn.run(Named(create(settings), where.hosts), host=where.at, port=port, access_log=False, server_header=False, proxy_headers=False, http="h11", ws="none", log_config=None,
                 limit_concurrency=MOST_CONNECTIONS, timeout_keep_alive=KEEP_ALIVE if where.proxies else KEEP_ALIVE_HERE, timeout_graceful_shutdown=LAST_REQUESTS)
@@ -230,7 +238,8 @@ def worker(local: bool) -> int:
     if not local:                               # a worker for others has one way out
         _way_out(_need("DEXRAFLOW_EGRESS"))
     _logs()
-    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), opener(),
+    journal = open_journal(_need("DEXRAFLOW_JOURNAL"))
+    setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), open_file(_need("DEXRAFLOW_APPROVERS")), journal, opener(),
                   os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local), hubspot=hubspot(),
                   engine={"together": at_once} if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else {}, beat=Heartbeat(os.environ.get("DEXRAFLOW_HEARTBEAT")))
 
@@ -238,5 +247,7 @@ def worker(local: bool) -> int:
         setup.ending.set()
     signal.signal(signal.SIGTERM, end)
     signal.signal(signal.SIGINT, end)
+    setup.guard = _guard(setup.dsn, journal)
+    setup.server = setup.guard.start()
     serve(setup)
     return 0

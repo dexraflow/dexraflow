@@ -14,7 +14,6 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Callable
 
 import psycopg2
@@ -27,7 +26,8 @@ from ..recovery.model import COMPLETE
 from ..recovery.service import APPLY as WRITE
 from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id, within
 from ..util import utcnow
-from .approvals import Approvals, Journal
+from .approvals import Approvals
+from .auth import ADMIN, APPROVER, OPERATOR
 from .capabilities import HOSTED, LOCAL, account_of, for_others, permitted
 from .db import Connection, clock_ahead
 from .jobs import APPLY, CHECK, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, REVOKE, STOPPED, Jobs, Lease, me, next_jobs
@@ -48,13 +48,15 @@ ASK_EVERY = 10                           # seconds, while it looks: does anybody
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
 GONE = str(LeaseLost())
-LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE)         # the job is given back, and goes on with what counts then
+HELD = "nothing is done on this server until its operator looked at it"
+LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE, HELD)         # the job is given back, and goes on with what counts then
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
 MOST_REVOKES = 5                         # tries to withdraw a login at HubSpot, a minute after the first and then longer
+NEEDS = {INSPECT: OPERATOR, PLAN: OPERATOR, APPLY: OPERATOR, CLOSE: APPROVER, CHECK: ADMIN}      # whoever asked for the job has to have this role until its end
 Services = Callable[[int, dict[str, dict[str, Any]], bool, Store], dict[str, Any]]
 
 
@@ -62,8 +64,8 @@ Services = Callable[[int, dict[str, dict[str, Any]], bool, Store], dict[str, Any
 class Setup:
     """The worker's own settings. None of it is in the database."""
     dsn: str
-    approvers: Path
-    journal: Journal
+    approvers: Any                      # a file, or one in S3 (`journal_s3.open_file`)
+    journal: Any                        # a `Journal`, or one in S3
     opener: Any                         # `vault.Opener`, or `kms.KmsOpener`
     schema: str = "public"
     services: Services | None = None    # for tests: the same as `real_services`
@@ -73,6 +75,8 @@ class Setup:
     look_every: float = LOOK_EVERY
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
+    server: tuple[str, str] = ("", "")  # its number and environment. Only approvals that were signed for it count
+    guard: Any = None                   # `restore.Guard`: is the database the right one, and not one that was put back?
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
     beat: Callable[[], None] = lambda: None        # called between two steps of the work, so that somebody can see when it hangs (`health.py`)
 
@@ -121,7 +125,7 @@ class Run:
     def __init__(self, setup: Setup, tenant: int, job: dict, lease: Lease, store: Store):
         self.setup, self.tenant, self.job, self.lease, self.store = setup, tenant, job, lease, store
         self.ledger = NotifyingLedger(self.connect, setup.clock, (job["id"], lease.number))
-        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock)
+        self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock, setup.server)
         self.ledger.before_sending = lambda plan: (setup.beat(), self.approvals.used(plan))[1]      # type: ignore[method-assign]
         self.service = RecoveryService(self.engine)
         self.reach: tuple | None = None         # where it may write, as it was when the connections were made
@@ -194,7 +198,7 @@ class Run:
         return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, **self.setup.engine}
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, "start": self.store.start, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
@@ -234,13 +238,15 @@ class Run:
     def why_not(self) -> str:
         if self.setup.ending.is_set():
             return ENDING
+        if self.setup.guard and self.setup.guard():
+            return HELD
         if self.store.paused():
             return PAUSE
         if self.reach is not None and self.reach != self.store.reach():
             return CHANGED
         if self.job["kind"] == DETECT and not self.current():
             return "the policy was changed or switched off"
-        return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"]) else "whoever started it was turned off"
+        return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"], NEEDS.get(self.job["kind"], "")) else "whoever started it was turned off, or lost the role for it"
 
     def current(self) -> bool:
         """Is the policy of this look still the one that counts?"""
@@ -282,7 +288,7 @@ class Run:
         """Another worker goes on, or this one: at once, but not when the database fails again and again without any lead being done."""
         if "silent" in result:                  # what was said before the silence counts again
             result = {**{k: v for k, v in result.items() if k not in ("silent", "problem", "code", "before")}, **result.get("before", {})}
-        if why in (ENDING, PAUSE, CHANGED):
+        if why in (ENDING, PAUSE, CHANGED, HELD):
             return FINISHED, result, 0
         why = mask(why, emails=True)[:300]
         n = 1 if self.progress else int((self.job["result"] or {}).get("silent", 0)) + 1
@@ -395,6 +401,8 @@ class Run:
             raise LeaseLost()
         if stopped in LATER:
             return self.later(stopped, self.job["result"] or {"target": target})
+        if self.setup.guard and self.setup.guard.mark():        # now, not a minute ago. And a backup from before this job is known as one
+            return self.later(HELD, self.job["result"] or {"target": target})
         enough = rb is not None and self.ledger.in_a_row() >= MOST_BAD
         if stopped or looks or enough:           # only what was interrupted, and that only reads
             for n in ids:
@@ -500,6 +508,9 @@ def once(setup: Setup) -> int:
     """Everything that can be done now. How many jobs that was."""
     done, later = 0, dict[int, float]()
     while not setup.ending.is_set() and (found := next_jobs(setup.dsn, setup.schema)):
+        if setup.guard and (why := setup.guard.hourly()):
+            log.error("no job is taken: %s", why)
+            return done
         if setup.clock is utcnow and abs(ahead := clock_ahead(setup.dsn)) > MOST_AHEAD:     # before every job. A slow clock would use an approval that is over
             log.error("this computer's clock is %.0f seconds away from the database's: no job is taken", ahead)
             return done

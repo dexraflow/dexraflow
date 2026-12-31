@@ -206,6 +206,45 @@ def test_only_projects_of_one_company_share_an_n8n(s):
         connect(s, b, "hubspot", "4242")
 
 
+def test_since_when_an_account_is_looked_after(s):
+    """What failed earlier is not repaired. A new key for the same account must not move that moment, and nobody can write it."""
+    a, b = s.tenant(), s.tenant()
+    since = lambda t: s.sql("select since from connections where tenant = %s", (t,))[0][0]      # noqa: E731
+    api = lambda t, sql, args=(): as_role(s, "api", sql, args, t)      # noqa: E731
+    connect(s, a, "hubspot", "4242")
+    first = since(a)
+    for sql in ("update connections set since = '2020-01-01'", "insert into connections (service, address, account, sealed, by_whom, since) values ('n8n','x','x','x','x','2020-01-01')"):
+        for role in ("api", "worker"):
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                as_role(s, role, sql, (), a)
+    api(a, "update connections set sealed = 'another key', created_at = clock_timestamp() where service = 'hubspot'")
+    as_role(s, "worker", "update connections set confirmed_at = now(), token_ends = now(), renewed_at = now()", (), a)
+    assert since(a) == first
+    s.sql("insert into people (tenant, issuer, subject, name) values (%s, %s, 'al', 'Al') returning id", (a, ISSUER))
+    (p,), = s.sql("select id from people")
+    api(a, "insert into pending_connections (service, account, shown, scopes, sealed, person, session, ends_at) values ('hubspot','4242','x','x','x',%s,'mine', now() + interval '1 minute')", (p,))
+    assert api(a, "select connection_take('hubspot',%s,'mine','Al')", (p,)) == [("4242",)] and since(a) == first      # from a key to a login
+    assert s.sql("select kind, confirmed_at from connections") == [("oauth", None)]
+    as_role(s, "worker", "update connections set confirmed_at = now()", (), a)
+    api(a, "update connections set broken = 'HubSpot refused it'")
+    api(a, "update connections set broken = ''")
+    as_role(s, "worker", "update connections set confirmed_at = now()", (), a)
+    assert since(a) == first
+    api(b, "insert into connections (service, address, account, sealed, by_whom) values ('hubspot','4242','4242','x','x')")      # it is still somebody else's, and waits
+    waiting = since(b)
+    api(a, "update connections set account = '4343', address = '4343'")
+    assert since(a) > first and since(b) > waiting
+    as_role(s, "worker", "update connections set confirmed_at = now()", (), b)
+    waiting = since(b)
+    api(a, "update connections set broken = 'removed'")
+    moved = since(a)
+    api(a, "update connections set broken = ''")
+    assert since(a) > moved and since(b) == waiting       # removed, and connected again
+    api(a, "update connections set account = '4242', address = '4242'")
+    api(b, "delete from connections")
+    assert since(a) > moved
+
+
 def test_what_was_opened_in_the_browser_is_taken_by_the_same_person_and_session(s):
     s.sql("update dexraflow_meta set value = 'open' where key = 'signup'")
     t, p = project(s)

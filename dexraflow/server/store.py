@@ -183,8 +183,13 @@ class Store:
         def end(run: Callable[..., Any]) -> str:
             if run("update connections set broken=?, created_at=clock_timestamp() where service=? and kind='oauth' and broken <> ?", (REMOVED, service, REMOVED)).rowcount:
                 run("insert into jobs (kind, request, by_whom, request_digest) values (?,?,?,'')", (REVOKE, json.dumps({"service": service}), by))
-                return "oauth"
-            return "key" if run("delete from connections where service=? and broken <> ?", (service, REMOVED)).rowcount else ""
+                kind = "oauth"
+            elif run("delete from connections where service=? and broken <> ?", (service, REMOVED)).rowcount:
+                kind = "key"
+            else:
+                return ""
+            run("insert into audit_log (who, what, about) values (?,'disconnected',?)", (by, service))
+            return kind
         return self._together(end)
 
     def forget(self, service: str, at: Any) -> None:
@@ -207,12 +212,20 @@ class Store:
         """Everything that decides where a job may write. When it changes, a job that runs has to begin anew with what counts now."""
         return (self._rows("select service, target from allowed_targets order by 1, 2"), self._rows("select service, address, created_at from connections where broken <> ? order by 1", (REMOVED,)))
 
+    def start(self, policy: policies.Policy) -> tuple[Any, Any]:
+        """For the engine: since when this customer has had the newest account that the policy uses, and when the database was last put back. An account can
+        have belonged to somebody else, or been looked after in another way, until it was connected. A new key for the same account does not count as a new one."""
+        used = ("n8n", "hubspot", *(["lemlist"] if policy.enrollment else []), *(["slack"] if policy.message else []))
+        (restored,), = self._rows("select repairs_from from tenants")
+        connected = [at for s, at in self._rows("select service, since from connections where broken <> ?", (REMOVED,)) if s in used]
+        return max(connected, default=None), restored
+
     def paused(self) -> bool:
         return bool(self._rows("select 1 from tenants where paused"))
 
     # -- who asked --------------------------------------------------------------------
-    def still_allowed(self, person: int | None, key: int | None) -> bool:
-        """Is whoever asked for a job still turned on? A job of the server itself names nobody."""
-        if person is not None and not self._rows("select 1 from people where id=? and off_at is null", (person,)):
+    def still_allowed(self, person: int | None, key: int | None, role: str = "") -> bool:
+        """Is whoever asked for a job still turned on, and may they still ask for it? A job of the server itself names nobody."""
+        if person is not None and not self._rows("select 1 from people where id=? and off_at is null and (?='' or ?=any(roles))", (person, role, role)):
             return False
         return key is None or bool(self._rows("select 1 from api_keys where id=? and off_at is null and expires_at > clock_timestamp()", (key,)))

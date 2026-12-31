@@ -200,8 +200,9 @@ def start(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     for name, value in {"DEXRAFLOW_API_DSN": "dbname=none", "DEXRAFLOW_WORKER_DSN": "dbname=none", "DEXRAFLOW_WORKER_PUB": str(tmp_path / "worker.pub"), "DEXRAFLOW_JOURNAL": str(tmp_path / "journal"), "DEXRAFLOW_APPROVERS": str(tmp_path / "approvers.json")}.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setattr(run.Guard, "start", lambda self: ("made-up", "local"))
     started, service = [], KeyService()
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app.app))
     monkeypatch.setattr("dexraflow.server.api.create", lambda settings: settings)
     monkeypatch.setattr(worker, "serve", started.append)
     monkeypatch.setattr(run.signal, "signal", lambda *a: None)

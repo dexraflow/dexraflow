@@ -43,7 +43,7 @@ def the_api(folder: Path) -> None:
     from dexraflow.server.vault import Sealer
     s, login = json.loads((folder / "api.json").read_text()), (folder / "login.pub").read_bytes()
     _logs()
-    settings = Settings(s["dsn"], Sealer((folder / "worker.pub").read_bytes()), Journal(folder / "journal"), Logins(ISSUER, AUDIENCE, lambda token: login), "cli", s["schema"], True, frozenset(s["only"]))
+    settings = Settings(s["dsn"], Sealer((folder / "worker.pub").read_bytes()), Journal(folder / "journal"), Logins(ISSUER, AUDIENCE, lambda token: login), "cli", s["schema"], local=True, only=frozenset(s["only"]), server=tuple(s["server"]))
     uvicorn.run(create(settings), host="127.0.0.1", port=s["port"], access_log=False, server_header=False)
 
 
@@ -70,19 +70,24 @@ class ServerLab(BatchLab):
 
         from dexraflow.server import db
         from dexraflow.server.admin import Admin, set_approver
+        from dexraflow.server.approvals import Journal
+        from dexraflow.server.restore import fingerprint, introduce
         from dexraflow.server.vault import make_key
         owner, self.schema, word = os.environ["DEXRAFLOW_OWNER_DSN"], f"lab{self.run}", secrets.token_hex(16)
         c = psycopg2.connect(owner)
         with c, c.cursor() as q:
             q.execute(f"create schema {self.schema}")
-            for role in (db.API, db.WORKER):
+            for role in db.USERS:
                 q.execute("select 1 from pg_roles where rolname = %s", (role,))
                 q.execute(f"{'alter' if q.fetchone() else 'create'} role {role} login password %s", (word,))
         c.close()
-        db.install(owner, self.schema)
+        db.install(owner, self.schema, "test")
+        about = db.about(owner, self.schema)
+        self.server = (about["server"], about["environment"])
         self.dsn = {role: psycopg2.extensions.make_dsn(owner, user=role, password=word) for role in (db.API, db.WORKER)}
         make_key(self.folder)
         (self.folder / "journal").touch()
+        introduce(Journal(self.folder / "journal"), about, fingerprint((self.folder / "worker.pub").read_bytes()), "the lab")
         (self.folder / "approvers.json").write_text("{}")
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.login = key
@@ -102,7 +107,7 @@ class ServerLab(BatchLab):
             port = s.getsockname()[1]
         only = [f"hubspot:{self.portal}", "n8n:127.0.0.1", *(f"{k}:{v}" for k, v in teams.items())]
         self.only = ",".join(only)
-        (self.folder / "api.json").write_text(json.dumps({"dsn": self.dsn[db.API], "schema": self.schema, "only": only, "port": port}))
+        (self.folder / "api.json").write_text(json.dumps({"dsn": self.dsn[db.API], "schema": self.schema, "only": only, "port": port, "server": self.server}))
         (self.folder / "api.json").chmod(0o600)
         self.address = f"http://127.0.0.1:{port}"
         self.start("api")
@@ -117,6 +122,10 @@ class ServerLab(BatchLab):
         al = self.person("al")
         for service, address, key in (("n8n", self.n8n, self.reader), ("hubspot", self.portal, self.token), ("lemlist", teams["lemlist"], self.key), ("slack", teams["slack"], self.bot)):
             al.connections.add(service, address, key if self.real else key.ljust(12, "-"))         # the simulated services look at no key
+        c = psycopg2.connect(owner)                 # the batch ran before this server was made, and what began before an account was connected is not repaired
+        with c, c.cursor() as q:
+            q.execute(f"update {self.schema}.connections set created_at = created_at - interval '1 day'")
+        c.close()
         self.policy = al.policies.store(self.path.read_text(encoding="utf-8"))["name"]
 
     def person(self, name: str) -> Any:

@@ -48,8 +48,7 @@ def test_policies_that_take_long_to_read_use_up_the_limit_of_their_customer(w, m
 
 def test_a_stop_command_with_a_wrong_number_fails(w, monkeypatch, capsys):
     c, other = w.ready("A"), w.ready("B")
-    for name, value in (("OWNER_DSN", w.pg.owner), ("SERVER_SCHEMA", w.pg.schema), ("APPROVERS", str(w.approvers))):
-        monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
+    w.environment(monkeypatch)
     listed, person = w.approvers.read_text(), str(c.approver.id)
     said = []
     for wrong in (("forbid", "1", "hubspot", "4224"), ("forbid", "99", "hubspot", "4242"), ("approver", str(other.tenant), person, "--remove"), ("approver", "99", person, "--remove")):
@@ -130,10 +129,10 @@ def test_an_event_does_not_read_every_policy_anew(w, monkeypatch):
 @pytest.mark.parametrize("text", ["? " + "x." * 4000 + ".\n: {" + ",".join(map(str, range(200))) + "}", "? " + "x" * 30000 + "\U0001F600\n: {" + ",".join(f"a{i}" for i in range(5200)) + "}",
                                   "{" + ",".join(f"a{i}" for i in range(9500)) + "}"])
 def test_a_policy_with_long_or_very_many_names_is_refused_quickly(text):
-    began = time.monotonic()
+    began = time.thread_time()               # the work itself, whatever else this computer does
     with pytest.raises(P.PolicyError) as e:
         P.parse(text, "")
-    assert time.monotonic() - began < 3 and len(e.value.problems) <= P.MOST_PROBLEMS
+    assert time.thread_time() - began < 3 and len(e.value.problems) <= P.MOST_PROBLEMS
 
 
 def test_an_event_reads_a_policy_once_also_when_other_texts_took_its_place(w, monkeypatch):

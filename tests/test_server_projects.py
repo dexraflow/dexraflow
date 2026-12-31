@@ -226,7 +226,7 @@ def test_the_audit_log_in_pages(w, c, b):
         other.operator.call("POST", "/v1/recovery/inspect", {"policy": other.policy, "execution": "7001"})
     whole = b.call("GET", "/v1/audit?limit=500").json()
     ids = [e["id"] for e in whole["events"]]
-    assert ids == list(range(len(ids), 0, -1)) and whole["next"] is None and len(ids) == 10      # numbers of this customer alone: they do not tell how much the others do
+    assert ids == list(range(len(ids), 0, -1)) and whole["next"] is None and len(ids) == len(w.pg.sql("select 1 from audit_log where tenant = %s", (c.tenant,))) > 9      # numbers of this customer alone: they do not tell how much the others do
     assert set(whole["events"][0]) == {"id", "at", "who", "what", "about"}
     seen, before = [], ""
     while True:

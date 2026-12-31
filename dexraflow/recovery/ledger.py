@@ -529,20 +529,6 @@ class Ledger:
             self._reset(c, data)
             return False                        # it is counted when its values go, below
 
-        def empty(c: Any, pid: int, data: str) -> bool:
-            body = json.loads(data)
-            if body.get("purged"):
-                return False
-            kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
-                    "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"], **({"campaign": a["expected"]["campaign"]} if a["kind"] == ENROLL else {})}
-                                                          for a in body["actions"]]}
-            c.execute("update recovery_plans set data=?, result=null where id=?", (json.dumps(kept), pid))
-            for eid, detail in c.execute("select id, detail from recovery_events where plan_id=?", (pid,)).fetchall():
-                d = json.loads(detail)              # a reason can hold a value, or the name of a campaign
-                if d.pop("why", None) is not None:
-                    c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
-            return True
-
         def close(c: Any, eid: int, detail: str) -> bool:
             d = json.loads(detail)
             if d["leads"]:                          # long ago: no longer listed as open
@@ -556,22 +542,76 @@ class Ledger:
                 c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
             return said
 
-        def forget(c: Any, key: str, data: str) -> bool:
-            d = json.loads(data)
-            had = bool(d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"))
-            if had:
-                d.update(expected={}, observed={}, evidence=[], reason="")
-                c.execute("update recovery_operations set data=? where key=?", (json.dumps(d), key))
-            return had
-
         n = self._portions("recovery_plans", "id", "data", "updated_at < ? and status in (?,?)", (before, WAITING, APPROVED), expire)
-        n += self._portions("recovery_plans", "id", "data", "updated_at < ? and status not in (?,?,?)", (before, WAITING, APPROVED, APPLYING), empty)
+        n += self._portions("recovery_plans", "id", "data", "updated_at < ? and status not in (?,?,?)", (before, WAITING, APPROVED, APPLYING), self._empty_plan)
         n += self._portions("recovery_events", "id", "detail", "event='leads_unclear' and at < ?", (before,), close)
         n += self._portions("recovery_batches", "id", "data", "created_at < ?", (before,), silence)
-        n += self._portions("recovery_operations", "key", "data", "updated_at < ?", (before,), forget)
+        n += self._portions("recovery_operations", "key", "data", "updated_at < ?", (before,), self._empty_operation)
         with self._tx() as c:
             self._event(c, "purged", days=days, rows=n)
         return n
+
+    @staticmethod
+    def _empty_plan(c: Any, pid: int, data: str) -> bool:
+        body = json.loads(data)
+        if body.get("purged"):
+            return False
+        kept = {"id": pid, "created_at": body["created_at"], "purged": True, "policy": body["policy"], "workflow": body["workflow"],
+                "record": body["record"], "actions": [{"key": a["key"], "kind": a["kind"], "label": a["label"], **({"campaign": a["expected"]["campaign"]} if a["kind"] == ENROLL else {})}
+                                                      for a in body["actions"]]}
+        c.execute("update recovery_plans set data=?, result=null where id=?", (json.dumps(kept), pid))
+        for eid, detail in c.execute("select id, detail from recovery_events where plan_id=?", (pid,)).fetchall():
+            d = json.loads(detail)              # a reason can hold a value, or the name of a campaign
+            if d.pop("why", None) is not None:
+                c.execute("update recovery_events set detail=? where id=?", (json.dumps(d), eid))
+        return True
+
+    @staticmethod
+    def _empty_operation(c: Any, key: str, data: str) -> bool:
+        d = json.loads(data)
+        had = bool(d.get("expected") or d.get("evidence") or d.get("observed") or d.get("reason"))
+        if had:
+            d.update(expected={}, observed={}, evidence=[], reason="")
+            c.execute("update recovery_operations set data=? where key=?", (json.dumps(d), key))
+        return had
+
+    def forget(self, object_id: str) -> tuple[int, set[str], set[str]]:
+        """Take out now what `purge` takes out later, for one contact: every value, all evidence and all words about it. What was done, and that it was done with
+        the contact of this number, stays: it is what stops it from being done twice. A plan that is still open has to be closed before.
+        (how many rows, the executions, and the plans and batches in which the contact was)"""
+        executions, targets = set[str](), set[str]()
+
+        def plan(c: Any, pid: int, data: str) -> bool:
+            body = json.loads(data)
+            if str(body["record"]["id"]) != object_id:
+                return False
+            executions.add(body["workflow"]["execution_id"])
+            targets.add(f"RP-{pid}")
+            return self._empty_plan(c, pid, data)
+
+        def operation(c: Any, key: str, data: str) -> bool:
+            d = json.loads(data)
+            if str(d.get("object_id")) != object_id:
+                return False
+            executions.add(str(d.get("execution_id") or ""))
+            return self._empty_operation(c, key, data)
+
+        def batch(c: Any, bid: int, data: str) -> bool:
+            d = json.loads(data)
+            mine = [x for x in d["others"] if str(x.get("contact")) == object_id]
+            if mine or {f"RP-{n}" for n in d["plans"]} & targets:
+                executions.add(d["execution"])
+                targets.add(f"RB-{bid}")
+            said = any([x.pop("why", None) for x in mine])
+            if said:
+                c.execute("update recovery_batches set data=? where id=?", (json.dumps(d), bid))
+            return said
+        n = self._portions("recovery_plans", "id", "data", "status not in (?,?,?)", (WAITING, APPROVED, APPLYING), plan)
+        n += self._portions("recovery_operations", "key", "data", "instr(data, ?) > 0", (json.dumps(object_id),), operation)
+        n += self._portions("recovery_batches", "id", "data", "id > ?", (0,), batch)
+        with self._tx() as c:
+            self._event(c, "forgotten", rows=n)
+        return n, executions - {""}, targets
 
     def _portions(self, table: str, key: str, column: str, which: str, args: tuple, do: Callable[[Any, Any, str], bool]) -> int:
         """`do` for each of these rows, some at a time: whoever writes for this customer meanwhile waits for one portion, not for all.

@@ -195,6 +195,7 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     for name, text in (("pause", "stop all work for a customer"), ("resume", "go on")):
         command(name, text, "customer")
     command("purge", "take the values of leads out of what ended long ago", "customer").add_argument("--days", type=int, default=90)
+    command("reseal", "lock a customer's stored keys with the worker's newest key", "customer")
     c = command("api", "run the API")
     c.add_argument("--port", type=int, default=8710)
     c.add_argument("--local", action="store_true", help="for one customer on this computer")
@@ -225,6 +226,11 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     if a.what == "purge":                       # as the worker, so that the database keeps the customers apart here too
         from .worker import purge
         out(f"Removed the values of {purge(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, a.days)} records that ended more than {a.days} days ago.")
+        return 0
+    if a.what == "reseal":                      # as the worker too: nobody else can open them
+        from .run import opener
+        from .tokens import reseal
+        out(f"Locked {reseal(_need('DEXRAFLOW_WORKER_DSN'), schema, a.customer, opener())} connections with the key that counts now.")
         return 0
     if a.what == "upgrade":
         out("The database is now at this version." if db.upgrade(_need("DEXRAFLOW_OWNER_DSN"), schema, os.environ.get("DEXRAFLOW_ENVIRONMENT") or "local") else "The database was at this version already.")

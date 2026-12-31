@@ -7,7 +7,7 @@ import signal
 from pathlib import Path
 from typing import Any
 
-from ..errors import DexraflowError
+from ..errors import DexraflowError, hide
 from ..logs import Masked
 from .admin import _need
 from .approvals import Journal
@@ -59,6 +59,15 @@ def opener() -> Any:
     return kms.KmsOpener(kms.client(), key, files() if os.environ.get("DEXRAFLOW_WORKER_KEY") else None)
 
 
+def hubspot() -> Any:
+    """Dexraflow's own app at HubSpot, for connecting with a login there. The API finishes the login with it, and the worker renews it. None without the two settings."""
+    number, secret = os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", "")
+    if bool(number) != bool(secret):
+        raise DexraflowError("DX102", "DEXRAFLOW_HUBSPOT_CLIENT_ID and DEXRAFLOW_HUBSPOT_CLIENT_SECRET belong together", fix="Set both, or none.")
+    from .tokens import App
+    return App(number, hide(secret)) if number else None
+
+
 def api(port: int, local: bool) -> int:
     import uvicorn
 
@@ -71,7 +80,7 @@ def api(port: int, local: bool) -> int:
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     _logs()
     settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), Journal(_need("DEXRAFLOW_JOURNAL")), Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local))
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local), hubspot=hubspot())
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
     uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
     return 0
@@ -96,7 +105,7 @@ def worker(local: bool) -> int:
             os.environ.pop(name, None)
     _logs()
     setup = Setup(_need("DEXRAFLOW_WORKER_DSN"), Path(_need("DEXRAFLOW_APPROVERS")), Journal(_need("DEXRAFLOW_JOURNAL")), opener(),
-                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local),
+                  os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local=local, only=_only(local), hubspot=hubspot(),
                   engine={"together": at_once} if os.environ.get("DEXRAFLOW_READ_TOGETHER", "").strip() == "1" else {})
 
     def end(*_: Any) -> None:                   # it ends after the lead it is at

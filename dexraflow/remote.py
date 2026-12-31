@@ -96,6 +96,8 @@ def login(server: str, out: Out = print, session: Any = None, sleep: Callable[[f
             raise DexraflowError("DX501", f"{urlsplit(url).hostname} did not answer as expected ({type(e).__name__})", fix="Try again.") from e
         return said if isinstance(said, dict) else {}
     where = ask("GET", f"{server}/v1/login")
+    if where.get("reason") == "other_address":          # not followed by itself: a login goes only where the person said
+        raise DexraflowError("DX102", "This address is for the browser, and not for the command line", fix=text(where.get("fix"), 300))
     if not where.get("issuer") or not where.get("client_id"):
         raise DexraflowError("DX102", "This server has no login service", fix="Ask whoever runs it.")
     service = ask("GET", f"{where['issuer'].rstrip('/')}/.well-known/openid-configuration")

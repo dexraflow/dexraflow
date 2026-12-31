@@ -736,10 +736,14 @@ No key and no address of a lead was in the logs.
 **How it was checked.** As in record 8, by a script without Dexraflow's code, after each run. A second script then counted everything in the accounts: 481 contacts, 462 tasks, 391 leads and
 388 entries in the Slack channel, exactly what was there before plus what these seven runs should have added. No address, lead or message was there twice.
 
-**Corrected in between.** Independent reviews found mistakes in unusual workflows and in rare failures of the database, and every correction but the last two was reviewed again. So a to f ran on code that was
-corrected afterwards, and only g on code with nearly all corrections. After g, two more were made, with simulated tests only and without another review: the plan names a fallback behind a lookup or a Switch, and a job is not
-tried again at once when the database keeps failing. All 2,635 tests pass with them, those of the recovery on SQLite, on PostgreSQL and with faster reading. **Each review so far has found something**, the last one too: rare
-drawings in which a second task was proposed and the plan did not say so.
+**Corrected in between.** Independent reviews found mistakes in unusual workflows and in rare failures of the database, and most corrections were reviewed again. So a to f ran on code that was corrected
+afterwards, and only g on code with nearly all corrections.
+
+**After g** nothing was run against the real services again. Two more corrections were made first. Then the whole server was reviewed once more, and after that the corrections from this review. A second reviewer
+confirmed most of what was found, about 40 mistakes. None of them let anything be written without a valid approval, and nothing was written twice. The most serious ones: a short failure of the database ended a
+batch, or cost one interrupted lead after the other; one customer could hold up the others with a policy that takes long to read; an account could be used although its connection was exchanged while the key was
+being checked; and in rare drawings a second task was proposed and the plan did not say so. They are corrected, or named as a limit in [server.md](server.md). All 2,706 tests pass with that, those of the recovery
+on SQLite, on PostgreSQL and with faster reading. This is simulated only, and the last corrections had no further review. **Each review so far has found something.**
 
 Limits of this record, besides those of record 8:
 

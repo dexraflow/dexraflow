@@ -33,6 +33,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A key given to the HubSpot, n8n, lemlist or Slack connector is now removed from errors and logs, not only one that is in the environment.
 - A lab that recovers one failed workflow in HubSpot, lemlist and Slack at once: `examples/recovery-lab/three_lab.py`.
   It ran on one test account of each: [record 6](docs/recovery/validation.md). Dexraflow itself did not change for it.
 - `dexraflow recovery` (experimental) can add a lead to a lemlist campaign that a workflow did not add.

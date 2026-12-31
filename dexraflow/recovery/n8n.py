@@ -292,7 +292,7 @@ def _taken(links: dict[str, list[list[str]]], runs: dict) -> dict[tuple[str, int
 Ways = dict[str, dict[str, frozenset[str]]]
 
 
-def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: dict, steps: dict[str, Step]) -> tuple[Ways, Ways]:
+def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: dict, steps: dict[str, Step], stopped: bool = False) -> tuple[Ways, Ways]:
     """step -> the steps that the workflow went to instead of it, because something failed. Such a way can have made the task, or sent the
     message, in other words than the policy says. It begins at an error output, or at one output of an IF behind a failure.
 
@@ -300,7 +300,7 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
 
     And step -> the steps of which that is not known, for a person to look at: beside it, or behind a node that may have let only failures through."""
     failed = [n for n, s in steps.items() if n in nodes and s.state != REPORTED_SUCCESS]
-    if not failed:
+    if not failed and not stopped:                  # `stopped`: it did not end well, perhaps because of another lead
         return {}, {}
     taken = _taken(links, runs)
     for loop in [n for n, node in nodes.items() if _kind(node) == "splitInBatches" and len(runs.get(n) or ()) == 1]:
@@ -374,7 +374,11 @@ def _instead(nodes: dict[str, dict], links: dict[str, list[list[str]]], runs: di
         surely = reached(next_to(f, gave), {x: to for x, to in gave.items() if x[0] not in may_drop}) if may_drop & behind[f] else behind[f]
         surely = surely - {n for b, on in doubtful.items() if b == f or b in behind[f] for n in on}
         beside[f] = {n: made for n, made in can.items() if n != f and n not in led and n not in surely and n not in out.get(f, {})}
-    leads = {n: _behind(links, [x for w in links.get(n, []) for x in w]) for n in can}
+    ends = {n: 0 if (node.get("typeVersion") or 3) >= 3 else 1 for n, node in nodes.items() if _kind(node) == "splitInBatches"}
+    leads = {}                                      # what each stands in front of. What led to it comes again in the next round only, but a loop also ends
+    for n in can:
+        led = reached(got.get((n, 0), []), got)
+        leads[n] = _behind({a: [w for o, w in enumerate(ways) if a not in led or o == ends.get(a)] for a, ways in links.items()}, [x for w in links.get(n, []) for x in w])
     for s in nodes.keys() - steps.keys():
         beside[s] = {n: made for n, made in can.items() if s not in leads[n] and n not in out.get(s, {})}
     return out, {s: ways for s, ways in beside.items() if ways}
@@ -384,10 +388,12 @@ def _may_drop(node: dict) -> bool:
     """Can it hand on some of its items only, without being drawn as a branch? n8n's record of one lead does not tell."""
     kind, own = _kind(node), str(node.get("type", "")).lower()
     if not kind:
-        return "langchain" not in own or own.rpartition(".")[2] in ("code", "textclassifier", "sentimentanalysis", "guardrails")
+        last = own.rpartition(".")[2]
+        return "langchain" not in own or last in ("code", "textclassifier", "sentimentanalysis", "guardrails") or last.startswith("vectorstore") and _parameters(node).get("mode") == "load"
     if kind in ("if", "filter", "splitInBatches", "stopAndError"):      # drawn as a branch, so the record tells
         return False
-    return kind in _BRANCHES or not _passes_on({**node, "onError": ""})     # a Switch hands on nothing when no rule fits, a lookup when it finds nothing
+    # n8n adds the empty item of "always output data" only when no lead at all had a result.
+    return kind in _BRANCHES or not _passes_on({**node, "onError": "", "alwaysOutputData": False})     # a Switch hands on nothing when no rule fits, a lookup when it finds nothing
 
 
 def _leads(links: dict[str, list[list[str]]], start: str, end: str) -> bool:
@@ -607,7 +613,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
-        ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps)
+        ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
         ex.on_error = status in ("error", "crashed") and bool(settings.get("errorWorkflow"))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True

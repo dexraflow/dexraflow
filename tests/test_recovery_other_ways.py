@@ -177,7 +177,7 @@ def a_switch_in_the_loop(s):
                                    drops("merge", {"mode": "combine"}), drops("removeDuplicates"), drops("limit"), drops("splitOut"), drops("executeWorkflow"), drops(AI + "code"),
                                    drops("n8n-nodes-other.keepFailed"), drops("dataTable", {"operation": "rowNotExists"}), drops("postgres", {"operation": "executeQuery", "query": "select 1"}),
                                    drops("googleSheets", {"operation": "read"}), drops("httpRequest", {"method": "GET", "url": "https://x.example.com/failed"}),
-                                   drops("hubspot", {"resource": "contact", "operation": "search"}), drops("airtable", {"operation": "search"}), drops(AI + "guardrails"),
+                                   drops("hubspot", {"resource": "contact", "operation": "search"}), drops("airtable", {"operation": "search"}), drops(AI + "guardrails"), drops(AI + "vectorStoreQdrant", {"mode": "load"}),
                                    a_switch_with_two_rules], ids=lambda x: x.__name__)
 def test_a_step_that_may_have_made_it_is_named(tmp_path, build, lead):
     """n8n's record does not tell whether that was instead of the step. So the plan says where a person has to look."""
@@ -354,3 +354,63 @@ def test_a_record_that_does_not_say_where_it_came_from(tmp_path, source):
     raw["data"]["resultData"]["runData"]["Fallback"][0]["source"] = source
     e = normalize(raw, "n8n.example.com", one=True)
     assert e.readable and (source not in ([], [None], [{}]) or set(e.instead[TASK_STEP]) == {"Fallback"})
+
+
+@pytest.mark.parametrize("lead", [1, 2])
+@pytest.mark.parametrize("kind, parameters", [("code", {}), ("executeWorkflow", {}), ("splitOut", {}), ("googleSheets", {"operation": "read"})])
+def test_always_output_data_does_not_hide_a_step_that_may_have_made_it(tmp_path, kind, parameters, lead):
+    """n8n adds the empty item only when no lead at all had a result, so in a batch the node still keeps back who is fine."""
+    def build(s):
+        line(s, "Only failed", "Fallback").node("Only failed", kind, failures, parameters, alwaysOutputData=True)
+    f, = tasks(qualification(tmp_path, build, ON, bad=(lead,)), lead)
+    assert f.recoverable and any(e.startswith("please check: 'Fallback' ran for this lead too") for e in f.evidence)
+
+
+@pytest.mark.parametrize("several", [True, False])
+def test_in_a_loop_too_a_side_branch_is_named_for_a_step_that_did_not_run(tmp_path, several):
+    def build(s):
+        in_a_loop(s, "Loop").node("None yet?", "if").link(NEW, "None yet?", "Fallback", "Loop").link("None yet?", "Loop", out=1)
+        s.links[NEW]["main"][0].reverse()
+        s.does[OWNER] = lambda i, item: REFUSES
+    for f in tasks(qualification(tmp_path, build, on="", bad=(), several=several)):
+        assert f.recoverable and any("'Fallback' ran for this lead too" in e for e in f.evidence)
+
+
+@pytest.mark.parametrize("rounds", [0, 1, 2])
+@pytest.mark.parametrize("shape", ["asks again", "one round for each", "in the round"])
+def test_what_runs_in_front_of_a_step_that_did_not_run_is_not_named(tmp_path, shape, rounds):
+    def build(s):
+        asked = []
+        s.node("Enrich", "executeWorkflow").does[OWNER] = lambda i, item: REFUSES
+        if shape == "asks again":
+            s.node("Ready?", "if", lambda i, item: (0 if len(asked) >= rounds else asked.append(1) or 1, item)).node("Wait", "wait", None, {"amount": 1, "unit": "minutes"})
+            s.link("Score lead", "Enrich", "Ready?", *STEPS).link("Ready?", "Wait", out=1).link("Wait", "Enrich")
+        else:
+            s.node("Loop", "splitInBatches").link("Score lead", "Loop").link("Loop", "Enrich", out=1).link("Enrich", *(["Loop"] if shape == "one round for each" else STEPS))
+            s.link("Loop" if shape == "one round for each" else TASK_STEP, *(STEPS if shape == "one round for each" else ["Loop"]))
+    f, = tasks(qualification(tmp_path, build, on="", bad=(), several=False))
+    assert f.recoverable and not any("please check" in e for e in f.evidence)
+
+
+def test_a_side_branch_is_named_also_when_only_another_lead_failed(tmp_path):
+    """The partner is told about lead 2 only, and refuses. That stops the run for lead 1 too, for whom nothing failed."""
+    def build(s):
+        s.node("None yet?", "if").node("Hot?", "if", lambda i, item: (0 if i == 2 else 1, item)).node("Tell partner", "httpRequest", lambda i, item: REFUSES, HOOK)
+        s.link("Score lead", NEW, "None yet?", "Fallback").link(NEW, "Hot?", "Tell partner").link(*STEPS)
+    w = qualification(tmp_path, build, on="", bad=())
+    for lead in (1, 2):
+        f, = tasks(w, lead)
+        assert len(w.tasks_of(1000 + lead)) == 1 and f.recoverable and any("'Fallback' ran for this lead too" in e for e in f.evidence)
+
+
+@pytest.mark.parametrize("several", [True, False])
+@pytest.mark.parametrize("refusals", [1, 2])
+def test_a_step_that_was_tried_again_is_left_to_a_person_with_the_right_reason(tmp_path, refusals, several):
+    lead = 2 if several else 1
+
+    def build(s):
+        tries, makes = [], s.does[TASK_STEP]
+        s.does[TASK_STEP] = lambda i, item: (1, {"error": "HTTP 429"}) if i == lead and len(tries) < refusals and not tries.append(1) else makes(i, item)
+        line(s).node("Wait", "wait", None, {"amount": 1, "unit": "minutes"}).link(TASK_STEP, "Wait", out=1).link("Wait", TASK_STEP)
+    f, = tasks(qualification(tmp_path, build, bad=(), several=several), lead)
+    assert not f.recoverable and f.human_required and f.verification == UNKNOWN and f"ran {refusals + 1} times" in f.reason

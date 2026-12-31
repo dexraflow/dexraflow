@@ -230,7 +230,9 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             out.findings.append(finding(kind, UNKNOWN, f"this version of the workflow has no step named {step.name!r}", c.UNSUPPORTED))
             continue
         if step.batch:
-            out.findings.append(finding(kind, UNKNOWN, f"the step {step.name!r} handled several items. A partly finished batch needs a person", c.UNSUPPORTED))
+            again = step.runs > 1 and not step.several and len(step.items) <= step.runs         # one item that came back, as in a loop that tries again
+            why = f"the step {step.name!r} ran {step.runs} times, as in a loop that tries again. A person has to look" if again else f"the step {step.name!r} handled several items. A partly finished batch needs a person"
+            out.findings.append(finding(kind, UNKNOWN, why, c.UNSUPPORTED))
             continue
         try:
             expected = expected_of(kind, policy, execution)

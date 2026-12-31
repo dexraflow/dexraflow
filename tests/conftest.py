@@ -74,3 +74,13 @@ def clean_settings(monkeypatch, tmp_path_factory):
 @pytest.fixture
 def world(tmp_path):
     return World(tmp_path)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A test of the console in a real browser that fails leaves behind what could be seen then, and says where."""
+    report = yield
+    look = sys.modules.get("browser_evidence")
+    if look and report.failed and "tab" in item.fixturenames:
+        report.sections.append(("evidence", f"What the browser and the server showed is in {look.tried(lambda: look.keep(item.nodeid, report.when, item.funcargs['tmp_path']))}"))
+    return report

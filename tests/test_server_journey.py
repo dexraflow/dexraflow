@@ -20,6 +20,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 if not os.environ.get("DEXRAFLOW_REQUIRE_BROWSER"):
     pytest.importorskip("playwright")
+import browser_evidence  # noqa: E402
 import hubspot_world as H  # noqa: E402
 import requests  # noqa: E402
 import test_server_console as TC  # noqa: E402
@@ -114,7 +115,8 @@ class Hosted(H.HubSpotWorld):
         t = threading.Thread(target=run, daemon=True)
         t.start()
         try:
-            yield
+            with browser_evidence.before_it_ends(self):
+                yield
         finally:
             over.set()
             t.join(20)
@@ -210,19 +212,12 @@ def w(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def tab(browser, w):
-    made = []
-
-    def new(name="", **more):
-        made.append(Tab(browser, w, name, **more))
-        return made[-1]
-    yield new
-    try:
-        for t in made:
-            t.good()
-    finally:
-        for t in made:
-            t.context.close()
+def tab(browser, w, request, tmp_path):
+    with browser_evidence.closed(request.node.nodeid, tmp_path) as made:
+        def new(name="", **more):
+            made.append(Tab(browser, w, name, **more))
+            return made[-1]
+        yield new
 
 
 def section(t, name):

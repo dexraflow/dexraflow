@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from typing import Annotated, Any
 
+import browser_evidence
 import uvicorn
 from fastapi import Depends, FastAPI, Request
 from server_world import ISSUER, ServerWorld
@@ -69,7 +70,8 @@ class Served(ServerWorld):
         t = threading.Thread(target=run, daemon=True)
         t.start()
         try:
-            yield
+            with browser_evidence.before_it_ends(self):
+                yield
         finally:
             over.set()
             t.join(20)

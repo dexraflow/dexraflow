@@ -12,6 +12,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 if not os.environ.get("DEXRAFLOW_REQUIRE_BROWSER"):
     pytest.importorskip("playwright")
+import browser_evidence  # noqa: E402
 from batch_world import contact, lead  # noqa: E402
 from console_world import Served  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
@@ -74,6 +75,7 @@ class Tab:
         self.page.on("pageerror", lambda e: self.said.append(f"error in the page: {e}"))
         self.page.on("dialog", lambda d: (self.said.append(f"dialog: {d.message}"), d.dismiss()))
         self.page.on("request", lambda r: self.sent.append(r))
+        browser_evidence.watch(self)
 
     def open(self, where=""):
         """The page, when it has its answer."""
@@ -117,20 +119,13 @@ class Tab:
 
 
 @pytest.fixture
-def tab(browser, w):
+def tab(browser, w, request, tmp_path):
     """Give a browser to somebody. At the end of the test each is looked through."""
-    made = []
-
-    def new(who=None, **more):
-        made.append(Tab(browser, w, who, **more))
-        return made[-1]
-    yield new
-    try:
-        for t in made:
-            t.good()
-    finally:
-        for t in made:
-            t.context.close()
+    with browser_evidence.closed(request.node.nodeid, tmp_path) as made:
+        def new(who=None, **more):
+            made.append(Tab(browser, w, who, **more))
+            return made[-1]
+        yield new
 
 
 def words(place):

@@ -74,6 +74,7 @@ class Setup:
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
+    beat: Callable[[], None] = lambda: None        # called between two steps of the work, so that somebody can see when it hangs (`health.py`)
 
 
 class Interrupted(DexraflowError):
@@ -121,7 +122,7 @@ class Run:
         self.setup, self.tenant, self.job, self.lease, self.store = setup, tenant, job, lease, store
         self.ledger = NotifyingLedger(self.connect, setup.clock, (job["id"], lease.number))
         self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock)
-        self.ledger.before_sending = self.approvals.used      # type: ignore[method-assign]
+        self.ledger.before_sending = lambda plan: (setup.beat(), self.approvals.used(plan))[1]      # type: ignore[method-assign]
         self.service = RecoveryService(self.engine)
         self.reach: tuple | None = None         # where it may write, as it was when the connections were made
         self.over: DexraflowError | None = None
@@ -217,6 +218,7 @@ class Run:
 
     def stop(self) -> str:
         """Asked before each lead. It asks the database, so that a stop counts at once."""
+        self.setup.beat()
         answered = self.lease.renew() or self.lease.renew()        # the second time over a new connection
         if why := self.lease.stop():
             return why
@@ -516,6 +518,7 @@ def once(setup: Setup) -> int:
 
 def serve(setup: Setup, pause: float = 2.0) -> None:
     while not setup.ending.is_set():
+        setup.beat()
         try:
             if once(setup):
                 continue

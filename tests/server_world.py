@@ -60,11 +60,13 @@ class Person:
 
 
 class ServerWorld:
-    def __init__(self, tmp_path, local=False, **settings):
-        self.pg, self.folder = Server(), tmp_path / "server"
+    def __init__(self, tmp_path, local=False, environment="local", **settings):
+        """With `environment="production"` it writes nothing until `qualified()` was called."""
+        self.pg, self.folder = Server(environment), tmp_path / "server"
         self.folder.mkdir()
         make_key(self.folder)
         self.journal, self.approvers = self.folder / "journal", self.folder / "approvers.json"
+        self.record = self.folder / "qualification.json"
         self.journal.touch()
         self.approvers.write_text("{}")
         about = db.about(self.pg.owner, self.pg.schema)
@@ -72,7 +74,7 @@ class ServerWorld:
         introduce(Journal(self.journal), about, fingerprint((self.folder / "worker.pub").read_bytes()), "a test")
         self.admin, self.gtm, self.n = Admin(self.pg.owner, self.pg.schema), {}, 0
         self.settings = Settings(self.pg.api, Sealer((self.folder / "worker.pub").read_bytes()), Journal(self.journal, lambda: self.now()), Logins(ISSUER, AUDIENCE, lambda token: LOGIN_KEY.public_key()), "cli",
-                                 self.pg.schema, local=local, server=self.identity, clock=lambda: self.now(), **settings)
+                                 self.pg.schema, local=local, server=self.identity, clock=lambda: self.now(), record=self.record, **settings)
         self.client = TestClient(create(self.settings), raise_server_exceptions=False)
         self.setup = self.worker()
         self.tmp = tmp_path
@@ -83,6 +85,12 @@ class ServerWorld:
                             "WORKER_PUB": self.folder / "worker.pub", "STAFF": "Kim Keeper", **more}.items():
             monkeypatch.setenv(f"DEXRAFLOW_{name}", str(value))
 
+    def qualified(self, change=lambda said: None):
+        """The record that all fifteen requirements were shown on this server. `change` can spoil it."""
+        said = {"server": self.identity[0], "requirements": {f"S{n}": {"on": "2026-11-20", "by": "Kim Keeper", "evidence": f"the made-up report {n}"} for n in range(1, 16)}}
+        text = change(said)
+        self.record.write_text(text if isinstance(text, str) else json.dumps(said))
+
     def guard(self):
         return Guard(self.pg.worker, self.pg.schema, Journal(self.journal), fingerprint((self.folder / "worker.pub").read_bytes()), self.identity[1])
 
@@ -92,7 +100,7 @@ class ServerWorld:
     def worker(self, **more):
         """Another worker, with its own settings and view of the journal."""
         return W.Setup(self.pg.worker, self.approvers, Journal(self.journal, lambda: self.now()), Opener((self.folder / "worker.key").read_bytes()), self.pg.schema, services=self.services, local=True,
-                       clock=lambda: self.now(), server=self.identity, **more)
+                       clock=lambda: self.now(), server=self.identity, **{"record": self.record, **more})
 
     def services(self, tenant, keys, writes, store):
         """The made-up tools of this customer, behind the same lists as the real ones."""

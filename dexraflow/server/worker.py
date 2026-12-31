@@ -21,11 +21,12 @@ import psycopg2
 from .. import http
 from ..errors import CATALOG, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
-from ..recovery.engine import RecoveryEngine
+from ..recovery.engine import NotSent, RecoveryEngine
 from ..recovery.model import COMPLETE
 from ..recovery.service import APPLY as WRITE
-from ..recovery.service import STORED, RecoveryService, as_json, batch_id, plan_id, within
+from ..recovery.service import LOOK, STORED, RecoveryService, as_json, batch_id, name, plan_id, within
 from ..util import utcnow
+from . import qualification
 from .approvals import Approvals
 from .auth import ADMIN, APPROVER, OPERATOR
 from .capabilities import HOSTED, LOCAL, account_of, for_others, permitted
@@ -50,6 +51,7 @@ SILENT = "the database did not say whether somebody stopped it"
 GONE = str(LeaseLost())
 HELD = "nothing is done on this server until its operator looked at it"
 LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE, HELD)         # the job is given back, and goes on with what counts then
+LOCKED = f"{qualification.NOT_YET[0].lower()}{qualification.NOT_YET[1:]}"          # what is approved stays so until its approval ends. The job is over: nobody knows when this changes
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
 MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
@@ -77,6 +79,7 @@ class Setup:
     clock: Callable[[], datetime] = utcnow
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
     server: tuple[str, str] = ("", "")  # its number and environment. Only approvals that were signed for it count
+    record: Any = None                  # that the security requirements were shown on this server: a file, or one in S3. Without it a server for customers writes nothing (`qualification.py`)
     guard: Any = None                   # `restore.Guard`: is the database the right one, and not one that was put back?
     ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
     beat: Callable[[], None] = lambda: None        # called between two steps of the work, so that somebody can see when it hangs (`health.py`)
@@ -127,7 +130,7 @@ class Run:
         self.setup, self.tenant, self.job, self.lease, self.store = setup, tenant, job, lease, store
         self.ledger = NotifyingLedger(self.connect, setup.clock, (job["id"], lease.number))
         self.approvals = Approvals(setup.approvers, setup.journal, tenant, f"{job['id']}:{lease.number}:{uuid.uuid4().hex}", setup.clock, setup.server)
-        self.ledger.before_sending = lambda plan: (setup.beat(), self.approvals.used(plan))[1]      # type: ignore[method-assign]
+        self.ledger.before_sending = self.before_sending      # type: ignore[method-assign]
         self.service = RecoveryService(self.engine)
         self.reach: tuple | None = None         # where it may write, as it was when the connections were made
         self.over: DexraflowError | None = None
@@ -143,9 +146,33 @@ class Run:
         if self.tokens:
             self.tokens.close()
 
+    def locked(self) -> str:
+        """Why this server writes nothing, in words for the customer, or "". Read each time, and neither the API nor the database is asked: the worker's own settings
+        say which server it is, and where the record of its security requirements lies."""
+        found = qualification.look(self.setup.record, self.setup.server, self.setup.clock)
+        if found.why:
+            log.warning("job %s of customer %s writes nothing: %s", self.job["id"], self.tenant, found.why)
+        return qualification.UNREADABLE if found.unread else LOCKED if found.why else ""
+
+    def may_write(self) -> None:
+        if why := self.locked():
+            raise DexraflowError("DX502", why[0].upper() + why[1:], "Nothing was written.", "Try again.", reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
+
+    def before_sending(self, plan: int) -> None:
+        self.setup.beat()
+        if why := self.locked():                # before the approval is noted as used: it stays good
+            raise NotSent(why)
+        self.approvals.used(plan)
+
+    def still(self, plan: int) -> str:
+        self.may_write()                        # and in the last moment, together with the approval
+        return self.approvals.still(plan)
+
     def opened(self, service: str, c: Stored, writes: bool = False) -> dict[str, Any]:
         """The secrets of a connection, after everything that can be known about it without asking anybody. The API looked at the address too, but the worker
         does not rely on that: it is the one that would send a customer's leads there."""
+        if writes:
+            self.may_write()
         if not permitted(self.setup.only, service, c.address):
             raise DexraflowError("DX102", f"This server may not use the {service} account {c.address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
         secrets: dict[str, Any] = self.setup.opener.open(self.tenant, service, c.address, c.sealed)
@@ -191,11 +218,12 @@ class Run:
         return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.approvals.still, "start": self.store.start, **self.setup.engine}
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
         if use == WRITE:
+            self.may_write()
             self.reach = self.store.reach()
         rows = {service: c for service, c in self.store.sealed().items() if service in (LOCAL if self.setup.local else HOSTED)}
         for service, name in (("n8n", "n8n"), ("hubspot", "HubSpot")):
@@ -237,6 +265,8 @@ class Run:
             return PAUSE
         if self.reach is not None and self.reach != self.store.reach():
             return CHANGED
+        if self.job["kind"] == APPLY and (why := self.locked()):        # no other job writes
+            return why
         if self.job["kind"] == DETECT and not self.current():
             return "the policy was changed or switched off"
         return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"], NEEDS.get(self.job["kind"], "")) else "whoever started it was turned off, or lost the role for it"
@@ -403,10 +433,12 @@ class Run:
         if self.setup.guard and self.setup.guard.mark():        # now, not a minute ago. And a backup from before this job is known as one
             return self.later(HELD, self.job["result"] or {"target": target})
         enough = rb is not None and self.ledger.in_a_row() >= MOST_BAD
-        if stopped or looks or enough:           # only what was interrupted, and that only reads
+        if stopped or looks or enough:           # only what was interrupted, and that only reads: also when this server may not write (any more)
             for n in ids:
                 if self.ledger.plan(n)["status"] == L.APPLYING:
-                    problems += self._one(n, by)
+                    problems += self._one(n, by, LOOK)
+            if stopped == qualification.UNREADABLE:
+                return self.later(stopped, self.job["result"] or {"target": target})
             stopped = stopped or (self.job["result"] or {}).get("stopped", "")
             if enough and not stopped and any(self.ledger.plan(n)["status"] == L.APPROVED for n in ids):
                 stopped = f"{MOST_BAD} leads in a row failed or were interrupted, or their end could not be noted, so no further one was begun"
@@ -420,7 +452,7 @@ class Run:
             stopped = problems[0]["why"] if silent else ""
         if self.lease.lost:
             raise LeaseLost()
-        if stopped in LATER or stopped and silent:       # another worker, or this one later, goes on with the leads that are left
+        if stopped in (*LATER, qualification.UNREADABLE) or stopped and silent:       # another worker, or this one later, goes on with the leads that are left
             return self.later(stopped, {"target": target})
         result = {"target": target, "stopped": mask(stopped, emails=True)[:300], "problems": problems, "looks": looks + 1}
         plans = [self.ledger.plan(n) for n in ids]
@@ -434,9 +466,10 @@ class Run:
         except DexraflowError:
             return 5
 
-    def _one(self, n: int, by: str) -> list[dict]:
+    def _one(self, n: int, by: str, use: str = WRITE) -> list[dict]:
+        """With LOOK its connections cannot write."""
         try:
-            self.service.apply(n, by)
+            self.service.engine(use).apply(n, name(by))
             return []
         except Exception as e:                  # noqa: BLE001  one lead must not end the others
             if getattr(e, "reason", "") == LEASE_LOST or isinstance(e, (psycopg2.Error, Interrupted)):

@@ -26,8 +26,8 @@ import psycopg2
 
 from .. import approval
 from ..errors import DexraflowError, mask
-from . import audit_copy, db, health
-from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, SERVER, STAFF
+from . import audit_copy, db, health, qualification
+from .approvals import CUSTOMER_REMOVED, FORBIDDEN, FOUR_EYES, KEY_OFF, LISTED, PAUSED, PERSON_OFF, RELEASED, REMOVED, RESTORED, SERVER, STAFF
 from .approvals import ROLES as TAKEN
 from .auth import ADMIN, APPROVER, FOR_KEYS, OPERATOR, VIEWER, new_key
 from .journal_s3 import S3File, open_file, open_journal, slowly
@@ -389,7 +389,7 @@ def _aloud(text: str) -> None:
 SERVICES = ("n8n", "hubspot", "lemlist", "slack")
 LOGIN_LEFT = ("Dexraflow's login at HubSpot was not withdrawn. It works, like every earlier one that was replaced, until somebody removes Dexraflow in that HubSpot account, "
               "under Settings, Integrations, Connected apps.")
-WITH = {"purge": "WORKER", "reseal": "WORKER", "forget": "WORKER", "daily": "WORKER", "audit-check": "AUDIT"}      # everything else needs the owner of the tables. What runs each day must not
+WITH = {"purge": "WORKER", "reseal": "WORKER", "forget": "WORKER", "daily": "WORKER", "qualification": "WORKER", "audit-check": "AUDIT"}      # everything else needs the owner of the tables. What runs each day must not
 ALONE = ("init", "upgrade", "restored", "checked")         # these are for a server that is not, or not yet, as it should be
 
 
@@ -451,6 +451,8 @@ def main(argv: list[str] | None = None, out: Callable[[str], None] = print) -> i
     command("remove-customer", "delete a customer and everything of theirs", "customer").add_argument("--yes-delete", required=True, metavar="NAME", help="the customer's name, letter by letter")
     command("restored", "after the database was put back: repeat what the journal knows, and hold everything")
     command("checked", "end that. Every customer is still paused, and goes on with `resume`")
+    command("qualification", "which of the fifteen security requirements are recorded as shown on this server. Until all are, a server for customers writes nothing. Ends with 0 only then").add_argument(
+        "--template", action="store_true", help="print an empty record for this server, to be filled in")
     c = command("api", "run the API")
     c.add_argument("--port", type=int, default=8710)
     c.add_argument("--local", action="store_true", help="for one customer on this computer")
@@ -488,7 +490,7 @@ def _run(a: argparse.Namespace, out: Callable[[str], None]) -> int:
     if a.what not in ALONE and (why := guard.look(held=False)):      # what is done to the wrong database, or to one that was put back, would be lost or worse
         raise DexraflowError("DX502", why, "Nothing was done.", "After an exchange of the worker's key, DEXRAFLOW_WORKER_PUB names the new one here too." if "worker's key" in why else "", reason="held")
     code = _alone(a, out, owner, schema, environment, journal, admin) if a.what in ALONE else _do(a, out, schema, journal, admin)
-    if a.what not in (*ALONE, "audit-check"):
+    if a.what not in (*ALONE, "audit-check", "qualification"):
         try:
             guard.mark()                        # a backup from before this act is known as one from now on. While everything is held it stays as it is
         except DexraflowError as e:
@@ -555,6 +557,8 @@ def _alone(a: argparse.Namespace, out: Callable[[str], None], owner: str, schema
     else:
         checked(owner, schema, journal, admin.who)
         out("People can log in again. Every customer is still paused. For each: dexraflow-server resume CUSTOMER")
+        if environment not in qualification.WITHOUT:
+            out("It is still the same server, so the record of its security requirements counts again from now on. Before the first `resume`, look whether each one still holds for this database: dexraflow-server qualification")
     return 0
 
 
@@ -565,7 +569,22 @@ def _copied() -> Callable[[int], int] | None:
     return lambda tenant: audit_copy.last_number(store, tenant)
 
 
+def _qualification(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal: Any) -> int:
+    about, record = db.about(_need("DEXRAFLOW_WORKER_DSN"), schema), qualification.named()
+    server = (about["server"], about["environment"])
+    if server[1] in qualification.WITHOUT:
+        raise DexraflowError("DX102", f"This is a {server[1]} server, and only a server for customers has a record", "A test server writes only to the accounts in DEXRAFLOW_TEST_ACCOUNTS.", "Run this with the settings of the server for customers.")
+    if a.template:
+        out(qualification.template(server[0]))
+        return 0
+    found = qualification.look(record, server)
+    out("\n".join(qualification.report(found, server, max((e["at"][:10] for e in journal.entries(0) if e["what"] == RESTORED), default=""), about["hold"])))
+    return 1 if found.why else 0
+
+
 def _do(a: argparse.Namespace, out: Callable[[str], None], schema: str, journal: Any, admin: Admin) -> int:
+    if a.what == "qualification":
+        return _qualification(a, out, schema, journal)
     if a.what == "approver":
         if bool(a.signing_key) == a.remove:
             raise DexraflowError("DX602", "Give --signing-key, or --remove")

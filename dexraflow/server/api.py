@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import psycopg2
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -45,6 +45,7 @@ from .ledger import PostgresLedger
 from .store import Store
 from .vault import Sealer
 from .views import batch_view, leads_view, plan_view
+from .web import FOR_PEOPLE, SENDER, SENDERS, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
 BODY, POLICY = 256 * 1024, 64 * 1024     # bytes
@@ -70,6 +71,8 @@ class Settings:
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
     a_minute: int = A_MINUTE
+    sender_a_minute: int = SENDER       # of one sender without a login that is known, and of all of them together
+    senders_a_minute: int = SENDERS
     clock: Callable[[], datetime] = utcnow
     at_once: int = AT_ONCE
     slowest: float = SLOWEST
@@ -87,7 +90,6 @@ class Settings:
                 return 60 / self.a_minute
             self._seen[tenant] = [level + cost, now]
         return 0
-
 
     @contextmanager
     def turn(self, tenant: int) -> Iterator[None]:
@@ -170,6 +172,10 @@ class Desk:
         return job
 
 
+def too_often() -> DexraflowError:
+    return DexraflowError("DX401", "Too many requests to Dexraflow", fix="Wait a moment.", reason="too_many_requests")
+
+
 def not_there() -> DexraflowError:
     return DexraflowError("DX602", "There is no such thing in this project", fix="Check the number.", reason="not_found")
 
@@ -185,13 +191,15 @@ def status_of(e: Any) -> int:
     return by_reason.get(e.reason) or (409 if e.code in ("DX303", "DX503") or e.reason in REASONS else 503 if e.code in ("DX502", "DX401") else 422 if e.code in ("DX602", "DX102") else 500)
 
 
-def problem(e: Any, request: Request) -> JSONResponse:
+def problem(e: Any, request: Request) -> Response:
     from ..errors import CATALOG
     status = status_of(e)
     out: dict[str, Any] = {"type": ABOUT + e.code, "title": CATALOG[e.code][1] if e.code in CATALOG else "Error", "status": status, "code": e.code, "reason": getattr(e, "reason", ""), "detail": mask(e)[:600],
                            "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (408, 429, 503), "request_id": request.state.id}
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
+    if request.url.path in FOR_PEOPLE and "text/html" in request.headers.get("accept", ""):
+        return page(out, status)
     return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
 
 
@@ -206,6 +214,7 @@ class Parts:
     job_view: Callable[[Desk, dict], dict]
     needed: Callable[[str | None], str]
     open_plans: Callable[[Desk, str], list[dict]]       # of a policy
+    door: Door                                  # the limits for whoever is not known yet
 
 
 def target_of(word: str) -> str:
@@ -227,23 +236,45 @@ async def whole(request: Request) -> bytes:
 def create(settings: Settings) -> FastAPI:
     app = FastAPI(title="Dexraflow", version="1", description="Finds what a workflow left undone, proposes the exact correction, and carries it out after a person approved it.",
                   default_response_class=Plain, docs_url=None, redoc_url=None, openapi_url="/v1/openapi.json")
-    auth = Auth(settings.dsn, settings.schema, settings.logins)
+    auth, door = Auth(settings.dsn, settings.schema, settings.logins, origin_of(settings.public_url, settings.local) if settings.console else ""), Door(settings.sender_a_minute, settings.senders_a_minute)
     flows: dict[str, str] = {}                  # a policy's digest -> its workflow, so that an event reads each policy once
+
+    async def ready(request: Request, call: Any, wait: Door | None = None) -> Any:
+        """Read the request, and answer it. A stranger waits for a turn in between, when nothing has to be read any more."""
+        try:                                    # counted while it is read: the length that is announced can be a lie
+            request._body = await asyncio.wait_for(whole(request), settings.slowest)
+        except asyncio.TimeoutError:
+            raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
+        except ClientDisconnect:                # nobody is there to read an answer, and anybody can do it: no line in the log
+            raise DexraflowError("DX602", "The request ended before it was whole", reason="not_received") from None
+        if wait:
+            await wait.turn()
+        try:
+            if why := await run_in_threadpool(settings.ready):
+                raise DexraflowError("DX502", why, fix="Whoever runs this server has to look at it first.", reason="held")
+            return await call(request)
+        finally:
+            if wait:
+                wait.done()
 
     @app.middleware("http")
     async def around(request: Request, call: Any) -> Any:
-        request.state.id = f"req_{uuid.uuid4().hex[:16]}"
-        try:                                    # counted while it is read: the length that is announced can be a lie
-            try:
-                body = await asyncio.wait_for(whole(request), settings.slowest)        # nobody is known yet, so no other limit counts
-            except asyncio.TimeoutError:
-                raise DexraflowError("DX602", "The request did not arrive in time", fix="Send it again.", reason="not_received") from None
-            except ClientDisconnect:            # nobody is there to read an answer, and anybody can do it: no line in the log
-                raise DexraflowError("DX602", "The request ended before it was whole", reason="not_received") from None
-            request._body = body
-            if request.url.path != "/healthz" and (why := await run_in_threadpool(settings.ready)):      # that one only says that the program runs
-                raise DexraflowError("DX502", why, fix="Whoever runs this server has to look at it first.", reason="held")
-            answer = await call(request)
+        request.state.id, request.state.refused, request.state.counted, who = f"req_{uuid.uuid4().hex[:16]}", False, False, sender(request, settings.proxies)
+        request.state.sender = who
+        try:
+            if request.url.path == "/healthz":              # it only says that the program runs, so it neither waits nor reads what was sent
+                request._body = b""
+                answer = await call(request)
+            elif tenant := auth.known(request):             # let in lately: this counts for the customer, before the database is asked
+                if settings.too_many(tenant):
+                    raise too_often()
+                request.state.counted = True
+                answer = await ready(request, call)
+            else:
+                with door.guest(who):
+                    answer = await ready(request, call, door)
+            if request.state.refused:                       # a login that was not one had the database asked for nothing
+                door.charge(who, WRONG - 1)
         except DexraflowError as e:
             answer = problem(e, request)
         except psycopg2.Error as e:
@@ -258,16 +289,16 @@ def create(settings: Settings) -> FastAPI:
 
     @app.exception_handler(DexraflowError)
     @app.exception_handler(policies.PolicyError)
-    async def known(request: Request, e: Any) -> JSONResponse:
+    async def known(request: Request, e: Any) -> Response:
         return problem(e, request)
 
     @app.exception_handler(RequestValidationError)
-    async def unreadable(request: Request, e: RequestValidationError) -> JSONResponse:      # without the value that was sent
+    async def unreadable(request: Request, e: RequestValidationError) -> Response:      # without the value that was sent
         where = "; ".join(f"{'.'.join(str(x) for x in p['loc'][1:]) or 'the request'}: {p['msg']}" for p in e.errors()[:5])
         return problem(DexraflowError("DX602", f"The request cannot be read: {text(where, 400)}", reason="not_readable"), request)
 
     @app.exception_handler(HTTPException)
-    async def other(request: Request, e: HTTPException) -> JSONResponse:
+    async def other(request: Request, e: HTTPException) -> Response:
         return problem(not_there(), request)
 
     # ------------------------------------------------------------ who asks, and what they can reach
@@ -288,8 +319,8 @@ def create(settings: Settings) -> FastAPI:
     def allowed(role: str = "") -> Callable[..., Iterator[Desk]]:
         def who(request: Request) -> Iterator[Desk]:
             caller = auth.asks(request)
-            if settings.too_many(caller.tenant):
-                raise DexraflowError("DX401", "Too many requests to Dexraflow", fix="Wait a moment.", reason="too_many_requests")
+            if not request.state.counted and settings.too_many(caller.tenant):
+                raise too_often()
             if role:
                 caller.need(role)
             with settings.turn(caller.tenant), desk_for(caller) as desk:
@@ -367,6 +398,8 @@ def create(settings: Settings) -> FastAPI:
     def approve(desk: Approver, target: str, what: Approve) -> dict:
         """Approve exactly what was signed. The name comes from the login. The worker checks the signature again before each write."""
         found, who, now = there(desk, target_of(target)), desk.caller, settings.clock()
+        if who.session:                         # what a browser shows could be somebody else's page. The approver's own computer works out what is signed
+            raise DexraflowError("DX602", "A plan is approved on your own computer, not in the browser", fix=f"Run: dexraflow recovery approve {target} --remote", reason="not_from_here")
         said = approval.read(what.statement)
         until = parse_ts(said["until"])
         if said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
@@ -612,7 +645,7 @@ def create(settings: Settings) -> FastAPI:
         return {"connectors": [c for c in RECOVERY if settings.local or c["hosted"]]}
 
     from . import hubspot_login, projects, reads, web
-    parts = Parts(app, settings, auth, allowed, there, job_view, needed, open_plans)
+    parts = Parts(app, settings, auth, allowed, there, job_view, needed, open_plans, door)
     for module in (web, projects, hubspot_login, reads):
         module.add(parts)
     return app

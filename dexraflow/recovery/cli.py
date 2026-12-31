@@ -44,6 +44,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--policy", metavar="FILE", help="the recovery policy")
     p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
+    p.add_argument("--remote", action="store_true", help="approve: a plan of the server you are logged in to (`dexraflow login`), signed on this computer. In development")
+    p.add_argument("--signing-key", metavar="FILE", default="", help="approve --remote: the SSH key to sign with (default: the one in ~/.ssh)")
     p.add_argument("--reason", metavar="TEXT", help="why a plan is rejected or cancelled")
     p.add_argument("--dry-run", action="store_true", help="apply: check everything again and write nothing")
     p.add_argument("--max-leads", type=int, metavar="N", help="apply RB-ID: start at most this many leads now, the next run goes on from there")
@@ -93,6 +95,11 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     if a.action == "demo":
         from .demo import run_demo
         return run_demo(out=out, pace=not a.no_delay)
+    if a.remote or a.signing_key:
+        if a.action != "approve" or not a.remote or not a.target or a.confirm or a.by:
+            raise DexraflowError("DX602", "--remote is for `approve` with a plan or batch, without --by and --confirm", fix="dexraflow recovery approve RB-1 --remote")
+        from ..remote import approve
+        return approve(a.target, a.signing_key, out=out, ask=ask)
     if a.action == "validate":
         return cmd_validate(a.target or a.policy, a.json, out)
     if a.action == "inspect" and not a.policy:

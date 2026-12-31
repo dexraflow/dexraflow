@@ -16,8 +16,10 @@ import requests  # noqa: E402
 from batch_world import refused_in_front  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import LOGIN_KEY, Person, ServerWorld  # noqa: E402
+from test_server_client import Wire, person  # noqa: E402
 
-from dexraflow import http  # noqa: E402
+from dexraflow import http, remote  # noqa: E402
+from dexraflow.client import Dexraflow  # noqa: E402
 from dexraflow.errors import DexraflowError, hide, mask, own_secrets  # noqa: E402
 from dexraflow.recovery.model import digest  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
@@ -239,6 +241,28 @@ def test_a_note_that_does_not_fit_on_the_disk_leaves_nothing_behind(w, monkeypat
 
 
 # ------------------------------------------------------------ what the approver sees
+class Lies(Wire):
+    """A server in other hands: it changes what it sends about a batch or a plan."""
+
+    def __init__(self, world, change):
+        super().__init__(world)
+        self.change = change
+
+    def request(self, method, url, **kw):
+        r = super().request(method, url, **kw)
+        if method == "GET" and ("/batches/" in url or "/plans/" in url):
+            said = r.json()
+            self.change(said)
+            r.json = lambda: said
+        return r
+
+
+def looks(w, c, target, change=lambda b: None, answer="no"):
+    said = []
+    out = remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: answer, client=Dexraflow("https://dexraflow.test", token=c.approver.token(), session=Lies(w, change)), now=w.now)
+    return out, "\n".join(said)
+
+
 CLEAR = "\x1b[2J\x1b[3J\x1b[H\r\x9b2J\u202e\u2028\u3164"
 
 
@@ -251,6 +275,54 @@ def everywhere(b):
         b["batch"]["others"] = [{"lead": 9, "contact": CLEAR, "state": CLEAR, "why": CLEAR + "x" * 5000}] * 3000
     else:
         b["why"], b["approval"] = CLEAR, {"by": CLEAR, "at": CLEAR, "expires_at": CLEAR}
+
+
+@pytest.mark.parametrize("one", [False, True])
+def test_a_server_cannot_clear_the_screen_of_the_approver(w, one):
+    c, target = batch(w, 2)
+    if one:
+        target = f"RP-{c.ledger().plans()[0]['id']}"
+    _, seen = looks(w, c, target, everywhere)
+    assert not [x for x in seen if x != "\n" and not x.isprintable()] and "\u3164" not in seen and len(seen) < 60_000
+    end = seen[seen.index("What you sign, and nothing else"):]
+    assert "HubSpot contact 1001" in end or "HubSpot contact 1002" in end
+
+
+@pytest.mark.parametrize("change", [lambda b: b["batch"].update(counts={CLEAR: 1}), lambda b: b["batch"].update(counts={"complete": CLEAR}), lambda b: b.update(plans=[None]), lambda b: b["plans"][0].update(status=CLEAR),
+                                    lambda b: b["plans"][0]["body"].update(actions=5), lambda b: b.pop("batch"), lambda b: b["plans"].pop(), lambda b: b["plans"][0]["body"].update(purged=True)])
+def test_what_cannot_be_read_is_refused(w, change):
+    c, target = batch(w, 2)
+    with pytest.raises(DexraflowError) as e:
+        looks(w, c, target, change, answer=target)
+    assert e.value.code == "DX601" and "\x1b" not in str(e.value) and not c.approvals()
+
+
+def test_a_server_cannot_push_the_plan_out_of_the_window(w):
+    c, target = batch(w, 2)
+
+    def wide(b):
+        b["plans"][0]["body"]["workflow"]["lead"] = " " * 1_000_000 + "1"
+    with pytest.raises(DexraflowError):
+        looks(w, c, target, lambda b: b["plans"][0]["body"]["record"].update(id="x" * 1_000_000))
+    try:
+        assert len(looks(w, c, target, wide)[1]) < 60_000
+    except DexraflowError as e:
+        assert e.code == "DX601"
+
+
+@pytest.mark.parametrize("field, value", [("name", "Sandbox rehearsal"), ("workflow", "w"), ("execution", "1"), ("policy", "rehearsal_only")])
+def test_the_head_of_a_batch_has_to_fit_the_plans_that_are_signed(w, field, value):
+    c, target = batch(w, 2)
+    with pytest.raises(DexraflowError) as e:
+        looks(w, c, target, lambda b: b["batch"].update({field: value}), answer=target)
+    assert "does not fit its plans" in str(e.value) and not c.approvals()
+    assert looks(w, c, target)[0] == 1
+
+
+def test_the_proposal_still_shows_everything(w):
+    c, target = batch(w, 2)
+    out, seen = looks(w, c, target, answer=target)
+    assert out == 0 and len(c.approvals()) == 2 and all(x in seen for x in ("lead_score", "qualification_status", "Follow up with the new lead", "1001", "1002"))
 
 
 # ------------------------------------------------------------ an end in the middle of a batch
@@ -423,6 +495,19 @@ def test_each_customer_has_its_own_numbers(w):
 
 
 # ------------------------------------------------------------ what a service sends
+def test_half_a_character_does_not_stop_a_batch(w):
+    c = w.ready()
+    c.gtm.batch(2, fails=(2,), error={"message": f"cut off {HALF}", "httpCode": "429", "description": HALF})
+    target = c.planned()
+    r = c.approver.call("GET", f"/v1/recovery/batches/{target}")
+    assert r.status_code == 200 and r.text.isascii()
+    said = []
+    assert remote.approve(target, str(c.approver.key), out=lambda s: said.append(s.encode()), ask=lambda q: target, client=person(w, c.approver), now=w.now) == 0
+    c.apply(target)
+    assert len(contacts(c)) == 2
+    assert http.answer(type("R", (), {"json": lambda s: {"a" + HALF: [HALF, "whole \U0001f600"]}, "content": b'"\\ud83d"'})()) == {"a\ufffd": ["\ufffd", "whole \U0001f600"]}
+
+
 def test_a_slow_service_does_not_hold_the_worker(w, monkeypatch):
     """The look ends, says why, and the next one comes later than usual."""
     c = w.ready()
@@ -1151,6 +1236,30 @@ def test_the_look_tells_how_many_never_got_to_the_list(w):
     assert c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]["refused_before_the_list"]
 
 
+def test_the_approver_sees_for_which_customer_they_sign(w):
+    c, target = batch(w, 1)
+    said = []
+    remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: "no", client=person(w, c.approver), now=w.now)
+    assert f"for customer {c.tenant}, as approver p{c.approver.id}" in "\n".join(said)
+
+
+@pytest.mark.parametrize("says", [{}, {"customer": 99}, {"person": "p99"}])
+def test_a_server_that_names_another_customer_than_at_the_login_gets_no_signature(w, monkeypatch, says):
+    c, target = batch(w, 1)
+    client, said = person(w, c.approver), []
+    monkeypatch.setattr(remote, "saved", lambda: {"server": "https://dexraflow.test", "token": "made-up", "customer": c.tenant, "person": f"p{c.approver.id}"})
+    monkeypatch.setattr(remote, "Dexraflow", lambda *a, **kw: client)
+    me = client.me()
+    monkeypatch.setattr(client, "me", lambda: {**me, **says})
+    ask = lambda q: target             # noqa: E731
+    if not says:
+        assert remote.approve(target, str(c.approver.key), out=said.append, ask=ask, now=w.now) == 0
+        return
+    with pytest.raises(DexraflowError, match="another customer or approver"):
+        remote.approve(target, str(c.approver.key), out=said.append, ask=ask, now=w.now)
+    assert not said and not c.approvals()
+
+
 # ------------------------------------------------------------ the third attack
 def as_worker(w, c, sql, args=()):
     conn = w.pg.connect(c.tenant, "worker")()
@@ -1315,6 +1424,19 @@ def test_whoever_gets_the_role_back_is_told_to_wait(w):
     assert c.approver.approve(target).status_code == 200
     c.apply(target)
     assert c.gtm.hubspot.writes
+
+
+@pytest.mark.parametrize("me", [{"customer": "x"}, {"customer": None}, {"person": None}, {"name": None}])
+def test_a_server_that_says_nonsense_about_the_customer_gets_an_error_and_no_signature(w, monkeypatch, me):
+    c, target = batch(w, 1)
+    client, said = person(w, c.approver), []
+    real = client.me()
+    monkeypatch.setattr(client, "me", lambda: {**real, **me})
+    try:
+        remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: "no", client=client, now=w.now)
+    except DexraflowError as e:
+        assert e.code == "DX601" and not said
+    assert not c.approvals()
 
 
 # ---------------------------------------------------------------- what a further look found

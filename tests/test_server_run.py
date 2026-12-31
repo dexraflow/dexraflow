@@ -366,6 +366,20 @@ def begun(monkeypatch, tmp_path, many_files):
         pg.drop()
 
 
+@pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
+@pytest.mark.parametrize("host", ["[", "[::1", "a]b", "x:y", ""])
+def test_an_error_is_answered_whatever_the_host_header_says(begun, host, caplog):
+    """/healthz answers under every name, and the address in an error was made from that name. It was an error of the server, with a whole traceback in the log for each request of anybody."""
+    _, live, *_ = begun
+    caplog.clear()
+    with socket.create_connection(("127.0.0.1", live.port), timeout=10) as c:
+        c.sendall(f"POST /healthz HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n".encode())
+        said = b""
+        while more := c.recv(4096):
+            said += more
+    assert said.startswith(b"HTTP/1.1 404 ") and b"application/problem+json" in said and not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
 def deaf(live, path, times, key="", last=""):
     """Whole requests in one go, and nobody reads what comes back."""
     c = socket.socket()

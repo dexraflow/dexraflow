@@ -520,6 +520,47 @@ def test_the_workers_key_is_not_exchanged_for_itself(w, monkeypatch, capsys, tmp
     assert A.main(["upgrade", "--new-worker-key"], said.append) == 0 and "goes back to it" in said[1]
 
 
+def test_a_new_key_of_the_worker_whose_note_was_not_confirmed_comes_to_an_end(w, monkeypatch, capsys, tmp_path):
+    """"Do it again, until it ends without an error" never ended: a key that the journal names already is an error too."""
+    from dexraflow.server.vault import make_key
+    w.environment(monkeypatch)
+    w.ready()
+    s3 = in_s3(w, monkeypatch)
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    make_key(tmp_path / "new")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(tmp_path / "new" / "worker.pub"))
+    put = s3.put_object
+
+    def lost(**kw):
+        s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    with monkeypatch.context() as m:
+        m.setattr(s3, "put_object", lost)
+        assert A.main(["upgrade", "--new-worker-key"], print) == 2
+    said = capsys.readouterr().err
+    assert "Run this again. When it then says that the journal names this key already, it was: go on." in said and "until it ends without an error" not in said
+    s3.trouble["list"] = []
+    assert A.main(["upgrade", "--new-worker-key"], print) == 2
+    said = capsys.readouterr().err
+    assert "The journal names this key of the worker already, since 20" in said and "(by staff Kim Keeper)" in said and "If that is the new one, this was done before: go on" in said
+    assert A.main(["pause", "1"], print) == 0
+
+
+def test_the_setting_that_counts_is_the_one_that_is_named(w, monkeypatch, capsys):
+    """The key service is looked at first. To change DEXRAFLOW_WORKER_PUB would not have helped."""
+    w.environment(monkeypatch, KMS_KEY="arn:aws:kms:eu-central-1:111122223333:key/made-up")
+    w.ready()
+    assert A.main(["pause", "1"], print) == 2
+    said = capsys.readouterr().err
+    assert "DEXRAFLOW_KMS_KEY names the new one here too" in said and "WORKER_PUB" not in said
+    monkeypatch.delenv("DEXRAFLOW_KMS_KEY")
+    monkeypatch.delenv("DEXRAFLOW_WORKER_PUB")
+    from dexraflow.server.vault import make_key
+    make_key(w.folder / "other")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", str(w.folder / "other" / "worker.key"))
+    assert A.main(["pause", "1"], print) == 2 and "DEXRAFLOW_WORKER_KEY names the new one here too" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("what", ["pause", "key-off", "person-off"])
 def test_a_note_whose_answer_was_lost_is_not_called_nothing(w, monkeypatch, capsys, what):
     w.environment(monkeypatch)

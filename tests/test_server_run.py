@@ -123,6 +123,24 @@ def test_only_the_public_name_is_answered():
     assert _status(run.Named(app, frozenset({"dexraflow.example.com"})), (b"dexraflow.example.com",)) == 200
 
 
+def test_an_api_for_others_does_not_start_without_its_way_out(monkeypatch, tmp_path):
+    """Otherwise it would ask the login service and HubSpot directly, and nobody would notice. One that has neither asks nobody."""
+    began = settings_of_the_api(monkeypatch, tmp_path)
+    for more in ({"login_issuer": ISSUER, "login_audience": AUDIENCE}, {"hubspot_client_id": "made-up", "hubspot_client_secret": "made-up-secret-of-the-app"}):
+        with monkeypatch.context() as m:
+            given(m, **more)
+            with pytest.raises(DexraflowError, match="DEXRAFLOW_EGRESS is not set"):
+                run.api(8710, False)
+            assert not began
+            given(m, environment="local")
+            assert run.api(8710, True) == 0 and began.pop()         # on one's own computer there is none
+            given(m, environment="production", egress="http://127.0.0.1:8712")
+            assert run.api(8710, False) == 0 and began.pop() and os.environ["HTTPS_PROXY"] == "http://127.0.0.1:8712"
+    for name in ("HTTPS_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name)
+    assert run.api(8710, False) == 0 and began.pop() and "HTTPS_PROXY" not in os.environ
+
+
 def settings_of_the_api(monkeypatch, folder, dsn="host=/nowhere", schema="public"):
     """`run.api` can be called after this. What it would start is in the list that this gives back."""
     import uvicorn

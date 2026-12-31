@@ -229,8 +229,9 @@ def api(port: int, local: bool) -> int:
     if issuer and not issuer.startswith("https://"):
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     where = front(local, port)
-    if os.environ.get("DEXRAFLOW_EGRESS"):      # the API's door: the login service and HubSpot's login
-        _way_out(os.environ["DEXRAFLOW_EGRESS"])
+    asks = issuer or os.environ.get("DEXRAFLOW_HUBSPOT_CLIENT_ID")       # the login service and HubSpot's login: an API for others asks them through its door, or does not start
+    if os.environ.get("DEXRAFLOW_EGRESS") or asks and not local:
+        _way_out(_need("DEXRAFLOW_EGRESS"))
     _logs()
     only, journal = _only(local), open_journal(_need("DEXRAFLOW_JOURNAL"))
     settings = Settings(_need("DEXRAFLOW_API_DSN"), sealer(), journal,

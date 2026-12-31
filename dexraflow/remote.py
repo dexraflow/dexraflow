@@ -17,8 +17,9 @@ from urllib.parse import urlsplit
 import requests
 
 from . import approval, ui
-from .client import Dexraflow, own_session
+from .client import Dexraflow
 from .errors import DexraflowError, hide
+from .http import own_session
 from .recovery import ledger as L
 from .recovery.cli import STANDS_AT, batch_proposal, proposal
 from .recovery.model import digest

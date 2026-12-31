@@ -599,7 +599,7 @@ def check_slack_mentions(f: Facts) -> None:
 def examine(*, http: Any = None, send_test: bool = False, ai_probe: Callable[[str], None] | None = probe_ai,
             network: bool = True) -> Facts:
     """Run every check and return what was learned. `http` is anything with `.request(method, url, **kw)`."""
-    f, http = Facts(), http or requests.Session()
+    f, http = Facts(), http or transport.own_session()
     check_python(f)
     check_rules_file(f)
     check_settings(f)

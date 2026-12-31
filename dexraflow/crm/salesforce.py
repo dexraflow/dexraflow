@@ -24,8 +24,6 @@ from datetime import date, datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-import requests
-
 from .. import http
 from ..capabilities import CRM_ALL, DELETE_TASK
 from ..config import allowed_write_accounts
@@ -107,7 +105,7 @@ class SalesforceCRM(CRM):
         self._instance = instance_url.rstrip("/")
         self._base = f"{self._instance}/services/data/v{api_version.lstrip('v')}"
         self._obj, self._timeout = object_name, timeout
-        self._s = session or requests.Session()
+        self._s = session or http.own_session()
         self._s.headers.update({"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         self._token_org: str | None = None
 

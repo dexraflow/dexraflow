@@ -19,8 +19,6 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-import requests
-
 from .. import http
 from ..util import parse_ts
 from ..promises import TYPES
@@ -56,7 +54,7 @@ class Calendly(LeadSource):
     def __init__(self, token: str | None = None, scope: str | None = None, session: Any = None):
         self._token = token if token is not None else os.environ.get("CALENDLY_API_TOKEN", "")
         self._scope = (scope if scope is not None else os.environ.get("CALENDLY_SCOPE", "")).strip().lower() or "user"
-        self._s = session or requests.Session()
+        self._s = session or http.own_session()
 
     def _request(self, path: str, params: dict) -> Any:
         r = self._s.request("GET", f"{API}{path}", params=params or None, timeout=http.TIMEOUT,

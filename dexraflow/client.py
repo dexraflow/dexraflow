@@ -24,6 +24,7 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from .errors import DexraflowError, hide
+from .http import own_session
 
 GOOD = ("recovered", "not_needed", "complete")
 OVER = ("finished", "failed", "cancelled")
@@ -323,7 +324,7 @@ class Connections:
 
 
 def as_it_is(request: Any) -> Any:
-    """For `requests`: the login is in the headers already. Without this, a password in ~/.netrc would be sent in place of the key."""
+    """For `requests`: the login is in the headers already. Without this, and with a session of the program's own, a password in ~/.netrc would be sent in place of the key."""
     return request
 
 
@@ -334,13 +335,6 @@ def shorter(limit: Any, most: float) -> Any:
     if limit is None:
         return most
     return min(limit, most) if isinstance(limit, (int, float)) else limit
-
-
-def own_session() -> requests.Session:
-    """A proxy and certificates from the environment still count, but no password from ~/.netrc."""
-    s = requests.Session()
-    s.auth = as_it_is
-    return s
 
 
 class Dexraflow:

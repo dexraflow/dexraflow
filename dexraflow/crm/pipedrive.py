@@ -20,8 +20,6 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Iterable, Iterator
 
-import requests
-
 from .. import http
 from ..capabilities import CRM_READS, READ_REPLIES
 from ..promises import TYPES
@@ -72,7 +70,7 @@ class PipedriveCRM(CRM):
         self.account_id = domain[1].lower()
         self._base = f"https://{self.account_id}.pipedrive.com"
         self._unassigned = {str(user) for user in unassigned}
-        self._s = session or requests.Session()
+        self._s = session or http.own_session()
         self._s.headers.update({"x-api-token": token, "Accept": "application/json"})
         self.scope_gaps: set[str] = set()     # read scopes found missing (never fatal)
 

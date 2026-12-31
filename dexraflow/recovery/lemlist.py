@@ -51,7 +51,7 @@ class LemlistCampaigns(OutreachDestination):
         """`team` is the one that the key has to belong to, when that is known."""
         hide(base64.b64encode(f":{key.strip()}".encode()).decode())        # how it is sent
         self._key, self._allowed, self.read_only = hide(key.strip()), set(allowed or ()), read_only
-        self._s, self._team = session or requests.Session(), team
+        self._s, self._team = session or http.own_session(), team
         self.account_id = ""
 
     @classmethod

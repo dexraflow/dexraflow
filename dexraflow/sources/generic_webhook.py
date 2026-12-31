@@ -26,8 +26,6 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-import requests
-
 from .. import http
 from ..util import parse_ts
 from ..promises import TYPES
@@ -56,7 +54,7 @@ class GenericWebhook(LeadSource):
     def __init__(self, url: str | None = None, token: str | None = None, session: Any = None):
         self._url = url if url is not None else os.environ.get("GENERIC_WEBHOOK_URL", "")
         self._token = token if token is not None else os.environ.get("GENERIC_WEBHOOK_API_TOKEN", "")
-        self._s = session or requests.Session()
+        self._s = session or http.own_session()
 
     def _get(self, **params: Any) -> dict:
         """One read. Retries on a rate limit or a server error; raises SourceError otherwise.

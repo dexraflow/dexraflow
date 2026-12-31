@@ -668,7 +668,7 @@ class N8nEvidence(EvidenceSource):
         if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
             raise DexraflowError("DX102", "N8N_API_URL must start with https://, so that the API key is not sent in the open")
         self.instance = parts.netloc
-        self._timeout, self._s = timeout, session or requests.Session()
+        self._timeout, self._s = timeout, session or http.own_session()
         self._s.headers.update({"X-N8N-API-KEY": hide(api_key), "Accept": "application/json"})
 
     @classmethod

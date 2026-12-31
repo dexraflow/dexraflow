@@ -21,7 +21,8 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import Any, Iterable, TextIO
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator, TextIO
 
 from . import theme
 
@@ -36,6 +37,16 @@ _state: dict[str, Any] = {"colour": False, "mask": False, "streams": None, "term
 
 
 # ---------------------------------------------------------------- mode
+@contextmanager
+def no_colour() -> Iterator[None]:
+    """For text in which nothing may look like a command to the terminal."""
+    before, _state["colour"] = _state["colour"], False
+    try:
+        yield
+    finally:
+        _state["colour"] = before
+
+
 def wants_colour(stream: Any, plain: bool = False) -> bool:
     """Colour only for a real terminal, and never with NO_COLOR or --plain."""
     if plain or "NO_COLOR" in os.environ:

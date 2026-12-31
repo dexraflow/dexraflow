@@ -198,7 +198,7 @@ def problem(e: Any, request: Request) -> Response:
                            "fix": mask(getattr(e, "fix", "") or "")[:600], "retryable": status in (408, 429, 503), "request_id": request.state.id}
     if isinstance(e, policies.PolicyError):
         out["problems"] = [{"line": p.line, "field": p.field, "message": mask(p.message)[:300]} for p in getattr(e, "problems", [])[:50]]
-    if request.url.path in FOR_PEOPLE and "text/html" in request.headers.get("accept", ""):
+    if request.scope["path"] in FOR_PEOPLE and "text/html" in request.headers.get("accept", ""):
         return page(out, status)
     return Plain(out, status, media_type="application/problem+json", headers={"Retry-After": "2"} if status in (429, 503) else {"WWW-Authenticate": "Bearer"} if status == 401 else None)
 

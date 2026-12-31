@@ -185,7 +185,7 @@ def parse(text: str, path: str = "policy.yaml") -> Policy:
     policy, found = _read(text, path)
     if policy is None:
         more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
-        err = PolicyError(found[0].text(path) + more)
+        err = PolicyError(found[0].text(path or "The policy") + more)
         err.problems = found
         raise err
     return policy

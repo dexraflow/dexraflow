@@ -96,4 +96,4 @@ One list for everything between today and a controlled pilot with one customer. 
 
 ## After the pilot has begun
 
-Every week: the alarms of the week, the jobs without a clear end, how many plans were rejected and why, the cost, and one look at the record. After each new version: does what it changes touch one of the fifteen? Then that one has to be shown again, and until then its line comes out of the record.
+Every week: the alarms of the week, the jobs without a clear end, how many plans were rejected and why, the cost, and one look at the record. After each new version: does what it changes touch one of the fifteen? Then that one has to be shown again, and until then its line comes out of the record. The same holds after a restore, and after a move to another database, account, region, key or store: the record knows a server only by its number, and goes on fitting. [The rule](server.md#the-lock-on-writing).

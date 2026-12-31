@@ -149,7 +149,7 @@ class Run:
             raise DexraflowError("DX102", f"This server may not use the {service} account {c.address}", "It is a test server, and the account is not on its list.", reason="not_on_the_list")
         secrets: dict[str, Any] = self.setup.opener.open(self.tenant, service, c.address, c.sealed)
         if account_of(service, c.address) != c.account or not self.setup.local and not for_others(service, c.address):
-            raise DexraflowError("DX102", f"This server does not talk to that {service} address", "n8n has to be at an https:// address on the internet, at the usual port." if service == "n8n" else "",
+            raise DexraflowError("DX102", f"This server does not talk to that {service} address", "n8n has to be at an https:// address on the internet, at the usual port, with a name and not an IPv6 number." if service == "n8n" else "",
                                  "Connect the service again, with the right address.", reason="address_refused")
         if not c.confirmed and self.store.taken(service, c.account):         # nothing is sent to somebody else's server, not even the wrong key
             raise DexraflowError("DX602", f"This {service} account cannot be used here", "An account belongs to one customer of this server.", "Write to Dexraflow if it is yours.", reason="account_taken")

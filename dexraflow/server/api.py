@@ -617,7 +617,7 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX102", "The address of n8n has characters that do not belong there", "A name with other letters has to be written in its xn-- form.", reason="not_readable") if what.service == "n8n" else \
                 DexraflowError("DX602", "The address is the number of the account: the portal, team or workspace", reason="not_readable")
         if not settings.local and not for_others(what.service, address):
-            raise DexraflowError("DX102", "n8n has to be at an https:// address on the internet, at the usual port", reason="not_readable")
+            raise DexraflowError("DX102", "n8n has to be at an https:// address on the internet, at the usual port, with a name and not an IPv6 number", reason="not_readable")
         secrets = {"key": key, **({"write_key": write_key} if write_key else {})}
         if not permitted(settings.only, what.service, address):
             raise DexraflowError("DX602", f"This server takes test accounts only, and {account} is not on its list", reason="not_on_the_list")

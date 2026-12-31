@@ -65,9 +65,10 @@ class Store:
         except psycopg2.Error as e:
             raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from e
 
-    def note(self, who: str, what: str, about: str = "") -> None:
-        """In the audit log. It never holds a lead's values."""
-        self._write("insert into audit_log (who, what, about) values (?,?,?)", (who, what, about))
+    def note(self, who: str, what: str, about: str = "", *more: tuple[str, str]) -> None:
+        """In the audit log, and `more` lines together with it. It never holds a lead's values."""
+        lines = [(what, about), *more]
+        self._write("insert into audit_log (who, what, about) values " + ",".join(["(?,?,?)"] * len(lines)), tuple(x for line in lines for x in (who, *line)))
 
     def was_noted(self, who: str, what: str, about: str) -> bool:
         return bool(self._rows("select 1 from audit_log where who=? and what=? and about=? limit 1", (who, what, about)))
@@ -114,7 +115,7 @@ class Store:
                              fix="Look at that version first. Then store your text in its place, or leave it." if instead_of else "Open that policy and change it there, or give yours another name.", reason="other_version")
 
     def add_policy(self, body: str, by: str, instead_of: int | None = None) -> dict:
-        """A new version, and with it the job that looks for failed executions. One is never there without the other: a policy that is
+        """A new version, and with it its line in the audit log and the job that looks for failed executions. One is never there without the other: a policy that is
         switched on while nobody looks would seem to say that all is well. `instead_of`: the version that the text began from, 0 for a new policy."""
         p = policies.parse(body, "")
 
@@ -122,6 +123,7 @@ class Store:
             if self.stored_already(p.name, body, by, instead_of, run):          # here, where nobody else can store one in between
                 return
             version = run("insert into policy_versions (name, digest, body, enabled, by_whom) values (?,?,?,true,?) returning id", (p.name, p.digest, body, by)).fetchone()[0]
+            run("insert into audit_log (who, what, about) values (?,'policy_stored',?)", (by, f"{p.name} version {version}"))
             look = {"policy": p.name, "version": version}
             run("insert into jobs (kind, request, by_whom, idempotency_key, request_digest) values ('detect',?,'Dexraflow',?,?)", (json.dumps(look), look_key(version), digest(["detect", look])))
         self._together(add)
@@ -159,6 +161,7 @@ class Store:
         def put(run: Callable[..., Any]) -> None:
             if not run("update connections set address=?, account=?, sealed=?, by_whom=?, created_at=clock_timestamp(), kind='key', scopes='', token_ends=null, renewed_at=null, broken='' where service=?", (address, account, sealed, by, service)).rowcount:
                 run("insert into connections (service, address, account, sealed, by_whom) values (?,?,?,?,?)", (service, address, account, sealed, by))
+            run("insert into audit_log (who, what, about) values (?,'connected',?)", (by, service))
         self._together(put)
 
     def pending(self, service: str, person: int, session: str) -> dict | None:
@@ -179,6 +182,8 @@ class Store:
             got = run("select connection_take(?, ?, ?, ?)", (service, person, session, by)).fetchone()[0]
             if got is not None and got != account:          # and with this error nothing of it happened
                 raise DexraflowError("DX602", "This is not the account that was opened at HubSpot", fix="Look at the account that is shown, and connect it again if it is not yours.", reason="other_account")
+            if got is not None:                 # together: there is nothing to say yes to a second time
+                run("insert into audit_log (who, what, about) values (?,'connected',?)", (by, service))
             return got is not None
         return self._together(take)
 

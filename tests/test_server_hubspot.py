@@ -7,11 +7,13 @@ from dataclasses import replace
 import pytest
 
 pytest.importorskip("fastapi", reason="needs dexraflow[server]")
+import psycopg2  # noqa: E402
 from hubspot_world import ALL, ID, SECRET, Browser, HubSpotWorld  # noqa: E402
 from server_world import Person  # noqa: E402
 
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
+from dexraflow.server import db  # noqa: E402
 from dexraflow.server import hubspot_login as H  # noqa: E402
 from dexraflow.server import tokens as T  # noqa: E402
 from dexraflow.server import web  # noqa: E402
@@ -80,6 +82,24 @@ def test_an_admin_connects_hubspot_and_a_plan_is_carried_out_with_it(w, c, b):
     assert next(x for x in c.admin.call("GET", "/v1/connections").json()["connections"] if x["service"] == "hubspot")["confirmed"]
     assert w.hs.renewed == 1                # one token for all of it, over two jobs
     assert w.pg.sql("select who, what, about from audit_log where what like '%hubspot%' or about = 'hubspot' order by id desc limit 3")[0] == (c.admin.name + f" [p{c.admin.id}]", "connected", "hubspot")
+
+
+def test_a_login_is_not_connected_without_its_line_in_the_audit_log(w, c, b, monkeypatch):
+    """There is nothing left to say yes to a second time, so nobody could have written the line any more."""
+    run, left = db.Connection._run, ["insert into audit_log"]
+
+    def broken(self, sql, args=()):
+        if left and left[0] in sql:
+            left.pop()
+            raise psycopg2.OperationalError("made up")
+        return run(self, sql, args)
+    b.open(w.hs.login(b.begin(), account(c)))
+    monkeypatch.setattr(db.Connection, "_run", broken)
+    assert b.confirm(account(c)).status_code == 503 and not left
+    assert w.pg.sql("select kind from connections where service = 'hubspot'") == [("key",)] and b.pending().status_code == 200
+    before = w.pg.sql("select count(*) from audit_log where (what, about) = ('connected', 'hubspot')")[0][0]
+    assert b.confirm(account(c)).status_code == 201 and w.pg.sql("select kind from connections where service = 'hubspot'") == [("oauth",)]
+    assert w.pg.sql("select count(*) from audit_log where (what, about) = ('connected', 'hubspot')")[0][0] == before + 1
 
 
 @pytest.mark.parametrize("who, status, reason", [("operator", 403, "role_missing"), ("program", 403, "role_missing"), ("nobody", 401, "not_signed_in"), ("no session", 403, "not_from_here")])

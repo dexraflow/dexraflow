@@ -1,4 +1,5 @@
 """What the console says has to be true now, and for whoever it shows: a look that made no plan, a tab of another login, a text that is not stored yet, an approval that ran out."""
+import json
 import os
 import re
 from datetime import timedelta
@@ -444,12 +445,20 @@ def test_what_was_corrected_by_hand_needs_nobody_after_the_next_look(w, c):
     for n, key in enumerate(keys):
         assert not settled()                                # a part is not enough
         w.pg.sql("update recovery_operations set verification_state = 'VERIFIED_COMPLETE' where key = %s", (key,))
-    assert settled()
+    assert left(c) == []
 
 
 def copies(w, first, n):
-    cols = ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name='recovery_plans' and column_name<>'id' order by ordinal_position"))
-    w.pg.sql(f"insert into recovery_plans (id,{cols}) select g,{cols} from recovery_plans, generate_series({first + 1},{first + n}) g where id={first}")
+    """The same plan for n other leads: each has its own execution and its own operations."""
+    cols = {t: ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name=%s and column_name not in ('id', 'key', 'data') order by ordinal_position", (t,))) for t in ("recovery_plans", "recovery_operations")}
+    data = w.pg.sql("select data from recovery_plans where id=%s", (first,))[0][0]
+    for g in range(first + 1, first + n + 1):
+        body = json.loads(data)
+        body["workflow"]["execution_id"] = f"of {g}"
+        for a in body["actions"]:
+            w.pg.sql(f"insert into recovery_operations (key,data,{cols['recovery_operations']}) select %s,data,{cols['recovery_operations']} from recovery_operations where key=%s", (f"{a['key']}-{g}", a["key"]))
+            a["key"] += f"-{g}"
+        w.pg.sql(f"insert into recovery_plans (id,data,{cols['recovery_plans']}) select %s,%s,{cols['recovery_plans']} from recovery_plans where id=%s", (g, json.dumps(body), first))
 
 
 def test_more_than_a_page_that_needs_a_person_is_said(tab, w, c):
@@ -759,3 +768,200 @@ def test_a_plan_that_does_not_say_its_mode_can_be_approved(w, c):
         return found
     dx.recovery.get, asked = older, []
     assert remote.approve(target, str(c.approver.key), out=lambda s: None, ask=lambda q: asked.append(q) or "no", client=dx, now=w.now) == 1 and asked
+
+
+# ------------------------------------------------------------ one lead, one line
+def needing(t):
+    t.go("jobs")
+    t.go("overview")
+    return words(t.page.locator("section").filter(has=t.page.get_by_role("heading", name="Needs a person")))
+
+
+def left(c):
+    """What was approved and closed, and is not settled, as the console asks for it."""
+    said = [p for x in ("approved", "expired", "invalidated") for p in c.operator.call("GET", f"/v1/recovery/plans?status={x}&approved=true").json()["plans"]]
+    return [int(p["id"][3:]) for p in said if not p["settled"]]
+
+
+def ran_out(c):
+    n = c.planned()
+    c.approver.approve(n)
+    c.gtm.now += timedelta(minutes=31)
+    return n
+
+
+def test_a_lead_is_listed_once_however_often_it_was_tried(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    tried = [ran_out(c) for _ in range(4)]
+    t = tab(c.operator)
+    t.open("overview")
+    assert [x for x in tried if x in needing(t)] == tried[-1:]
+
+
+def test_a_lead_that_a_person_decided_about_is_not_listed(tab, w, c):
+    """Also when the plan that was closed had been approved: the one before it is not listed again."""
+    c.gtm.batch(1, fails=(1,))
+    first, second = ran_out(c), c.planned()
+    c.approver.approve(second)
+    t = tab(c.operator)
+    t.open("overview")
+    assert first not in needing(t)
+    assert c.approver.call("POST", f"/v1/recovery/plans/{second}/reject", {"why": "leave this lead alone"}).status_code == 200
+    assert "RP-" not in needing(t)
+
+
+def test_what_somebody_changed_and_the_newer_plan_leaves_out_is_not_listed_for_good(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    c.approver.approve(first)
+    c.gtm.hubspot.change("1001", "qualification_status", "disqualified", "CRM_UI", c.gtm.now)
+    c.apply(first)
+    t = tab(c.operator)
+    t.open("overview")
+    assert first in needing(t)                              # nobody was told yet
+    second = c.planned()
+    c.approver.approve(second)
+    c.apply(second)
+    assert w.pg.sql("select status from recovery_plans order by id") == [("invalidated",), ("recovered",)] and "RP-" not in needing(t)
+
+
+def test_what_the_newer_plan_leaves_out_without_a_word_of_somebody_is_listed(w, c):
+    """The newer plan held only a part, and that part is right by now. The other part still is not, and only the older plan says so."""
+    c.gtm.batch(1, fails=(1,))
+    first, second = int(ran_out(c)[3:]), int(c.planned()[3:])
+    body = json.loads(w.pg.sql("select data from recovery_plans where id=%s", (second,))[0][0])
+    keys = [a["key"] for a in body["actions"]]
+    assert len(keys) > 1
+    w.pg.sql("update recovery_plans set status='recovered', approval=(select approval from recovery_plans where id=%s), data=%s where id=%s", (first, json.dumps({**body, "actions": body["actions"][:1]}), second))
+    w.pg.sql("update recovery_operations set recovery_state='RECOVERED' where key=%s", (keys[0],))
+    assert left(c) == [first]
+    w.pg.sql("update recovery_operations set verification_state='VERIFIED_COMPLETE' where key=any(%s)", (keys[1:],))
+    assert left(c) == []
+
+
+def test_a_changed_policy_does_not_hide_a_lead(tab, w, c):
+    """Nobody decided about the lead, so the plan that nobody can apply any more is listed until there is another word about it."""
+    c.gtm.batch(1, fails=(1,))
+    first = int(ran_out(c)[3:])
+    w.pg.sql("update recovery_plans set status='invalidated', result='its policy was changed' where id=%s", (first,))
+    t = tab(c.operator)
+    t.open("overview")
+    assert f"RP-{first} no longer fit" in needing(t)
+
+
+def test_a_plan_without_its_values_is_not_listed(w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = int(ran_out(c)[3:])
+    assert left(c) == [first]
+    w.pg.sql("update recovery_plans set data=(data::jsonb || '{\"purged\": true}')::text where id=%s", (first,))
+    assert left(c) == []
+
+
+def test_a_batch_has_a_line_for_each_way_in_which_its_leads_stand(tab, w, c):
+    c.gtm.batch(4, fails=(1, 2, 3, 4))
+    batch = c.planned()
+    c.approver.approve(batch)
+    ids = sorted(p["id"] for p in c.ledger().plans())
+    w.pg.sql("update recovery_plans set status='invalidated' where id=any(%s)", (ids[:2],))
+    w.pg.sql("update recovery_plans set status='failed' where id=%s", (ids[2],))
+    c.gtm.now += timedelta(minutes=31)                      # the fourth runs out
+    t = tab(c.operator)
+    t.open("overview")
+    said = needing(t)
+    assert f"{batch}, 2 plans no longer fit It was approved, and closed" in said and f"{batch}, 1 plan: RP-{ids[2]} failed This was not written" in said
+    assert f"{batch}, 1 plan: RP-{ids[3]} expired The approval ran out" in said
+
+
+def test_a_word_about_the_lead_of_another_customer_counts_nowhere(w, c):
+    """The same numbers of an execution and the same keys at both. And n8n's retry of an execution is the same lead."""
+    c.gtm.batch(1, fails=(1,))
+    first = int(ran_out(c)[3:])
+    other = w.ready("The other customer")
+    cols = ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name='recovery_plans' and column_name not in ('id', 'tenant', 'status', 'data')"))
+    body = json.loads(w.pg.sql("select data from recovery_plans where id=%s", (first,))[0][0])
+    add = lambda tenant, n, it: w.pg.sql(f"insert into recovery_plans (id,tenant,status,data,{cols}) select %s,%s,'rejected',%s,{cols} from recovery_plans where id=%s", (n, tenant, json.dumps(it), first))  # noqa: E731
+    add(other.tenant, first + 1, body)
+    assert left(c) == [first]
+    again = {**body, "workflow": {**body["workflow"], "execution_id": "7001 again"}}
+    add(c.tenant, first + 2, again)
+    w.pg.sql("update recovery_operations set data=(data::jsonb || '{\"execution_id\": \"7001 again\"}')::text where tenant=%s", (c.tenant,))
+    assert left(c) == []
+
+
+# ------------------------------------------------------------ the text and what the server has
+def warns(t):
+    return t.page.evaluate("() => !dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+
+
+def test_a_conflict_about_a_text_that_nobody_touched_keeps_it(tab, w, c):
+    """Switched off, and switched on again by storing the same text. A colleague was faster."""
+    assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").status_code == 200
+    t = tab(c.admin)
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    assert c.admin.call("POST", "/v1/policies", {"text": old + "# of a colleague\n"}).status_code == 201
+    t.press("Store it")
+    t.yes("Store it")
+    expect(main).to_contain_text("changed while you wrote")
+    assert box.input_value() == old and warns(t)
+    t.press("Go on with my text")
+    expect(t.page.locator("#said")).to_contain_text("takes the place of")
+    assert box.input_value() == old and warns(t) and "It is not stored" in words(main)
+
+
+def test_what_is_taken_back_right_after_storing_is_a_change_too(tab, w, c):
+    t, held, done = tab(c.admin), [], []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old + "# a mistake\n")
+    t.page.route("**/v1/policies/" + c.policy, lambda r: held.append(r) if done else r.continue_())
+    t.page.on("response", lambda r: done.append(1) if r.request.method == "POST" and r.url.endswith("/v1/policies") else None)
+    with t.page.expect_request(lambda r: bool(done) and r.url.endswith("/v1/policies/" + c.policy)):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old)
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    assert box.input_value() == old and warns(t) and "It is not stored" in words(main)
+
+
+def test_a_text_that_became_another_policy_does_not_bring_the_first_along(tab, w, c):
+    t, held = tab(c.admin), []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old.replace(f"policy: {c.policy}", "policy: another_name"))
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with t.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/v1/policies")):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old + "# more\n")
+    held[0].continue_()
+    expect(t.page.locator("#said")).to_contain_text(f"is stored. What you wrote since is not, and is still at \"{c.policy}\".")
+    assert "policy: another_name" in box.input_value() and "It is not stored" not in words(main) and warns(t)
+    main = t.go("policies/" + c.policy)
+    assert box.input_value() == old + "# more\n" and "It is not stored" in words(main)
+
+
+def test_a_lost_answer_is_not_the_end_of_a_text(tab, w, c):
+    """It arrived, and nobody was told. The text was taken back meanwhile, which is a change by now."""
+    t, held = tab(c.admin), []
+    main = t.open("policies/" + c.policy)
+    box = main.get_by_label(TEXT)
+    old = box.input_value()
+    box.fill(old + "# a mistake\n")
+    t.page.route("**/v1/policies", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with t.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/v1/policies")):
+        t.press("Store it")
+        t.yes("Store it")
+    box.fill(old)
+    assert warns(t)
+    held[0].fetch()
+    held[0].abort()
+    expect(main).to_contain_text("it is not known whether it got this")
+    assert warns(t)
+    t.go("jobs")
+    main = t.go("policies/" + c.policy)
+    assert box.input_value() == old and "It is not stored" in words(main) and "changed while you wrote" not in words(main)

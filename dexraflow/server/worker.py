@@ -156,12 +156,12 @@ class Run:
 
     def may_write(self) -> None:
         if why := self.locked():
-            raise DexraflowError("DX502", why[0].upper() + why[1:], "Nothing was written.", "Try again.", reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
+            raise NotSent(why[0].upper() + why[1:], again=True, reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
 
     def before_sending(self, plan: int) -> None:
         self.setup.beat()
         if why := self.locked():                # before the approval is noted as used: it stays good
-            raise NotSent(why)
+            raise NotSent(why, again=why == qualification.UNREADABLE)
         self.approvals.used(plan)
 
     def still(self, plan: int) -> str:

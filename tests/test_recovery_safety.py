@@ -550,6 +550,49 @@ def test_the_guard_that_cannot_read_the_account_ends_in_a_clear_error(w):
     assert e.value.code == "DX501" and w.hubspot.writes == [] and w.ledger.plan(plan["id"])["status"] == L.APPROVED
 
 
+def test_with_a_key_that_never_changes_the_account_is_asked_only_before_any_look(full):
+    """The command line: once whether the address is right, once for the guard. Nothing is asked between the last look and a write."""
+    full.ran()
+    plan = full.approved()
+    full.hubspot.calls.clear()
+    assert full.engine().apply(plan["id"])["status"] == L.DONE
+    paths = [p for _, p in full.hubspot.calls]
+    assert len(full.hubspot.writes) == 3 and [n for n, p in enumerate(paths) if "account-info" in p] == [0, 1], paths
+
+
+def test_each_write_to_hubspot_holds_the_guard_and_asks_nothing(w):
+    from dexraflow.crm.hubspot import HubSpotCRM
+    from dexraflow.recovery.destinations import NOT_SENT, REFUSED, DestinationError
+    from dexraflow.recovery.hubspot import HubSpotDestination
+    writes = (lambda d: d.set_fields("555", {"lead_score": "5"}), lambda d: d.set_fields("555", {"hubspot_owner_id": "102"}), lambda d: d.create_task("555", "102", "Call", "body"))
+
+    def to(allowed, read_only=False):
+        w.hubspot.calls.clear()
+        return HubSpotDestination(HubSpotCRM("made-up", "4242", allowed_writes=allowed, session=w.hubspot), read_only=read_only)
+
+    def refused(d, kind):
+        w.hubspot.calls.clear()
+        for write in writes:
+            with pytest.raises(DestinationError) as e:
+                write(d)
+            assert e.value.kind == kind and not w.hubspot.calls, (e.value, w.hubspot.calls)
+    refused(to(set()), REFUSED)                         # not in ALLOWED_WRITE_PORTALS
+    refused(to({"4711"}), REFUSED)
+    refused(to({"4242"}, read_only=True), REFUSED)
+    allowed = to({"4242"})
+    refused(allowed, NOT_SENT)                          # nobody asked yet whose the key is
+    assert allowed.prepare() and not allowed.prepare() and len(w.hubspot.calls) == 1
+    w.hubspot.add_contact("555", T0)
+    for write in writes:
+        write(allowed)
+    assert len(w.hubspot.writes) == 3 and len(w.hubspot.calls) == 4
+    w.hubspot.portal = "4711"                           # a key of another account
+    other = to({"4242"})
+    assert other.prepare()
+    refused(other, REFUSED)
+    assert not to(set()).prepare() and not to({"4242"}, read_only=True).prepare() and not w.hubspot.calls
+
+
 # ---------------------------------------------------------------- applying
 def crash_on_the_task(full):
     full.ran()

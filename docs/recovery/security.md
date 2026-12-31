@@ -29,7 +29,10 @@ The names are those of the tests in [`tests/`](../../tests). A test checks that 
 A server for customers writes nothing until a record says, for this very server, who showed each of the fifteen on which day, and where the proof is. The worker reads it by itself before each change. [How to keep it](server.md#the-lock-on-writing).
 The last column above is what has to be shown there. The lock checks that the record is whole, not that it is true.
 
-- `test_server_lock.py`: `test_without_a_record_nothing_is_written_whatever_the_api_and_the_database_say`, `test_the_worker_opens_nothing_for_writing`, `test_a_record_that_goes_away_in_the_middle_of_a_batch_stops_it`, `test_a_record_that_goes_away_right_before_the_request`, `test_a_record_that_cannot_be_read_is_asked_again`, `test_a_record_that_is_not_right_says_what_is_wrong`, `test_what_was_interrupted_is_read_back_under_the_lock`, `test_after_a_restore_an_old_record_opens_nothing_by_itself`
+**The lock does not notice that a server has changed.** The record names the number of the server, and nothing about what is under it. After a move to another database service, account, region, key service or store, and after an upgrade that touches one of the fifteen,
+take the record away first and show the affected ones again. The same after a restore: the old record goes on fitting.
+
+- `test_server_lock.py`: `test_without_a_record_nothing_is_written_whatever_the_api_and_the_database_say`, `test_the_worker_opens_nothing_for_writing`, `test_a_record_that_goes_away_in_the_middle_of_a_batch_stops_it`, `test_a_record_that_goes_away_right_before_the_request`, `test_a_record_that_cannot_be_read_is_asked_again`, `test_a_record_that_cannot_be_read_right_before_a_change_ends_nothing`, `test_a_record_that_can_never_be_read_right_before_a_change_comes_to_an_end`, `test_a_record_that_is_not_right_says_what_is_wrong`, `test_what_was_interrupted_is_read_back_under_the_lock`, `test_after_a_restore_an_old_record_opens_nothing_by_itself`
 
 ## S1: customers cannot reach each other
 

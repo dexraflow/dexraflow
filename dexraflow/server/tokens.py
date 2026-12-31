@@ -32,7 +32,7 @@ DETAILS = "https://api.hubapi.com/account-info/v3/details"
 AUTHORIZE = "https://app.hubspot.com/oauth/authorize"
 READ, WRITE, OWNERS = "crm.objects.contacts.read", "crm.objects.contacts.write", "crm.objects.owners.read"
 SCOPES = (READ, WRITE, OWNERS)           # and never one more. HubSpot adds `oauth` by itself
-EARLY, LAST = 300, 60                    # seconds before its end: a token is renewed before a read, and before a write. Each write comes after a read, so it does not wait for a renewal after the last look
+EARLY, LAST = 300, 60                    # seconds before its end: a token is renewed before a read, and before a write. One that needs a renewal is not sent after the last look: see `held`
 WAIT = 60                                # seconds for another worker that renews the same one
 AGAIN = "Connect HubSpot again"
 REMOVED = "removed"                      # in `connections.broken`: nobody sees or uses it any more. A job withdraws the login at HubSpot, and then the row goes
@@ -182,7 +182,7 @@ class Tokens:
 
     def now(self, write: bool = False) -> str:
         with self._lock:
-            if not self._token or self._token == self._bad or self._ends - self._clock() < (LAST if write else EARLY):
+            if not self._lasts(LAST if write else EARLY):
                 try:
                     self._c = self._c or self._connect()
                     with alone(self._c, "hubspot"):
@@ -190,6 +190,14 @@ class Tokens:
                 except psycopg2.Error as e:
                     raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from None
             return self._token
+
+    def _lasts(self, seconds: float) -> bool:
+        return bool(self._token) and self._token != self._bad and self._ends - self._clock() >= seconds
+
+    def held(self) -> str:
+        """The one for a write that leaves now, or "" when it would have to be renewed. Renewing can take minutes, and what was looked at before would be old by then."""
+        with self._lock:
+            return self._token if self._lasts(LAST) else ""
 
     def refused(self, token: str) -> None:
         """HubSpot did not take this one, although it should have lasted. The next question renews it."""

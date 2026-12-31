@@ -10,7 +10,9 @@ pytest.importorskip("fastapi", reason="needs dexraflow[server]")
 from hubspot_world import ALL, ID, SECRET, Browser, HubSpotWorld  # noqa: E402
 from server_world import Person  # noqa: E402
 
+from dexraflow import http  # noqa: E402
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
+from dexraflow.recovery import engine as E  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
 from dexraflow.server import hubspot_login as H  # noqa: E402
 from dexraflow.server import tokens as T  # noqa: E402
@@ -495,6 +497,135 @@ def test_the_account_is_asked_again_after_every_new_token(w):
     w.hs.end()
     crm._call("GET", "https://api.hubapi.com/account-info/v3/details")
     assert crm._token_portal is None
+
+
+def one_plan(c):
+    c.gtm.batch(1, fails=(1,))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200
+    return target
+
+
+def results(c):
+    """How each attempt of the plans ended."""
+    return [x["result"] for p in c.ledger().plans() for a in p["body"]["actions"] for x in c.ledger().attempts(a["key"])]
+
+
+def right_before_the_writes(w):
+    """The last request before each one that writes a lead."""
+    asked = [(m, re.sub(r"\?.*", "", u).split("api.hubapi.com")[-1]) for m, u in w.wire if "api.hubapi.com" in u]
+    return [asked[n - 1] for n, (m, path) in enumerate(asked) if m == "PATCH" or m == "POST" and path.endswith("/tasks")]
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "a person", "cancelled"])
+def test_a_token_that_is_renewed_in_the_last_look_leads_to_another_look(w, monkeypatch, meanwhile):
+    """HubSpot refuses the token in the last look, and then has no time to say whose the new one is. All that waiting comes before the look that counts."""
+    c = w.with_login()
+    target = one_plan(c)
+    looking, waits, look = [], [], E.RecoveryEngine._last_look
+
+    def last_look(*a):
+        looking.append(True)
+        try:
+            return look(*a)
+        finally:
+            looking.clear()
+
+    def hook(method, url):
+        if looking and "/contacts/1001" in url and not waits and w.hs.renewed == renewed:
+            w.hs.end()
+        if url.endswith("/token") and w.hs.renewed == renewed:
+            w.hs.faults += [("GET /account-info", lambda: FakeResponse(429, {}, headers={"Retry-After": "60"}))] * 3
+
+    def sleep(seconds):
+        if seconds < 1:                             # not HubSpot's: `subprocess` waits like that for ssh-keygen
+            return
+        waits.append(seconds)
+        if len(waits) == 1 and meanwhile == "a person":
+            c.gtm.hubspot.change("1001", "lead_score", "7", "CRM_UI", c.gtm.now)
+        if len(waits) == 1 and meanwhile == "cancelled":
+            assert c.approver.call("POST", f"/v1/recovery/plans/{target}/reject", {"why": "no"}).status_code in (200, 202)
+    monkeypatch.setattr(E.RecoveryEngine, "_last_look", last_look)
+    monkeypatch.setattr(http.time, "sleep", sleep)
+    renewed, w.hook = w.hs.renewed, hook
+    j = c.apply(target)
+    assert waits == [60.0] * 3 and w.hs.renewed == renewed + 1, (waits, j)
+    before = right_before_the_writes(w)
+    assert all(m == "GET" and "/account-info" not in path for m, path in before), before
+    if meanwhile == "nothing":
+        assert len(before) == 3 and results(c) == ["accepted"] * 3, results(c)      # the look noticed it by itself, so no write had to be held back
+    else:
+        assert not before and not c.gtm.hubspot.writes, j
+        assert meanwhile == "cancelled" or c.gtm.hubspot.value("1001", "lead_score") == "7"
+
+
+@pytest.mark.parametrize("times", [1, 99])
+def test_a_token_that_ends_right_before_a_write_sends_nothing_and_the_lead_is_looked_at_again(w, monkeypatch, times):
+    """The second line: whatever happened since the look, the write itself does not wait for a new token."""
+    c = w.with_login()
+    target, real, ended = one_plan(c), W.Run.still, []
+
+    def still(run, plan):
+        why = real(run, plan)
+        if len(ended) < times:
+            ended.append(w.hs.renewed)
+            t = next(x for x in given if x._token)
+            t._ends = t._clock() + T.LAST - 1
+        return why
+    given, begin = [], T.Tokens.__init__
+
+    def kept(t, *a, **kw):
+        begin(t, *a, **kw)
+        given.append(t)
+    monkeypatch.setattr(T.Tokens, "__init__", kept)
+    monkeypatch.setattr(W.Run, "still", still)
+    j = c.apply(target)
+    before = right_before_the_writes(w)
+    assert all(m == "GET" and "/account-info" not in path for m, path in before), before
+    tried = results(c)
+    if times == 1:
+        assert len(before) == 3 and tried.count("accepted") == 3 and len(tried) == 4, (tried, j)
+    else:                                                   # and it does not go on like that for ever
+        assert not before and len(ended) == E.LOOKS and [p["status"] for p in c.ledger().plans()] == ["failed"], (tried, j)
+
+
+def test_a_write_that_must_not_wait_asks_nothing(w):
+    from dexraflow.crm.hubspot import HubSpotCRM, NotPrepared, WriteRefused
+    from dexraflow.http import Session
+    c = w.with_login()
+    c.gtm.hubspot.add_contact("1001", email="lead1@example.com")
+    now = [0.0]
+    t = tokens(w, c, clock=lambda: now[0])
+    crm = HubSpotCRM(t, account(c), allowed_writes={account(c)}, session=Session())
+
+    def write(crm=crm):
+        w.wire.clear()
+        crm.write("PATCH", "https://api.hubapi.com/crm/v3/objects/contacts/1001", action="update_contact_properties", once=True, json={"properties": {"lead_score": "5"}})
+
+    def not_sent(why=NotPrepared, crm=crm):
+        with pytest.raises(why):
+            write(crm)
+        assert not w.wire
+    not_sent()                                              # no token yet
+    assert crm.prepare() and not crm.prepare()              # only the first time there was something to ask
+    write()
+    assert [m for m, _ in w.wire] == ["PATCH"]
+    t.refused(crm._token_of)
+    not_sent()
+    assert crm.prepare()
+    write()
+    now[0] += 1800 - T.LAST + 1                             # it ends soon
+    not_sent()
+    w.pg.sql("update connections set token_ends = clock_timestamp() where kind = 'oauth'")
+    t.now()                                                 # a new one, and nobody asked whose it is
+    not_sent()
+    crm.prepare()
+    write()
+    crm._token_portal = "4711"
+    not_sent(WriteRefused)
+    other = HubSpotCRM(t, account(c), allowed_writes={"4711"}, session=Session())
+    assert not other.prepare()
+    not_sent(WriteRefused, other)
 
 
 def test_access_that_is_withdrawn_in_the_middle_of_a_batch_stops_it(w):

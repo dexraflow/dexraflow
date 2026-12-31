@@ -259,6 +259,7 @@ create function sessions_close(whose_issuer text, whose_subject text) returns vo
 -- A login that was begun, here or at HubSpot. It is given out once, and only to the browser that began it.
 create function flow_start(new_state text, new_kind text, new_browser text, new_nonce text, new_verifier text, new_back text, new_tenant bigint, new_person bigint, new_session text, minutes integer)
   returns void language sql security definer set search_path = {{schema}}, pg_temp as $$
+  delete from flows where ends_at < clock_timestamp();                                   -- anybody can begin a login, so what is over must not wait for the daily cleaning
   insert into flows (state, kind, browser, nonce, verifier, back, tenant, person, session, ends_at)
   values (new_state, new_kind, new_browser, new_nonce, new_verifier, new_back, new_tenant, new_person, new_session, clock_timestamp() + make_interval(mins => least(greatest(minutes, 1), 30))) $$;
 create function flow_take(which text, of_kind text, of_browser text) returns table (nonce text, verifier text, back text, tenant bigint, person bigint, session text)

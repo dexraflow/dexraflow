@@ -250,16 +250,22 @@ function lastLook(x) {
 async function connections() {
   const said = await ask("/v1/connections"), {connectors} = await ask("/v1/connectors/capabilities");
   let pending = null;
-  if (may("admin")) try { pending = await ask("/v1/connections/hubspot/pending"); } catch (e) { if (e instanceof Gone || e.status !== 404) throw e; }
+  if (may("admin")) try {
+    pending = confirmAccount(await ask("/v1/connections/hubspot/pending"));
+  } catch (e) {
+    if (e instanceof Gone) throw e;
+    if (e.status !== 404) pending = wrong(e);                // it is said, and the rest of the page is there all the same
+  }
   const have = Object.fromEntries(said.connections.map((c) => [c.service, c]));
   return [p("Dexraflow reads from these services, and writes only where it may and only what a person approved. A key is sealed when it arrives, and is never shown again."),
-    pending && pending.account && confirmAccount(pending), !may("admin") && only("admin", "connect or disconnect a service"),
+    pending, !may("admin") && only("admin", "connect or disconnect a service"),
     ...connectors.map(({service, reads, writes}) => section(SERVICES[service] || service, note(`Reads ${reads.join(", ").replaceAll("_", " ")}. ${writes.length ? `Can ${writes.join(", ").replaceAll("_", " ")}.` : "Writes nothing."}`),
       have[service] ? connected(have[service]) : p("Not connected."), may("admin") && connect(service, have[service])))];
 }
 function connected(c) {
   return h("div", null, facts([[c.service === "n8n" ? "Address" : "Account", c.address], ["Opened with this key", c.confirmed ? badge(["yes", "good"]) : badge(["not yet", "look"])], ["Connected by", c.by], ["Connected at", time(c.at)]]),
     c.broken && h("div", {class: "box bad"}, p("The service does not accept this login any more. Connect it again.")),
+    some(c.missing, (y) => h("div", {class: "box look"}, p("The login does not allow all that Dexraflow needs. Missing:"), list(y.map((s) => code(s))))),
     may("admin") && h("div", {class: "row"}, button("Check it now", async () => jobPage(await post(`/v1/connections/${encodeURIComponent(c.service)}/check`))),
       button("Disconnect", async () => {
         if (await sure(`Disconnect ${SERVICES[c.service] || c.service}?`, p("Dexraflow forgets the key. Until it is connected again, nothing of this project is looked for or written there."), "Disconnect") === null) return;
@@ -498,7 +504,7 @@ const FOUND = {NOT_EXECUTED: "did not run", EXECUTION_REPORTED_SUCCESS: "says it
 // -- people and keys
 const ROLES = {viewer: "Read everything in this project", operator: "Look at executions, make plans, and apply what a person approved", events: "Only say that an execution ended"};
 async function keys() {
-  const people = rows(await ask("/v1/people"), "people"), mine = [section("People", table("People", ["Name", "Roles"], people.map((x) => [[val(x.name), x.off_at && [" ", badge(["turned off", ""])]], (x.roles || []).join(", ") || "none"])), note("Whoever runs this server adds people and changes their roles."))];
+  const people = rows(await ask("/v1/people"), "people"), mine = [section("People", table("People", ["Name", "Roles"], people.map((x) => [[val(x.name), x.off_at && [" ", badge(["turned off", ""])]], [(x.roles || []).join(", ") || "none", x.signing_key === false && !x.off_at && (x.roles || []).includes("approver") && [" ", badge(["no signing key yet, so cannot approve", "look"])]]])), note("Whoever runs this server adds people and changes their roles."))];
   if (!may("admin")) return [...mine, section("API keys", only("admin", "see and make API keys"))];
   const said = await ask("/v1/keys"), once = h("div"), own = (r) => h("label", {class: "check"}, h("input", {type: "checkbox", name: "role", value: r, checked: r === "viewer"}), h("span", null, h("b", null, r), " ", ROLES[r]));
   return [...mine, section("API keys", p("A program uses a key. It never can approve, and never can do more than you."), once,
@@ -528,8 +534,8 @@ async function history() {
 }
 async function audit() {
   if (!may("admin")) return [only("admin", "read the audit log")];
-  const get = (n) => ask("/v1/audit" + (n ? "?before=" + n : "")), make = (said) => table("Audit log", ["When", "Who", "What", "About"], rows(said, "entries").map((e) => [time(e.at), e.who, (e.what || "").replaceAll("_", " "), e.about])), first = await get();
-  return [p("Who asked for what in this project, the newest first. It holds no value of a lead. ", link("history", "History of recovery")), rows(first, "entries").length ? paged(first, get, make) : p("Nothing has happened yet.")];
+  const get = (n) => ask("/v1/audit" + (n ? "?before=" + n : "")), make = (said) => table("Audit log", ["When", "Who", "What", "About"], rows(said, "events").map((e) => [time(e.at), e.who, (e.what || "").replaceAll("_", " "), e.about])), first = await get();
+  return [p("Who asked for what in this project, the newest first. It holds no value of a lead. ", link("history", "History of recovery")), rows(first, "events").length ? paged(first, get, make) : p("Nothing has happened yet.")];
 }
 
 // ------------------------------------------------------------ which screen

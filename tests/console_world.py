@@ -12,7 +12,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Request
 from server_world import ISSUER, ServerWorld
 
-from dexraflow.server import api
+from dexraflow.server import api, web
 from dexraflow.server.auth import ADMIN, VIEWER, Auth, NotSignedIn, new_key
 from dexraflow.server.db import open_to
 
@@ -33,6 +33,8 @@ class Served(ServerWorld):
                 super().__init__(*a, **k)
                 parts["here"] = self
         patch.setattr(api, "Parts", Kept)
+        if hasattr(web, "Console"):           # the login of the browser is only there when the server has one
+            more["console"] = web.Console("a-made-up-client", "a-made-up-secret")
         super().__init__(tmp_path, local=True, public_url=self.here, **more)
         self.parts = parts["here"]
         stand_in(self, patch)
@@ -127,20 +129,20 @@ def stand_in(w: Served, patch: Any) -> None:
         t = desk.caller.tenant
         paused, eyes = desk.store._rows("select paused, four_eyes from tenants")[0]
         return {"customer": t, "name": w.names[t], "paused": paused, "four_eyes": eyes, "environment": "local", "server": "a-made-up-server",
-                "approvers": desk.store._rows("select count(*) from people where 'approver' = any(roles) and off_at is null")[0][0]}
+                "approvers": desk.store._rows("select count(*) from people where 'approver' = any(roles) and off_at is null and signing_key <> ''")[0][0]}
 
     @add("GET", "/v1/people")
     def people(desk: Viewer) -> dict:
-        return {"people": rows(desk, "select id, name, roles, off_at from people order by id", ("id", "name", "roles", "off_at"))}
+        return {"people": rows(desk, "select id, name, roles, signing_key <> '', off_at from people order by id", ("id", "name", "roles", "signing_key", "off_at"))}
 
     @add("GET", "/v1/targets")
     def targets(desk: Viewer) -> dict:
         return {"targets": rows(desk, "select service, target from allowed_targets order by 1, 2", ("service", "target"))}
 
     @add("GET", "/v1/audit")
-    def audit(desk: Admin, before: int = 2**62, limit: int = 50) -> dict:
+    def audit(desk: Admin, before: int = 2**62, limit: int = 100) -> dict:
         found = rows(desk, f"select id, at, who, what, about from audit_log where id < {before:d} order by id desc limit {limit + 1:d}", ("id", "at", "who", "what", "about"))
-        return {"entries": found[:limit], "next": found[limit - 1]["id"] if len(found) > limit else None}
+        return {"events": found[:limit], "next": found[limit - 1]["id"] if len(found) > limit else None}
 
     @add("GET", "/v1/keys")
     def keys(desk: Admin) -> dict:

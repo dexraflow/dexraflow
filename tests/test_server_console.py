@@ -637,6 +637,20 @@ def test_only_hubspots_own_login_is_opened(tab, w, c, to):
     assert t.page.url.startswith(w.here)
 
 
+def test_a_side_question_that_fails_does_not_take_the_page_away(tab, w, c):
+    t = tab(c.admin)
+    t.page.route("**/v1/connections/hubspot/pending", lambda r: r.fulfill(status=403, json={"detail": "made-up refusal", "request_id": "req_x"}))
+    main = t.open("connections")
+    assert "made-up refusal" in main.get_by_role("alert").inner_text() and main.get_by_role("button", name="Check it now").count() == 2
+
+
+def test_what_a_connection_lacks_is_said(tab, w, c):
+    t = tab(c.admin)
+    t.page.route("**/v1/connections", lambda r: r.fulfill(json={"connections": [{"service": "hubspot", "address": "4242", "by": "Al Invented", "at": "2026-12-01T10:00:00+00:00", "confirmed": True, "kind": "oauth", "missing": ["crm.objects.owners.read"], "broken": "2026-12-01T10:00:00+00:00"}]}))
+    said = words(t.open("connections"))
+    assert "Missing: crm.objects.owners.read" in said and "does not accept this login any more" in said
+
+
 def test_hubspots_login_is_opened(browser, w, c):
     t = Tab(browser, w, c.admin)
     t.page.route("**/v1/connections/hubspot/login", lambda r: r.fulfill(json={"go": "https://app-eu1.hubspot.com/oauth/authorize?state=made-up"}))
@@ -714,8 +728,11 @@ def test_characters_that_do_not_show_are_named(tab, w, c):
 # ------------------------------------------------------------ people and keys
 def test_a_key_is_shown_once(tab, w, c):
     t = tab(everybody(c))
+    w.pg.sql("update people set signing_key = '' where name = 'Kim Placeholder'")
     main = t.open("keys")
-    assert "Sam Sample" in words(main) and [x.get_attribute("value") for x in main.get_by_role("checkbox").all()] == ["viewer", "operator", "events"]         # a program never approves
+    people = main.get_by_role("table", name="People")
+    assert ["no signing key yet" in people.get_by_role("row").filter(has_text=x).inner_text() for x in ("Sam Sample", "Kim Placeholder", "Jo Placeholder")] == [False, True, False]
+    assert [x.get_attribute("value") for x in main.get_by_role("checkbox").all()] == ["viewer", "operator", "events"]         # a program never approves
     main.get_by_label("Name").fill("a made-up program")
     main.get_by_role("checkbox", name="operator").check()
     t.press("Make the key")
@@ -772,11 +789,11 @@ def test_the_last_look_is_told(tab, w, c):
 
 
 def test_older_ones_are_a_button_away(tab, w, c):
-    for n in range(55):
+    for n in range(105):
         w.pg.sql("insert into audit_log (tenant, who, what, about) values (%s, 'Al Invented', %s, '')", (c.tenant, f"made_up_{n}"))
     t = tab(c.admin)
     main = t.open("audit")
-    assert "made up 54" in words(main) and "made up 0 " not in words(main) + " "
+    assert "made up 104" in words(main) and "made up 0 " not in words(main) + " "
     t.press("Show older ones")
     expect(main).to_contain_text("made up 0")
     assert main.get_by_role("button", name="Show older ones").count() == 0

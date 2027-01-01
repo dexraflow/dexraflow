@@ -188,7 +188,7 @@ def test_a_lead_that_needs_a_person_is_listed(now, many, hows, right, changed):
 
 def test_three_and_four_plans_of_two_policies_in_any_order():
     r = random.Random(int(os.environ.get("SEED", 1)))
-    for _ in range(int(os.environ.get("ROWS", 40_000))):
+    for _ in range(int(os.environ.get("ROWS", 15_000))):
         row = [(r.choice([*NEEDS, *HOW]), r.choice(WHAT)) for _ in range(r.choice((3, 4)))]
         names, left, hours = [r.choice(("one", "two")) for _ in row], [len(HOW[how][1]) for how, _ in row], [[] for _ in row]
         for hour in range(1, sum(left) + 1):

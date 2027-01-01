@@ -14,6 +14,8 @@ from server_world import Person, ServerWorld  # noqa: E402
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
+from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
+from dexraflow.util import parse_ts  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 
@@ -524,6 +526,85 @@ def test_what_was_approved_or_is_uncertain_cannot_be_put_away(w, status):
     w.pg.sql("update recovery_plans set approval=null")     # as after a restore
     if status != "invalidated":
         assert reject(c.approver, first) == (409, "closed") and [p["status"] for p in c.ledger().plans()] == [status]
+
+
+@pytest.mark.parametrize("why, hours, status", [("a newer plan replaced it", 1, 409), ("its policy was changed", 25, 409), ("its policy was changed", 1, 200)])
+def test_a_proposal_that_lapsed_or_was_replaced_cannot_be_put_away(w, why, hours, status):
+    """It is over already, and to put it away took an older plan off the overview that somebody had approved."""
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2))
+    target = c.planned()
+    made = c.ledger().plans()[0]["created_at"]
+    w.pg.sql("update recovery_plans set status='invalidated', result=%s, updated_at=%s", (why, (parse_ts(made) + timedelta(hours=hours)).isoformat()))
+    shown = c.operator.call("GET", f"/v1/recovery/batches/{target}").json()["plans"]
+    assert {p["can_be_put_away"] for p in shown} == {status == 200}
+    for t in (shown[0]["id"], target):
+        assert reject(c.approver, t)[0] == status
+    assert {p["status"] for p in c.ledger().plans()} == {"rejected" if status == 200 else "invalidated"} and len(lines(w, "rejected")) == (2 if status == 200 else 0)
+
+
+def listed(c):
+    """What ended and still needs a person, as the console asks for it."""
+    said = [p for x in ("approved", "failed", "unresolved", "expired", "invalidated") for p in c.operator.call("GET", f"/v1/recovery/plans?status={x}").json()["plans"]]
+    return {p["id"]: p["status"] for p in said if not p["settled"] and (p["status"] != "approved" or p["expired"])}
+
+
+def asked(c, name):
+    done = c.job(c.operator, "/v1/recovery/plans", {"policy": name, "execution": "7001"})
+    return done["result"]["approve_with"]
+
+
+@pytest.mark.parametrize("said", ["before", "since"])
+@pytest.mark.parametrize("twice, end", [(t, e) for t in ("another name", "another spelling", "another name, a batch") for e in ("uncertain", "ran out", "closed") if (t, e) != ("another spelling", "closed")])
+def test_a_no_to_the_second_plan_says_nothing_about_what_became_of_the_first_one_later(w, twice, end, said):
+    """The policy got another name while the old one was still on, or the address of n8n is written in another way. So there are two plans for the same change. One is approved, the other one is refused because of that,
+    and only then the first one is lost: nobody has heard of it. Who refuses the second one afterwards could see it."""
+    c = w.ready()
+    leads = 2 if "batch" in twice else 1
+    c.gtm.batch(leads, fails=tuple(range(1, leads + 1)), wrote=[])
+    first, engine, second = asked(c, c.policy), c.gtm.engine, c.policy
+    def spelled(*a, **more):
+        out = engine(*a, **more)
+        out.source.instance = "n8n.example.com:443"
+        return out
+    if "name" in twice:
+        second = "renamed"
+        assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace(c.policy, second, 1)}).status_code == 201
+    else:
+        c.gtm.engine = spelled
+    double = asked(c, second)
+    c.gtm.engine = engine
+    plans = sorted(c.ledger().plans(), key=lambda p: p["id"])
+    assert len(plans) == 2 * leads and not {a["key"] for p in plans[:leads] for a in p["body"]["actions"]} & {a["key"] for p in plans[leads:] for a in p["body"]["actions"]}
+    assert c.approver.approve(first).status_code == 200
+    if said == "before":
+        assert reject(c.approver, double)[0] == 200
+    if end == "uncertain":
+        c.gtm.hubspot.faults.append(Fault("POST", "objects/tasks", BEFORE))
+        assert "unresolved" in {x["status"] for x in c.apply(first)["leads"]}
+        c.gtm.hubspot.faults.clear()
+    elif end == "ran out":
+        c.gtm.now += timedelta(hours=1)
+    else:
+        assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    if said == "since":
+        assert reject(c.approver, double)[0] == 200
+    status = {"uncertain": "unresolved", "ran out": "approved", "closed": "invalidated"}[end]
+    lost = {f"RP-{p['id']}": status for p in c.ledger().plans() if p["id"] <= plans[leads - 1]["id"] and p["status"] == status}
+    assert lost and listed(c) == (lost if said == "before" else {})
+
+
+def test_to_put_a_closed_proposal_away_hides_nothing_that_somebody_had_approved(w):
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    assert c.approver.approve(first).status_code == 200
+    c.gtm.now += timedelta(hours=1)
+    second = c.planned()
+    closed(c)
+    assert listed(c) == {second: "invalidated"}              # in place of the first one
+    assert reject(c.approver, second)[0] == 200
+    assert listed(c) == {first: "invalidated"}
 
 
 def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):

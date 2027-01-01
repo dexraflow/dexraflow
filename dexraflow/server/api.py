@@ -43,7 +43,7 @@ from .db import Connection
 from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .views import PUT_AWAY, SWITCHED_OFF, batch_view, ends_at, lapsed, leads_view, plan_view, settled
+from .views import PUT_AWAY, SWITCHED_OFF, asking, batch_view, can_be_put_away, ends_at, lapsed, leads_view, plan_view, settled
 from .web import FOR_PEOPLE, SENDER, SENDERS, UNTIL_SENT, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
@@ -479,7 +479,8 @@ def create(settings: Settings) -> FastAPI:
     @app.post("/v1/recovery/batches/{target}/reject", tags=["recovery"], name="reject_batch")
     def reject(desk: Approver, target: str, what: Close | None = None, key: Key = None) -> Any:
         """Reject a proposal, or cancel an approval. One that was interrupted is closed by a job: the worker makes sure that nobody works on it.
-        A plan that ended as `invalidated` and that nobody had approved can be rejected too: that puts it away, so that it needs nobody any more. What is uncertain stays as it is."""
+        A plan that ended as `invalidated` and that nobody had approved can be rejected too: that puts it away, so that it needs nobody any more (`can_be_put_away`). One that had
+        lapsed, or that a newer one replaced, cannot: it is over already. Of older plans this takes only those off the overview that nobody had approved either, and only for the same changes."""
         if key is not None:
             needed(key)
         found, who, why = there(desk, target_of(target)), desk.caller, text(what.why if what else "")
@@ -492,7 +493,7 @@ def create(settings: Settings) -> FastAPI:
         if any(p["status"] == L.APPLYING for p in every):   # that takes a job. Checked before anything is done
             needed(key)
         cancelled(who, every, target)           # whatever the database says about them
-        mine = [p for p in every if p["status"] in OPEN or p["status"] == L.INVALIDATED and not p["approval"]]
+        mine = [p for p in every if p["status"] in OPEN or can_be_put_away(desk.engine, p)]
         this = f"{target} {digest([key])}"
         if not mine:
             confirmed(who, target, every)
@@ -532,8 +533,9 @@ def create(settings: Settings) -> FastAPI:
         for _ in range(3):
             p = desk.engine.ledger.plan(plan["id"])
             now = p["status"]
-            if now == L.INVALIDATED and not p["approval"] and not cancel:
-                desk.engine.ledger.move(p["id"], L.REJECTED, (L.INVALIDATED,), PUT_AWAY + (f": {why}" if why else ""), by=desk.caller.label)
+            if can_be_put_away(desk.engine, p) and not cancel:
+                listed = asking(desk.engine, desk.store._rows, [p]).get(p["id"], [])        # it speaks only for what it was on the overview for
+                desk.engine.ledger.move(p["id"], L.REJECTED, (L.INVALIDATED,), PUT_AWAY + (f": {why}" if why else ""), by=desk.caller.label, listed=listed)
                 return
             if now not in (L.WAITING, L.APPROVED):
                 return

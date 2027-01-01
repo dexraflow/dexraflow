@@ -615,7 +615,7 @@ def test_the_worker_gives_its_sign_before_each_lead_and_each_request_that_change
 
     from dexraflow.server import worker as W
     told = []
-    monkeypatch.setattr(W, "NotifyingLedger", lambda *a: Made())          # the real one asks its database at once
+    monkeypatch.setattr(W, "NotifyingLedger", lambda *a: Made(plan=lambda n: {}, sent=lambda plan: True))          # the real one asks its database at once
     setup = W.Setup("host=/nowhere", Path("x"), None, None, beat=lambda: told.append("sign"), server=("made-up", "local"))
     run_ = W.Run(setup, 1, {"id": "j1"}, Made(number=1, renew=lambda: told.append("lease") or True, stop=lambda: ""), None)
     run_.why_not = lambda: ""

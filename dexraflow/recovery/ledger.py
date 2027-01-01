@@ -449,6 +449,10 @@ class Ledger:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._read(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
 
+    def sent(self, plan: dict) -> bool:
+        """Did, or can, any request for this plan have changed something?"""
+        return any(x["plan"] == plan["id"] and x["result"] != NOT_APPLIED for a in plan["body"]["actions"] for x in self.attempts(a["key"]))
+
     @staticmethod
     def used_up(attempts: list[dict]) -> int:
         """How many of them count against the policy's `max_attempts`."""

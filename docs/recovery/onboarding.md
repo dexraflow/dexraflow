@@ -178,7 +178,7 @@ Begin with one lead. Then a batch of a few.
 | *The service does not accept this login any more* | The key was turned off or the login taken back. Connect it again |
 | *uncertain*, or *unresolved* | It was sent and nobody could see whether it arrived. Look into HubSpot or lemlist yourself. Dexraflow does not send it a second time |
 | A key was seen by somebody else | Turn it off at the tool first, then here |
-| Everything has to stop | The operator: `dexraflow-server pause 1`. A batch ends after the lead it is at |
+| Everything has to stop | The operator: `dexraflow-server pause 1`. A batch ends after the lead it is at, or before the first change of that lead |
 
 ## The end
 

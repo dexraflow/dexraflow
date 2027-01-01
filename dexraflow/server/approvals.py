@@ -39,11 +39,14 @@ def _unusable(what: str) -> DexraflowError:
     return DexraflowError("DX502", what, fix="Nothing was written. Approvals cannot be checked until this is repaired.")
 
 
-def _not_noted(what: str) -> DexraflowError:
-    """The same, when it is certain that the note is not there."""
-    e = _unusable(what)
+def _certainly_not(e: DexraflowError) -> DexraflowError:
     e.nothing_noted = True      # type: ignore[attr-defined]
     return e
+
+
+def _not_noted(what: str) -> DexraflowError:
+    """The same, when it is certain that the note is not there."""
+    return _certainly_not(_unusable(what))
 
 
 def _unknown(what: str) -> DexraflowError:
@@ -122,9 +125,12 @@ class Journal:
         line = line[:-1].replace("}", "\\u007d") + "}\n"       # so that only a whole line ends with one, whatever a person is called
         try:
             with self._open(fcntl.LOCK_EX) as fd:
-                known = self._read(fd, tenant)          # always: a file that was put back is noticed, and gets no note that would be lost
-                if unless is not None and (why := unless(known)):
-                    return why
+                try:
+                    known = self._read(fd, tenant)      # always: a file that was put back is noticed, and gets no note that would be lost
+                    if unless is not None and (why := unless(known)):
+                        return why
+                except DexraflowError as e:
+                    raise _certainly_not(e)
                 size = os.fstat(fd).st_size
                 if size and os.pread(fd, 1, size - 1) != b"\n":       # the computer failed in the middle of a line. This one gets its own
                     line = "\n" + line
@@ -300,7 +306,7 @@ class Approvals:
         try:
             why = self.journal.add(SENT, self.tenant, lambda known: self._over(known, plan_id), plan=code, target=f"RP-{plan_id}", run=self.run)
         except DexraflowError as e:
-            raise NotSent(str(e)) from e
+            raise NotSent(str(e), again=getattr(e, "nothing_noted", False)) from e
         if why:
             raise NotSent(why, over=True)
         self._used.add(plan_id)

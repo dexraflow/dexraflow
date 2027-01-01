@@ -172,6 +172,7 @@ curl -X POST https://api.example.com/v1/executions/events \
 | A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. When it ends with an error, run it again until it ends without one. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
 What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.
+A lead is never left half done for a stop: once something of it was written it is done to its end, also when it has to wait for some minutes in between. Before its first change the job asks once more. A lead that ends there keeps its approval, unless the use was noted already: then it ends as failed and needs a new plan.
 When an account has to go to another customer: `dexraflow-server release hubspot 12345678`. When two customers are one company and share an n8n: `dexraflow-server company 1 2`.
 
 ## Each day
@@ -205,7 +206,8 @@ a line that the owner of the database adds at the end, after the last copy.
 
 - A key that does not belong there or comes twice, a day in the future, an empty name or proof, or the number of another server: it does not count, and the command says what is wrong.
 - **The worker decides, and believes neither the API nor the database.** It reads the record anew before it opens anything for writing, before each lead and right before each change, like its list of approvers. Take the record away, and writing stops without a restart, also in the middle of a batch. What was approved stays so until the approval ends, and a new job goes on with it.
-- When the record cannot be read, nothing is written. The job is tried again for about half an hour. Once the use of an approval is noted, right before the first change of a lead, only the running job may go on with it: it asks again for half a minute, and then this lead ends as failed and needs a new plan.
+- When the record cannot be read, nothing is written. The job is tried again for about half an hour. Once the use of an approval is noted, right before the first change of a lead, only the running job may go on with it: before each change it asks again up to four times, in half a minute or more, and then this lead ends as failed and needs a new plan.
+  The same goes for the journal and the list of approvers, which can lie in the same store, and when HubSpot is busy or away and does not say whose a new token is. Only when nobody knows whether the use was noted, nothing is tried again.
 - **The record knows the server by its number only, and the number stays when what is under it changes.** So take the record away *first*, show the requirements that the change touches again, enter their new day and proof, and only then put the record back. The program does not notice any of these:
   - a move to another database service, account, region, key service or store (of the journal, the copy of the audit log, the list of approvers or the record itself);
   - an upgrade that touches one of the fifteen;

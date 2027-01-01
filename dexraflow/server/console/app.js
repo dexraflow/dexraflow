@@ -186,14 +186,14 @@ const STANDS = {awaiting_approval: ["waiting for a decision", "wait"], approved:
   complete: ["complete", "good"], invalid_data: ["with invalid data", "look"], conflict: ["in conflict", "look"], unknown: ["not known", "look"], recoverable: ["can be recovered", "wait"]};
 const RUNS = {queued: ["waits for a worker", "wait"], running: ["running", "wait"], waiting: ["waits for its next turn", "wait"], finished: ["finished", ""], failed: ["failed", "bad"], cancelled: ["cancelled", ""]};
 const KINDS = {inspect: "look at an execution", plan: "make a plan", apply: "apply what was approved", close: "close what was interrupted", detect: "look for failed executions", check: "check a connection", revoke: "withdraw a login at HubSpot"};
-const LEFT = {decided: "a person decided about it before, so another plan is made only on request", unsettled: "not everything could be read, or a write may still be on its way", in_use: "a plan for it is being applied, or was made a moment ago"};
+const LEFT = {decided: "a person decided about it, or about one of its leads, before, so another plan is made only on request", unsettled: "not everything could be read, or a write may still be on its way", in_use: "a plan for it is being applied, or was made a moment ago"};
 const SERVICES = {n8n: "n8n", hubspot: "HubSpot", lemlist: "lemlist", slack: "Slack"};
 const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look at the services yourself before anything else is done.", failed: "This was not written, or not all of it. Look at why, and correct it by hand or ask for a new plan.",
   applying: "This was sent, and is not verified yet. If no job works on it, apply it again: Dexraflow then only looks what became of it, or goes on."};
 /** A server for customers writes nothing until its security requirements were shown. Then nobody has to approve, and nothing here may ask for it. */
 const writesNothing = (...more) => h("div", {class: "box look"}, h("h2", null, "This server writes nothing yet"), p("Dexraflow looks for failed executions and makes plans here. It does not write to any service, and it takes no approval. Whoever runs this server switches that on, after its security requirements were shown."), ...more);
 const RAN_OUT = () => ["The approval ran out before it was applied, so nothing was written. ", link("look", "Ask for a new plan"), "."];
-const CLOSED = () => ["It was approved, and closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), "."];
+const CLOSED = () => ["It was closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), "."];
 const badge = ([name, tone]) => h("span", {class: "badge " + tone}, name);
 const stands = (x) => badge(STANDS[x] || [x, ""]);
 const counted = (rows) => { const n = {}; for (const x of rows) n[x] = (n[x] || 0) + 1; return n; };
@@ -270,12 +270,16 @@ async function overview() {
   const ready = {}, needs = new Map();                      // one row for a batch, or a plan of its own, and each way in which its plans need somebody
   let further = false;
   for (const [status, limit] of [["unresolved", 50], ["failed", 50], ["applying", 50], ["approved", 200], ["expired", 200], ["invalidated", 200]]) {
-    const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${["expired", "invalidated"].includes(status) ? "&approved=true" : ""}`);       // of those that were closed, only what somebody had approved
-    further ||= Boolean(said.next);
-    for (const x of said.plans) {
-      const to = x.batch || x.id, now = standing(x), row = to + " " + now;
-      if (now === "approved") (ready[to] ||= []).push(x); else if (!x.settled) needs.set(row, [...needs.get(row) || [], x]);
+    let next = "";
+    for (let pages = status === "invalidated" ? 5 : 1; pages && next !== null; pages--) {        // each new version of a policy closes all that waits, so these can be many, and most of them need nobody
+      const said = await ask(`/v1/recovery/plans?status=${status}&limit=${limit}${status === "expired" ? "&approved=true" : ""}${next && "&before=" + next}`);        // a proposal that nobody approved in time needs nobody
+      next = said.next;
+      for (const x of said.plans) {
+        const to = x.batch || x.id, now = standing(x), row = to + " " + now;
+        if (now === "approved") (ready[to] ||= []).push(x); else if (!x.settled) needs.set(row, [...needs.get(row) || [], x]);
+      }
     }
+    further ||= next !== null;
   }
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
   const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
@@ -405,7 +409,7 @@ function onePolicy(x) {
   const it = may("admin") && textOf(x.name, x);
   return [it && it.version !== x.version && meanwhile(x, it), h("div", null, facts([["Stands at", x.enabled ? badge(["switched on", "good"]) : badge(["switched off", ""])], ["Version", String(x.version)], ["Open plans", String(x.open_plans)], ["Digest", code12(x.digest)]])),
     may("admin") && x.enabled && button("Switch it off", async () => {
-      if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again.")], "Switch it off") === null) return;
+      if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again, and the overview does not list their leads: note down which of them still need somebody.")], "Switch it off") === null) return;
       const done = await post(`/v1/policies/${encodeURIComponent(x.name)}/disable`), [, before] = (await ask("/v1/policies/" + encodeURIComponent(x.name))).versions;
       if (before && before.version === it.version) it.version = done.version;        // it was this person who switched it off, and no colleague stored a version just before
       await route();
@@ -463,7 +467,7 @@ function editPolicy(it, before) {
     const other = !before || said.name !== before.name;
     if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow. With ", code("mode: read_only"), " it only says what it finds, and otherwise it proposes plans. It writes nothing without an approval."),
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
-      said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again.")], "Store it") === null) return;
+      said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again. The next look proposes anew what failed in the last 24 hours and nobody decided about. The rest stands on the overview under \"Needs a person\", until somebody asks for a new plan.")], "Store it") === null) return;
     const done = await store(mine, said.name), stored = {version: done.version, base: mine, sent: null}, there = texts.get(done.name);
     if (texts.get(key) !== it) throw new Gone();            // somebody else signed in
     if (done.name === key) Object.assign(it, stored);

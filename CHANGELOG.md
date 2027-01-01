@@ -55,7 +55,7 @@ All notable changes to this project are recorded here. The format follows
   - [the fifteen security requirements](docs/recovery/security.md), each with its tests and with what is still to show
   - [a lock on writing](docs/recovery/server.md#the-lock-on-writing): a server for customers writes to none of their services until a record says that all fifteen were shown on that very server. Finding and planning work without it. New: `DEXRAFLOW_QUALIFICATION` and `dexraflow-server qualification`
   - [the way of a customer from the invitation to the first plan](docs/recovery/onboarding.md), and [a list of what has to be shown before a first customer](docs/recovery/release-readiness.md)
-  Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`, and what is still undone can be proposed again.
+  Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy

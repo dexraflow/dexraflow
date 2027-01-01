@@ -28,6 +28,7 @@ from .approvals import (CUSTOMER_REMOVED, DISCONNECTED, FORBIDDEN, FORGOTTEN, FO
                         ROLES, SERVER)
 from .auth import APPROVER
 from .journal_s3 import patiently, slowly
+from .views import EARLIER_STATE
 
 log = logging.getLogger("dexraflow.server")
 HOUR = 3600                              # seconds between two markers, when nothing is applied
@@ -242,7 +243,7 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
             do("update dexraflow_meta set value = %s where key = 'marker'", (str(n),))
     for t in sorted(kept):
         with Upkeep(worker, schema, t, journal, by, clock) as one:
-            _, left = one.close_plans(one.ledger.plans(), "the database was put back to an earlier state")
+            _, left = one.close_plans(one.ledger.plans(), EARLIER_STATE)
             if left:
                 raise DexraflowError("DX503", f"Not all plans of customer {t} could be closed: {', '.join(left)}", "Everything is still held.", "Is a worker running? Run this again.")
             for contact in sorted({str(e["contact"]) for e in journal.entries(t) if e["what"] == FORGOTTEN}):

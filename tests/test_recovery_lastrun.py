@@ -10,6 +10,7 @@ from dexraflow.recovery import cli, lastrun
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.lastrun import CANNOT_TELL, NOT_RUN, RAN
 from dexraflow.recovery.service import RecoveryService
+from dexraflow.recovery.sources import EvidenceUnavailable
 from dexraflow.testing.recovery_sim import BEFORE, Fault
 
 HOUR = timedelta(hours=1)
@@ -169,8 +170,35 @@ def test_a_workflow_that_n8n_does_not_know_is_not_healthy(tmp_path):
     w.ran()
     w.edit("id: lead_qualification", "id: lead_qualfication")
     code, text = detect(w)
-    assert code == 4 and "no execution of a workflow with the id lead_qualfication" in text and "workflow.id" in text and "✓" not in text
+    assert code == 0 and "no execution of a workflow with the id lead_qualfication" in text and "workflow.id" in text and "✓" not in text
     assert json.loads(detect(w, "--json")[1])["workflow_not_known"] is True
+    w.edit("  connector: n8n\n", "  connector: n8n\n" + LINE)            # a team that says how often it runs is told with the exit code too
+    code, text = detect(w)
+    assert code == 4 and "no execution of a workflow with the id lead_qualfication" in text
+    assert detect(w, "--json")[0] == 4
+
+
+def test_no_answer_does_not_prove_that_n8n_does_not_know_the_workflow(tmp_path, monkeypatch):
+    def no_answer(*a):
+        raise EvidenceUnavailable("n8n did not answer")
+    w = World(tmp_path)
+    w.ran(started=T0 - 48 * HOUR)
+    monkeypatch.setattr(lastrun, "listed_ever", no_answer)
+    code, text = detect(w)
+    assert code == 0 and "listed nothing to look at" in text and "no execution of a workflow" not in text
+    assert "workflow_not_known" not in json.loads(detect(w, "--json")[1])
+
+
+def test_only_the_newest_runs_by_hand_are_opened(w):
+    """One run more than is opened, and the one by itself would be the next."""
+    ended(w, "7001", 30)
+    for i in range(lastrun.READ - 1):
+        ended(w, f"71{i:02}", 1, mode="manual")
+    assert (look(w).state, look(w).execution) == (NOT_RUN, "7001")
+    ended(w, "7199", 1, mode="manual")
+    w.n8n.calls.clear()
+    assert lastrun.check(w.engine(writes=False).source, w.policy, w.now).state == CANNOT_TELL
+    assert sum(p.count("/executions/") for _, p in w.n8n.calls) == lastrun.READ
 
 
 def test_a_known_workflow_with_a_quiet_day_is_as_before(tmp_path):

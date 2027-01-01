@@ -815,7 +815,7 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 All but `demo` take `--json`.
 
 **Exit codes:** 0 done, or nothing left to recover. 1 an error, a refused or failed correction, or a policy that does not fit the run.
-4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a `workflow.id` of which n8n shows no execution at all.
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a policy with `expect_run_every_hours` when nobody can tell whether the workflow ran.
 5 unfinished outcomes found, leads of a batch still waiting, or a workflow that [did not run](#a-workflow-that-stopped-running).
 `apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
 and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.

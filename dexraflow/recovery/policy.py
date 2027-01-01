@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +25,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,99}")
 PATH = re.compile(r"([a-z][a-z0-9_]*)((?:\.[A-Za-z0-9_-]+)+)")
 SUBJECT_KEYS = ("hubspot_contact_id", "email", "contact_property")
 MODES = ("approval_required", "read_only")
+LEAVE_OUT, KEEP_THEIRS = "leave_out", "keep_theirs"
 TYPES = ("string", "number", "boolean")
 CHANNEL = re.compile(r"[CG][A-Z0-9]{7,20}")          # a Slack channel's id. Not a name, a person or a direct message
 LABEL = re.compile(r"[^\W_][\w ./-]{0,39}")
@@ -54,9 +55,11 @@ class Ref:
     """`source.qualification_score`: a value in the output of a named step."""
     source: str
     path: tuple[str, ...]
+    may_be_empty: bool = False                # `when_empty: leave_out`
+    fixed: str = ""                           # `value`: the same words for every lead. Then there is no source
 
     def text(self) -> str:
-        return ".".join((self.source, *self.path))
+        return "the fixed value" if self.fixed else ".".join((self.source, *self.path))
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,8 @@ class FieldRule:
     minimum: Decimal | None = None
     maximum: Decimal | None = None
     one_of: tuple[str, ...] = ()
+    keep_changed: bool = False                # `when_changed: keep_theirs`
+    keep_filled: bool = False                 # `when_filled: keep_theirs`
 
 
 @dataclass(frozen=True)
@@ -354,6 +359,24 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             bad(where, f"`{m.group(1)}` is not listed under `sources`")
         return Ref(m.group(1), tuple(m.group(2)[1:].split(".")))
 
+    def chosen(where: str, v: Any, word: str) -> bool:
+        """A setting that has one word for an answer. Is it given?"""
+        if v is not None and v != word:
+            bad(where, f"can only be {word}, not {v!r}. Leave the setting out for anything else")
+        return v == word
+
+    def fixed(where: str, v: Any, kind: str = "string") -> str:
+        """The same value for every lead. YAML reads 007 as 7 and yes as true, so words have to be in quotes."""
+        if not isinstance(v, {"string": str, "number": (str, int, float), "boolean": (str, bool)}[kind]) or kind == "number" and isinstance(v, bool) or not str(v).strip():
+            bad(where, f"must be {'text in quotes' if kind == 'string' else 'a ' + kind}, not {v!r}")
+        elif "{{" in str(v) or "{%" in str(v):
+            bad(where, "must be a fixed value: templates and expressions are not supported. Use a source for a value of the lead")
+        elif len(str(v)) > MAX_WORDS:
+            bad(where, f"must be at most {MAX_WORDS} characters")
+        else:
+            return str(v).strip()
+        return ""
+
     sub = section("subject", ("key", "from", "property", "correlation"), ("key", "from"), top.get("subject") or {})
     if sub.get("key") and sub["key"] not in SUBJECT_KEYS:
         bad("subject.key", f"must be one of {', '.join(SUBJECT_KEYS)}")
@@ -378,7 +401,8 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         bad("outcome.required_fields", "must be a list of HubSpot properties, each with `expected_from`")
     for k, v in (rf if isinstance(rf, dict) else {}).items():
         where = f"outcome.required_fields.{k}"
-        spec = section(where, ("expected_from", "type", "min", "max", "one_of"), ("expected_from",), v)
+        is_fixed = isinstance(v, dict) and "value" in v
+        spec = section(where, ("expected_from", "value", "when_empty", "when_changed", "when_filled", "type", "min", "max", "one_of"), () if is_fixed else ("expected_from",), v)
         if not NAME.fullmatch(str(k)):
             bad(where, "is not a HubSpot property name")
         elif k in RESERVED or (str(k).startswith("hs_") and k != "hs_lead_status"):
@@ -403,9 +427,22 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
                 allowed_values.append(normalize(x, str(kind)))         # so that 87.0 here allows 87
             except ValueProblem as e:
                 bad(f"{where}.one_of", f"{str(x)[:40]!r} {e}")
-        if spec.get("expected_from"):
-            fields.append(FieldRule(str(k), ref(f"{where}.expected_from", spec["expected_from"]), str(kind), limits["min"], limits["max"],
-                                    tuple(allowed_values)))
+        leave = chosen(f"{where}.when_empty", spec.get("when_empty"), LEAVE_OUT)
+        keep = [chosen(f"{where}.{w}", spec.get(w), KEEP_THEIRS) for w in ("when_changed", "when_filled")]
+        if is_fixed and spec.get("expected_from"):
+            bad(where, "needs either `expected_from` or `value`, not both")
+        if is_fixed and leave:
+            bad(f"{where}.when_empty", "is only used with `expected_from`: a fixed value is never empty")
+        source = Ref("", (), fixed=fixed(f"{where}.value", spec["value"], kind if kind in TYPES else "string")) if is_fixed else None
+        if not is_fixed and spec.get("expected_from"):
+            source = replace(ref(f"{where}.expected_from", spec["expected_from"]), may_be_empty=leave)
+        if source:
+            fields.append(FieldRule(str(k), source, str(kind), limits["min"], limits["max"], tuple(allowed_values), *keep))
+            if source.fixed and kind in TYPES:
+                try:
+                    checked(source.fixed, fields[-1])
+                except ValueProblem as e:
+                    bad(f"{where}.value", str(e))
     if fields and not o.get("step"):
         bad("outcome.step", "is required with `required_fields`: the n8n node that should have written them")
     if o.get("step") and not rf:
@@ -443,7 +480,20 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         for k in v or {}:
             if not name.fullmatch(str(k)):
                 bad(f"{where}.{k}", what)
-        return [(str(k), ref(f"{where}.{k}", x)) for k, x in (v or {}).items()]
+        return [(str(k), entry(f"{where}.{k}", x)) for k, x in (v or {}).items()]
+
+    def entry(where: str, v: Any) -> Ref:
+        """`source.field`, or the longer way to write it, which can say more."""
+        if not isinstance(v, dict):
+            return ref(where, v)
+        spec = section(where, ("from", "value", "when_empty"), () if "value" in v else ("from",), v)
+        leave = chosen(f"{where}.when_empty", spec.get("when_empty"), LEAVE_OUT)
+        if "value" not in v:
+            return replace(ref(f"{where}.from", v["from"]), may_be_empty=leave) if v.get("from") else Ref("", ("",))
+        for k in ("from", "when_empty"):
+            if k in v:
+                bad(f"{where}.{k}", "is not used together with `value`, which is the same for every lead")
+        return Ref("", (), fixed=fixed(f"{where}.value", v["value"]))
 
     def steps(*of: str) -> set[str]:
         """The steps named so far: one step cannot be the one that does two different things in two services."""

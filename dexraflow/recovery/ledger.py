@@ -54,7 +54,8 @@ def _writes(body: dict) -> list:
     """What a plan would write, and on what condition, without the words that explain it. For what is looked up in another tool
     the words stay: they say what was seen there, and `apply` refuses a plan that no longer matches them."""
     return [{k: v for k, v in body["policy"].items() if k != "path"}, {k: v for k, v in body["workflow"].items() if k != "status"}, body["record"], body["preconditions"], body.get("channel"), body.get("outreach"),
-            [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]]]
+            [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]],
+            [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])]]
 
 
 @dataclass

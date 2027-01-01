@@ -126,7 +126,7 @@ dexraflow recovery validate policy.yaml
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
 | `outcome.step` | The n8n node that should have written the properties |
-| `outcome.required_fields` | Each property, its source, and optionally `type`, `min`, `max`, `one_of` |
+| `outcome.required_fields` | Each property, its source (`expected_from`) or a fixed `value`, and optionally `type`, `min`, `max`, `one_of`, `when_empty`, `when_changed`, `when_filled`. [What the last three mean](#each-field-by-itself) |
 | `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes` |
 | `outcome.task` | The node, and the task's fixed `subject` and `body` |
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
@@ -140,6 +140,48 @@ dexraflow recovery validate policy.yaml
 
 A policy holds no code: no expressions, templates or commands. Some properties cannot be set by a
 recovery, such as the email and the lifecycle stage. An unknown setting is an error, not ignored.
+
+### Each field by itself
+
+Without more words, one field stops all of them: when a source is empty, or somebody changed one of the properties in HubSpot, a person has to look at the contact. With these words the other fields can still be repaired:
+
+```yaml
+  required_fields:
+    jobtitle:    {expected_from: lead.title, when_empty: leave_out}
+    phone:       {expected_from: lead.phone, when_changed: keep_theirs}
+    company:     {expected_from: lead.company, when_filled: keep_theirs}
+    lead_source: {value: "Website form"}
+```
+
+| Words | Meaning |
+|---|---|
+| `when_empty: leave_out` | The source step ended well and has no value there: the property stays as it is in HubSpot. It is not cleared |
+| `when_changed: keep_theirs` | The property was changed or cleared in HubSpot after the execution started, by anybody: that stays |
+| `when_filled: keep_theirs` | HubSpot has any other value already, also an old one: that stays. Only an empty property is filled. Alone, a property that somebody cleared after the execution started still needs a person |
+| `value: "..."` | The same value for every lead, instead of `expected_from`. Put text in quotes. No templates |
+
+Each of them has only this one word. Without it, all is as before. In `include` of a [lemlist enrollment](#add-a-missing-lead-to-a-lemlist-campaign) or a [Slack message](#send-a-missing-slack-message) a line can have `when_empty` or a fixed value too:
+
+```yaml
+    include:
+      Score: source.qualification_score
+      LinkedIn: {from: lead.linkedin, when_empty: leave_out}
+      Source: {value: "Website form"}
+```
+
+**Do not leave out a variable that the text of a lemlist email uses.** The email could then be sent with a hole in it.
+
+What you can count on:
+
+- **The plan names each field that it leaves as it is, and why**, under "Not fixed by this plan". That is a part of what you approve. When it is not the same any more at `apply`, nothing is written and you plan again.
+- **An empty value and a missing one are two things.** "is empty" means the field is there, with nothing in it. "is not in the output of" means the step gave no such field: it can have another name now, and then it is left out for every lead. `detect` also names a missing field for runs that are otherwise complete.
+- **A failed step is never "empty".** When the source step, or any step that began before it, failed or may have failed, the value is "not known", and nothing is proposed for that change. That holds also for a step in `accept_failures_of`.
+- When no field at all has a value, the contact is "not known" and never complete.
+- **To keep wins over `correct_mapping`.** A property with a keep word is left alone also when this step itself wrote it wrongly.
+- What Dexraflow writes has to be there when it reads it back. When something else overwrites it right away, the plan has failed, also for a property with a keep word.
+- **When the plan is done, the contact counts as finished for this execution and this policy.** What was left out is not written later, when the source has a value. A property that you add to the policy afterwards is not written either. The plan says so.
+
+It was tested with simulated services only, not with a real account.
 
 ## Add a missing lead to a lemlist campaign
 
@@ -196,6 +238,7 @@ that one person, after the same approval.
 - It is done after the changes in HubSpot and before the Slack message.
 - lemlist refuses a lead that is in the campaign already, or in another one. So even when n8n's own request
   arrives late, there is one enrollment.
+- A variable can be [left out when it is empty, or have a fixed value](#each-field-by-itself). Do not leave out one that the text of an email uses.
 - The lead carries a variable `dexraflowRecovery`, by which it is found again. A request whose answer was
   lost is looked up, and never sent again.
 - Values that lemlist already has for the person are kept, and empty ones are filled. A value whose name starts
@@ -264,6 +307,7 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 | The contact cannot be repaired | The message waits: nobody is told about a record that is wrong |
 | The execution is more than 30 days old | Not proposed |
 
+- A line of `include` can be [left out when it is empty, or have a fixed value](#each-field-by-itself).
 - The message is always the last step of a plan. If a write to HubSpot or lemlist fails, it is not sent.
 - It says that Dexraflow sent it, and carries an id by which it is found again.
 - A message whose answer was lost is looked for, and never sent again.

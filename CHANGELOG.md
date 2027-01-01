@@ -74,6 +74,10 @@ All notable changes to this project are recorded here. The format follows
   Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan, their policy does not cover them any more, or an approver puts them away. What nobody approved within its 24 hours ends as `expired` and does not come back.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
+- Each field of a recovery policy by itself (experimental, tested with simulated services): `when_empty: leave_out`, `when_changed: keep_theirs` and `when_filled: keep_theirs` on a property leave that one as it
+  is, and the others are still repaired. `value: "..."` gives every lead the same value. `include` of a Slack message or a lemlist enrollment can have `when_empty` and `value` too.
+  The plan names what it leaves out, and that is a part of what is approved. It is not written later: when the plan is done, the contact counts as finished.
+  A failed step is never taken for an empty value. A policy and a plan without the new words keep their digest. [How it works](docs/recovery/README.md#each-field-by-itself)
 - `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
   its approvals. Tested with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy

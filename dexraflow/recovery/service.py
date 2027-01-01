@@ -275,7 +275,7 @@ def as_json(result: Reconciliation) -> dict[str, Any]:
     return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
             **({"refused_before_the_list": ex.refused} if ex.refused else {}),
             "contact": result.object_id, "not_covered": result.not_covered, "failed_elsewhere": result.failed_elsewhere,
-            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
+            "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes], **({"left_out": f.left_out} if f.left_out else {})} for f in result.findings]}
 
 
 def _chain(ex: Execution) -> set[str]:

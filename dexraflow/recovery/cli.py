@@ -25,7 +25,8 @@ from . import ledger as L
 from . import policy as policies
 from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
 from .engine import NOT_KNOWN
-from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
+from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, Execution, place
+from .reconcile import LABEL, MISSING
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 from .service import as_json as _as_json
 
@@ -217,11 +218,37 @@ def _found(result: Any, once: bool = False) -> list[str]:
         rows.append(f"  {ui.status(word.upper(), tone)}  {'' if once else f.label + ': '}{text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification != COMPLETE:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
+        rows += [f"        {_left(f.kind, x)}" for x in f.left_out]
         if f.wait_until:
             rows.append(f"        look again after {f.wait_until:%Y-%m-%d %H:%M} UTC")
         if f.recovery not in ("NONE", ""):
             rows.append(f"        recovery so far: {f.recovery.replace('_', ' ').lower()}")
     return rows
+
+
+def _left(kind: str, x: dict[str, str]) -> str:
+    """One field that the policy does not write, and why."""
+    return f"{x['field']} is {'left as it is' if kind == UPDATE else 'left out'}: {text(x['why'], 400)}."
+
+
+def _not_written(b: dict) -> list[tuple[str, str]]:
+    """What a plan leaves out: (the change, the sentence). The last one is about what that means later."""
+    rows = b.get("left_out", [])
+    return [(LABEL[x["kind"]], _left(x["kind"], x)) for x in rows] + ([("Later", FINISHED)] if {x["kind"] for x in rows} & {a["kind"] for a in b["actions"]} else [])
+
+
+FINISHED = "when this plan is done, this execution counts as finished for the contact. What is left out here is not written later, and neither is a field that is added to the policy afterwards."
+
+
+def _renamed(results: list) -> list[str]:
+    """Fields that the source did not have at all, each once. A run that is otherwise complete is not listed, and nobody would see it."""
+    seen: dict[str, list[str]] = {}
+    for r in results:
+        for f in r.findings:
+            for x in f.left_out if r.confirmed else ():
+                if x["because"] == MISSING and r.execution.id not in seen.setdefault(_left(f.kind, x), []):
+                    seen[_left(f.kind, x)].append(r.execution.id)
+    return [f"{line} Seen in {ui.plural(len(ids), 'execution')}: {', '.join(text(i) for i in ids[:5])}{' and others' if ids[5:] else ''}." for line, ids in seen.items()]
 
 
 def _which(result: Any) -> str:
@@ -407,6 +434,8 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             for r in open_ones:
                 out(f"\nExecution {text(r.execution.id)}{_which(r)}")
                 out("\n".join(_found(r) + _failed(r)))
+            for line in _renamed(found):
+                out("\n" + line)
             if not complete:
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
             if seen.unfinished:
@@ -469,8 +498,10 @@ def proposal(p: dict) -> list[str]:
     out += ["", ui.heading("Why this is considered safe")] + _safe(b)
     if b["preconditions"]:
         out.append(f"  It also requires: {', '.join(f'{k} = {text(v)}' for k, v in b['preconditions'])}.")
-    if b["remaining"] or b["not_covered"]:
+    left = _not_written(b)
+    if b["remaining"] or b["not_covered"] or left:
         out += ["", ui.heading("Not fixed by this plan")] + [f"  {r['label']}: {text(r['why'], 260)}." for r in b["remaining"]]
+        out += [f"  {label}: {why}" for label, why in left]
         out += _undone([(None, b["not_covered"], b.get("failed_elsewhere", []))])
     out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for a in b["actions"])]
     if p["approval"]:
@@ -557,6 +588,7 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
             out += _change(a)
             out.append(f"    why: {text(a['explanation'], 600)}. {'; '.join(text(x, 400) for x in a['evidence'])}")
         out += [f"  not fixed: {r['label']}: {text(r['why'], 260)}" for r in b["remaining"]]
+        out += [f"  not fixed: {label}: {why}" for label, why in _not_written(b)[:len(b.get("left_out", []))]]
         out += [f"  Outcome: {text(p['result'], 300)}."] if p["result"] else []
         out += [f"  Written all the same: {_and(written[p['id']])}."] if (written or {}).get(p["id"]) else []
     if batch["others"]:
@@ -572,6 +604,7 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
         every = {"actions": list(kinds.values()), **{k: True for k in ("channel", "outreach") if any(p["body"].get(k) for p in whole)}}
         out += ["", ui.heading("Why this is considered safe, for each lead")] + _safe(every)
         out += EACH_ALONE
+        out += [f"  {FINISHED[0].upper()}{FINISHED[1:]}"] if any(len(_not_written(p["body"])) > len(p["body"].get("left_out", [])) for p in whole) else []
         needed = {f"{k} = {text(v)}" for p in whole for k, v in p["body"]["preconditions"]}
         out += [f"  It also requires: {', '.join(sorted(needed))}."] if needed else []
         out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for p in whole for a in p["body"]["actions"])]

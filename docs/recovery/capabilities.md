@@ -14,6 +14,7 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Tell a lost answer from a failure | Works | |
 | Propose the smallest correction | Works | One contact per plan, one plan for each lead |
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
+| Repair some properties when another is empty or was changed | Works in simulation | Only where the policy says so for that property: [the words](README.md#each-field-by-itself). What is left out is not written later |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
@@ -46,7 +47,7 @@ tried):
 
 | Operation | Supported when | Otherwise |
 |---|---|---|
-| Set contact properties | HubSpot shows them missing and unchanged since the execution started | Conflict or unknown |
+| Set contact properties | HubSpot shows them missing and unchanged since the execution started. A property can be left out when the policy says so | Conflict or unknown |
 | Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
 | Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
 | Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and no write to a CRM before it is open, and the contact is right or put right first | Left to a person |

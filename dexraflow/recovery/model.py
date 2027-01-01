@@ -279,6 +279,7 @@ class Finding:
     detail: str = ""                     # the destination's own words about a failed read: shown, never stored
     unread: bool = False                 # it could not be looked at now, so more can be known later
     held: bool = False                   # it could be done, but waits for an earlier one that is not settled
+    left_out: list[dict[str, str]] = field(default_factory=list)             # what the policy does not write here: {field, because, why}. Without the value
 
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -29,10 +30,16 @@ GOES_ON = ("running", "paused", "draft")          # a lemlist campaign that stil
 _EMAIL = re.compile(r"[^\s@/<>,;\"']+@[^\s@/<>,;\"']+\.[^\s@/<>,;\"'.]+")
 
 
+# Why a field is left out. The first two are about the source, the others about HubSpot.
+EMPTY, MISSING, CHANGED, FILLED = "empty", "missing", "changed", "filled"
+RENAMED = ". That is not the same as empty: the value can have another name now"
+
+
 class Unresolved(Exception):
-    def __init__(self, why: str, failure_class: str = c.INVALID_INPUT):
+    def __init__(self, why: str, failure_class: str = c.INVALID_INPUT, gap: str = ""):
         super().__init__(why)
         self.why, self.failure_class = why, failure_class
+        self.gap = gap                       # EMPTY or MISSING: the step ended well, and has no value there
 
 
 @dataclass
@@ -65,6 +72,8 @@ def marker(key: str) -> str:
 
 def value_of(ref: Ref, policy: Policy, execution: Execution):
     """The authoritative value, from the one item the named step produced."""
+    if ref.fixed:
+        return ref.fixed
     name = policy.sources[ref.source]
     step = execution.step(name)
     if name not in execution.known_steps:
@@ -76,7 +85,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
     if not step.items:
         raise Unresolved(f"the step {name!r} produced nothing")
     here = step.items[0]
-    for part in ref.path:
+    for i, part in enumerate(ref.path, 1):
         if isinstance(here, dict) and part in here:
             here = here[part]
         elif isinstance(here, list) and part.isdigit() and int(part) < len(here):
@@ -84,22 +93,49 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
                 raise Unresolved(f"{ref.text()} is one place in a list that is for several leads. Take the value from the step that lists the leads, or from one after it", c.UNSUPPORTED)
             here = here[int(part)]
         else:
-            raise Unresolved(f"{ref.text()} is not in the output of {name!r}")
+            raise Unresolved(f"{ref.text()} is not in the output of {name!r}", gap=MISSING if isinstance(here, dict) and i == len(ref.path) else "")
     if here is None or here == "" or isinstance(here, (dict, list)):
-        raise Unresolved(f"{ref.text()} is empty" if here in (None, "") else f"{ref.text()} is not a single value")
+        raise Unresolved(f"{ref.text()} is empty", gap=EMPTY) if here in (None, "") else Unresolved(f"{ref.text()} is not a single value")
     if any(at_path(item, ref.path) not in (None, "", here) for item in execution.twins.get(name, ())):
         raise Unresolved(f"the step {name!r} has another value of {ref.text()} that can be this lead's too", c.UNSUPPORTED)
     return here
+
+
+def _or_none(ref: Ref, policy: Policy, execution: Execution, field: str, left: list[dict[str, str]]):
+    """`value_of`, or None where the policy leaves the field out when the source has nothing. Then `left` says so. Only a
+    step that ended well can have nothing. After a failure before it the value may exist, so it stays "not known"."""
+    try:
+        value = value_of(ref, policy, execution)
+        if not ref.may_be_empty or str(value).strip():
+            return value
+        why, gap = f"{ref.text()} is empty", EMPTY
+    except Unresolved as e:
+        if not ref.may_be_empty or not e.gap:
+            raise
+        why, gap = e.why, e.gap
+    name = policy.sources[ref.source]
+    if any(at_path(item, ref.path) not in (None, "") for item in execution.twins.get(name, ())):
+        raise Unresolved(f"the step {name!r} has another value of {ref.text()} that can be this lead's too", c.UNSUPPORTED)
+    if step := _failed_before(execution, name):
+        raise Unresolved(f"{why}, and that can be because the step {step!r} before it failed or may have failed", c.UNSUPPORTED)
+    left.append({"field": field, "because": gap, "why": why + (RENAMED if gap == MISSING else "")})
+    return None
+
+
+def _failed_before(execution: Execution, name: str) -> str:
+    """A step that began before this one and failed, or of which nobody knows whether it did."""
+    order = {n: (s.started_at.timestamp() if s.started_at else 0.0, i) for i, (n, s) in enumerate(execution.steps.items())}
+    return next((n for n, s in execution.steps.items() if order[n] < order[name] and (s.state == UNKNOWN or s.state == FAILED and not s.handed)), "")
 
 
 def subject_of(policy: Policy, execution: Execution) -> str:
     return str(value_of(policy.subject_ref, policy, execution)).strip()
 
 
-def expected_of(kind: str, policy: Policy, execution: Execution) -> dict[str, str]:
+def expected_of(kind: str, policy: Policy, execution: Execution, left: list[dict[str, str]] | None = None) -> dict[str, str]:
     """What should be true, from the policy and the execution alone. Only values that can be
-    shown whole to the person who approves them."""
-    out = _expected(kind, policy, execution)
+    shown whole to the person who approves them. `left` gets what the policy leaves out because the source has nothing."""
+    out = _expected(kind, policy, execution, [] if left is None else left)
     for name, value in out.items():
         if len(value) > MAX_SHOWN:
             raise Unresolved(f"the value for {name} is longer than {MAX_SHOWN} characters, too long to review")
@@ -108,22 +144,24 @@ def expected_of(kind: str, policy: Policy, execution: Execution) -> dict[str, st
     return out
 
 
-def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]:
+def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[str, str]]) -> dict[str, str]:
     if kind == TASK:
         return {"subject": policy.task.subject, "body": policy.task.body}
     if kind == MESSAGE:
         rule = policy.message
-        about, *rest = [" ".join(str(value_of(r, policy, execution)).split()) for r in (rule.about, *(r for _, r in rule.include))]       # one line each
+        about = " ".join(str(value_of(rule.about, policy, execution)).split())
+        rest = [(name, _or_none(r, policy, execution, name, left)) for name, r in rule.include]
         if len(about) < 3:
             raise Unresolved(f"{rule.about.text()} is too short to tell which lead a message is about")
-        lines = [rule.text, f"Lead: {about}", *(f"{name}: {value}" for (name, _), value in zip(rule.include, rest))]
+        lines = [rule.text, f"Lead: {about}", *(f"{name}: {' '.join(str(value).split())}" for name, value in rest if value is not None)]       # one line each
         return {"channel": rule.channel, "text": rule.text, "about": about, "message": "\n".join(lines)}
     if kind == ENROLL:
         plan = policy.enrollment
         email = str(value_of(plan.email, policy, execution)).strip()
         if not _EMAIL.fullmatch(email):
             raise Unresolved(f"{plan.email.text()} is not an email address")
-        values = {name: normalize(value_of(r, policy, execution), "string") for name, r in plan.include}
+        found = {name: _or_none(r, policy, execution, name, left) for name, r in plan.include}
+        values = {name: normalize(value, "string") for name, value in found.items() if value is not None}
         for name, value in values.items():
             if not value:
                 raise Unresolved(f"the value for {name} is empty")
@@ -143,9 +181,13 @@ def _expected(kind: str, policy: Policy, execution: Execution) -> dict[str, str]
     out = {}
     for rule in policy.fields:
         try:
-            out[rule.name] = checked(value_of(rule.ref, policy, execution), rule)
+            value = _or_none(rule.ref, policy, execution, rule.name, left)
+            if value is not None:
+                out[rule.name] = checked(value, rule)
         except ValueProblem as e:
             raise Unresolved(f"{rule.ref.text()} {e}") from None
+    if not out:                              # a step that gives nothing at all is more likely broken than right
+        raise Unresolved("there is no value for any of the fields: " + ", ".join(x["why"].removesuffix(RENAMED) for x in left))
     return out
 
 
@@ -210,8 +252,9 @@ def _not_saved(execution: Execution) -> str:
 
 
 def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
-              skip: tuple[str, ...] = (), outreach: OutreachDestination | None = None) -> Reconciliation:
-    """One finding per operation the policy describes, except those in `skip`."""
+              skip: tuple[str, ...] = (), outreach: OutreachDestination | None = None, ours: Collection[str] = ()) -> Reconciliation:
+    """One finding per operation the policy describes, except those in `skip`. `ours`: the fields that an approved plan
+    writes. Another value there is then not kept but a conflict."""
     out = Reconciliation(execution)
     kinds = [k for k in policy.kinds() if k not in skip]
     covered = {policy.step_for(k) for k in policy.kinds()}
@@ -295,8 +338,9 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             why = f"the step {step.name!r} ran {step.runs} times, for one lead again or for several. A person has to look" if again else f"the step {step.name!r} handled several items. A partly finished batch needs a person" + (". The policy takes one lead in each execution (`max_batch_size: 1`)" if policy.max_batch_size == 1 else "")
             out.findings.append(finding(kind, UNKNOWN, why, c.UNSUPPORTED))
             continue
+        left: list[dict[str, str]] = []
         try:
-            expected = expected_of(kind, policy, execution)
+            expected = expected_of(kind, policy, execution, left)
         except Unresolved as e:
             out.findings.append(finding(kind, UNKNOWN, f"what should be there is not known: {e.why}", e.failure_class))
             continue
@@ -312,12 +356,12 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             key = operation_key(destination.account_id, execution, policy.name, kind)
             state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous, _addresses(policy, execution)) if kind == MESSAGE else
                                          _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
-                                         _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous))
+                                         _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous, left, ours))
         except DestinationError as e:
             unread = True
             state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
-        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail, unread=unread)
+        f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail, unread=unread, left_out=[x for x in left if state in (COMPLETE, INCOMPLETE) or x["because"] in (EMPTY, MISSING)])
         f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
@@ -447,36 +491,47 @@ def _task_owner(out: Reconciliation, destination: Destination) -> None:
 
 
 def _judge(kind: str, policy: Policy, execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot,
-           destination: Destination, key: str, ambiguous: bool) -> tuple[str, str, str, list[Change]]:
-    """(verification, reason, class or "", changes)."""
+           destination: Destination, key: str, ambiguous: bool, left: list[dict[str, str]], ours: Collection[str]) -> tuple[str, str, str, list[Change]]:
+    """(verification, reason, class or "", changes). `left` gets the fields whose value in HubSpot the policy keeps."""
     if kind == TASK:
         return _judge_task(execution, expected, snapshot, destination, key, ambiguous)
     changes, corrected = [], False
-    types = {f.name: f.type for f in policy.fields}
+    rules = {f.name: f for f in policy.fields}
     for name, want in expected.items():
-        fs = snapshot.fields[name]
+        fs, rule = snapshot.fields[name], rules.get(name) if kind == UPDATE else None
+        keep = rule if name not in ours else None
         if not fs.defined:
             return UNKNOWN, f"HubSpot has no contact property named {name}", c.UNSUPPORTED, []
-        if same(fs.value, want, types.get(name, "string")) and not fs.empty:
+        if same(fs.value, want, rule.type if rule else "string") and not fs.empty:
+            continue
+        if keep and keep.keep_filled and not fs.empty:
+            left.append({"field": name, "because": FILLED, "why": "HubSpot has a value already, and the policy keeps it"})
             continue
         if not fs.history_known:
             return UNKNOWN, f"HubSpot did not show when {name} was last changed", c.UNSUPPORTED, []
+        if keep and keep.keep_changed and changed_since(fs, execution):
+            left.append({"field": name, "because": CHANGED, "why": f"it was {'cleared' if fs.empty else 'changed'} in HubSpot after the execution started{_by(fs)}, and the policy keeps that"})
+            continue
         if kind == OWNER and not fs.empty:
             return CONFLICTED, "the contact already has another owner. It is left alone", c.CONCURRENT, []
         if changed_since(fs, execution):
             if not (policy.correct_mapping and kind == UPDATE and _wrote_it(step, name, fs)):
-                who = f" ({fs.changed_by})" if fs.changed_by else ""
-                return CONFLICTED, f"{name} was changed in HubSpot after the execution started{who}. The newer value is kept", c.CONCURRENT, []
+                return CONFLICTED, f"{name} was changed in HubSpot after the execution started{_by(fs)}. The newer value is kept", c.CONCURRENT, []
             corrected = True
         changes.append(Change(name, fs.value, want, fs.changed_at.isoformat() if fs.changed_at else None))
     if not changes:
-        return COMPLETE, "HubSpot already has " + ("the expected owner" if kind == OWNER else "every expected value"), "", []
+        every = "every expected value" + (", apart from what the policy leaves as it is" if left else "")
+        return COMPLETE, "HubSpot already has " + ("the expected owner" if kind == OWNER else every), "", []
     if kind == OWNER and expected[OWNER_FIELD] not in destination.active_owners():
         return UNKNOWN, f"owner {expected[OWNER_FIELD]} is not an active HubSpot owner", c.INVALID_INPUT, []
     names = ", ".join(x.field for x in changes)
     if corrected:
         return INCOMPLETE, f"the workflow wrote another value than its own source says: {names}", c.INVALID_MAPPING, changes
     return INCOMPLETE, f"HubSpot shows this was never written: {names}", "", changes
+
+
+def _by(fs: FieldState) -> str:
+    return f" ({fs.changed_by})" if fs.changed_by else ""
 
 
 def _judge_task(execution: Execution, expected: dict[str, str], snapshot: Snapshot, destination: Destination, key: str,

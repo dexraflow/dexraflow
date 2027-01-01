@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import sys
 import unicodedata
 from datetime import timedelta
 from pathlib import Path

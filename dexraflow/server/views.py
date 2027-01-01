@@ -2,14 +2,15 @@
 interruption that would leave out the leads before it."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, Callable
 
 from ..recovery import classify, cli
 from ..recovery import ledger as L
 from ..recovery.batch import Batches
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import CREATES
+from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED
 from ..recovery.service import Planned, text
 from ..util import parse_ts
 
@@ -24,6 +25,47 @@ def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict
     else:
         return {"expires_at": None, "expired": status == L.EXPIRED}
     return {"expires_at": end.isoformat(), "expired": engine.clock() >= end}
+
+
+def stand(engine: RecoveryEngine, p: dict) -> dict:
+    """The plan as it stands now. The ledger notes that the time is over only when somebody tries, and until then would say "approved"."""
+    return {**p, "status": L.EXPIRED} if ends_at(engine, p["status"], p["created_at"], p["approval"])["expired"] else p
+
+
+def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
+    """Which of these plans that ended without success need nobody any more. For each lead the newest plan says how it stands, so an older one is not listed,
+    but for a change that no newer one speaks for: a plan holds only what could be corrected when it was made. What could not be read just then, was tried too
+    often, or belongs to another policy is not in it, and nobody would hear of that when the newer one ends well.
+    A proposal that nobody approved in time, or that can never be approved, says nothing about its lead."""
+    ended = {p["id"]: p["body"] for p in plans if stand(engine, p)["status"] in (L.FAILED, L.UNRESOLVED, L.EXPIRED, L.INVALIDATED)}
+    asked = {n: b for n, b in ended.items() if not b.get("purged")}         # of the others nobody can see any more what they were about
+    if not asked:
+        return set(ended)
+    found = {key: (recovery == RECOVERED or seen == COMPLETE, seen == CONFLICTED, execution) for key, recovery, seen, execution in rows(
+        "select key, recovery_state, verification_state, (data::json->'execution_id')::text from recovery_operations where key = any(?)", (sorted({a["key"] for b in asked.values() for a in b["actions"]}),))}
+    # A retry by n8n is another execution with the same operations. Compared as the JSON spells them: to spell them out, PostgreSQL would have to accept every character.
+    executions = {json.dumps(b["workflow"]["execution_id"]) for b in asked.values()} | {x[2] for x in found.values() if x[2]}
+    speaks: dict[Any, int] = {}                 # for what -> the newest plan that does. The rows come in the order of their numbers
+    for n, status, made, data, given in rows("select id, status, created_at, data, approval from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
+        b = json.loads(data)
+        if given or stand(engine, {"status": status, "created_at": made, "approval": None})["status"] not in (L.EXPIRED, L.INVALIDATED) and (status != L.WAITING or b["policy"].get("mode") != "read_only"):
+            speaks.update(dict.fromkeys([x for a in b["actions"] for x in _names(b, a)] + [(_lead(b), "changed")] + [(_lead(b), "no")] * (status in (L.REJECTED, L.CANCELLED)), n))
+
+    def over(n: int, b: dict, a: dict) -> bool:
+        """It is right by now, or a newer plan has it too. Or that plan was refused by a person, which decides about the lead, or says itself that somebody changed this meanwhile."""
+        right, changed, _ = found.get(a["key"], (False, False, None))
+        return right or any(speaks.get(x, 0) > n for x in [*_names(b, a), (_lead(b), "no")] + [(_lead(b), "changed")] * changed)
+    return ended.keys() - {n for n, b in asked.items() if not all(over(n, b, a) for a in b["actions"])}
+
+
+def _lead(b: dict) -> tuple[str, ...]:
+    """As far as one policy goes: another one for the same workflow is about other changes."""
+    return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["policy"]["name"]
+
+
+def _names(b: dict, a: dict) -> list[Any]:
+    """What a change is known by: its key, and, for a policy that got another name, which gives another key, exactly what it does for whom."""
+    return [a["key"], (*_lead(b)[:3], json.dumps([a["kind"], a.get("step"), a.get("expected")], sort_keys=True))]
 
 
 def _joined(lines: list[str]) -> str:
@@ -71,7 +113,7 @@ def batch_review(engine: RecoveryEngine, b: dict, plans: list[dict]) -> dict[str
     writes_to = list(dict.fromkeys(x for p in plans for x in cli._written(p["body"])))
     return {"workflow": f"{text(b['name'] or b['workflow'])} ({text(b['workflow'])}), n8n execution {text(b['execution'])}" + (f", which was {cli.ENDED[ended]}" if ended in cli.ENDED else ""),
             "account": f"HubSpot {whole[0]['body']['record']['account']}" if whole else "", "when_planned": cli._counted(b["counts"]) + (f". {part} of the plans can do only a part" if part else ""),
-            "now": cli._stand(plans), "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
+            "now": cli._stand([stand(engine, p) for p in plans]), "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
             "not_recovered": [{"lead": x["lead"], "contact": x["contact"], "state": cli.COUNTED[x["state"]], "why": text(x.get("why") or "", 400)} for x in b["others"]],
             "not_covered": [x.strip() for x in cli._undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"]) for p in whole)],
             "kinds": [{"label": a["label"], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in kinds.values()],
@@ -133,4 +175,4 @@ def planned_view(p: Planned) -> dict[str, Any]:
 
 
 WITHOUT = {"complete": "complete", "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
-__all__ = ["batch_view", "ends_at", "leads_view", "plan_view", "planned_view", "text"]
+__all__ = ["batch_view", "ends_at", "leads_view", "plan_view", "planned_view", "settled", "text"]

@@ -1,5 +1,6 @@
 """What a person looks at before they decide, and nothing that changes anything."""
 # Without postponed annotations: FastAPI has to read those that name something inside of `add`.
+import json
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends
@@ -26,23 +27,24 @@ def add(p: Any) -> None:
     @p.app.get("/v1/recovery/batches", tags=["recovery"])
     def batches(desk: Viewer, waiting: bool = False, before: Before = None, limit: Limit = 50) -> dict:
         """The newest batches, or with `waiting` those of which a plan can still be approved. `counts` is what was found when they were planned, `progress` how their plans stand now,
-        `waiting` how many of them can be approved. `next` is the value of `before` for the page after this one."""
+        `waiting` how many of them can be approved: none when the `mode` of their policy is `read_only`. `next` is the value of `before` for the page after this one."""
         rows, more = [], False
         for b in desk.engine.ledger.batches():
             if before is not None and b["id"] >= before:
                 continue
-            plans = [(i, status, ends_at(desk.engine, status, made)) for i, status, made in desk.store._rows("select id, status, created_at from recovery_plans where id = any(?) order by id", (b["plans"],))]
-            open_ones = [end["expires_at"] for _, status, end in plans if status == L.WAITING and not end["expired"]]
+            plans = [(i, status, ends_at(desk.engine, status, made, json.loads(approval) if approval else None)) for i, status, made, approval in desk.store._rows("select id, status, created_at, approval from recovery_plans where id = any(?) order by id", (b["plans"],))]
+            mode = desk.engine.ledger.plan(b["plans"][0])["body"]["policy"].get("mode") if b["plans"] else None        # they were made together, with one policy
+            open_ones = [end["expires_at"] for _, status, end in plans if status == L.WAITING and not end["expired"] and mode in (None, "approval_required")]
             if waiting and not open_ones:
                 continue
             if more := len(rows) == limit:
                 break
             progress: dict[str, int] = {}
-            for _, status, end in plans:        # one that nobody approved within a day is over, though the ledger notes that only when somebody tries
-                status = L.EXPIRED if status == L.WAITING and end["expired"] else status
+            for _, status, end in plans:        # one that nobody approved within a day, or applied in time, is over, though the ledger notes that only when somebody tries
+                status = L.EXPIRED if end["expired"] else status
                 progress[status] = progress.get(status, 0) + 1
             rows.append({"id": f"RB-{b['id']}", "created_at": b["created_at"], "execution": b["execution"], "policy": b["policy"], "workflow": b["name"] or b["workflow"], "leads": b["leads"], "counts": b["counts"],
-                         "progress": progress, "waiting": len(open_ones), "expires_at": min(open_ones, default=None)})
+                         "progress": progress, "mode": mode, "waiting": len(open_ones), "expires_at": min(open_ones, default=None)})
         return {"batches": rows, "next": int(rows[-1]["id"][3:]) if more else None}
 
     @p.app.get("/v1/jobs", tags=["jobs"])
@@ -76,5 +78,6 @@ def add(p: Any) -> None:
             new = policies.parse(what.text, "")
         except policies.PolicyError as e:
             return {"ok": False, "name": "", "problems": [{"line": x.line, "field": x.field, "message": mask(x.message)[:300]} for x in getattr(e, "problems", [])[:50]], "open_plans": 0}
+        desk.store.stored_already(new.name, what.text, desk.caller.label, what.instead_of)         # so it is said before anybody is asked whether to store it
         before = desk.store.policy(new.name)
         return {"ok": True, "name": new.name, "problems": [], "open_plans": len(p.open_plans(desk, new.name)) if before and before["digest"] != new.digest else 0}

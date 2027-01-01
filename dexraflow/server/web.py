@@ -32,7 +32,9 @@ log = logging.getLogger("dexraflow.server")
 HOURS, MINUTES = 12, 10                  # how long a session lasts at most, and how long somebody may take to log in
 SENDER, SENDERS = 240, 6000              # requests a minute of one sender whom nobody knows, and of all of them together
 WRONG, BEGUN = 10, 5                     # as so many counts a login that was refused, and one that is begun: it leaves a row in the database
-HERE, ALL_HERE = 20, 200                 # requests of one such sender, and of all, that are here at the same time: each can hold 256 KB
+HERE, ALL_HERE = 20, 100                 # requests of one such sender, or of one customer, and of all such senders, that are here at the same time: until the answer is out. Each can hold 256 KB
+READS, ALL_READS = 50, 120               # requests whose body is still on its way, of all strangers, and of all customers. ALL_READS and ALL_HERE together are far below `run.MOST_REQUESTS`
+UNTIL_SENT = "dexraflow.until_sent"      # in the scope of a request: what is left when its answer is out
 AT_ONCE, TURN = 8, 5.0                   # so many of them are worked on at once, each with a thread and a connection to the database. The others wait, for some seconds
 EXCHANGES = 4                            # and so many of those may wait for the login service
 FOR_PEOPLE = ("/auth/login", "/auth/callback", "/connect/hubspot/callback")     # where a browser is sent to: a person reads the answer
@@ -80,14 +82,22 @@ def _full() -> DexraflowError:
     return DexraflowError("DX401", "Too many requests to Dexraflow without a login that is known", fix="Wait a minute, and try again.", reason="too_many_requests")
 
 
+def _too_many_at_once() -> DexraflowError:
+    return DexraflowError("DX401", "Too many requests are being sent to Dexraflow at the same time", fix="Send fewer at once.", reason="too_many_requests")
+
+
 class Door:
     """The limits for whom nobody knows yet: for each sender, for all of them together, and for how many are worked on at once. Somebody who was
-    let in lately does not wait here (`Auth.known`). So strangers can only take the place of other strangers."""
+    let in within the last minute does not wait here (`Auth.known`). So strangers can only take the place of other strangers. For a customer it
+    only counts how many requests are here (`customer`). Whoever sends a request slowly, or does not read the answer, holds a connection for each.
+    Those that are still arriving have a limit of their own (`reading`), so they cannot keep out a request that is there already."""
 
     def __init__(self, one: float = SENDER, everybody: float = SENDERS, at_once: int = AT_ONCE):
         self.one, self.everybody, self.at_once = one, everybody, at_once
         self._seen: dict[str, tuple[float, float]] = {}
         self._all, self._here, self._working, self._lock = (0.0, 0.0), dict[str, int](), 0, threading.Lock()
+        self._customers: dict[int, int] = {}
+        self._reads = {True: 0, False: 0}       # of customers, of strangers
 
     @staticmethod
     def _now(seen: tuple[float, float], a_minute: float, now: float) -> float:
@@ -116,10 +126,37 @@ class Door:
         try:
             yield
         finally:
+            self._leave(self._here, who)
+
+    def _leave(self, here: dict[Any, int], who: Any) -> None:
+        with self._lock:
+            here[who] -= 1
+            if not here[who]:
+                del here[who]
+
+    @contextmanager
+    def customer(self, tenant: int) -> Iterator[None]:
+        with self._lock:
+            if self._customers.get(tenant, 0) >= HERE:
+                raise _too_many_at_once()
+            self._customers[tenant] = self._customers.get(tenant, 0) + 1
+        try:
+            yield
+        finally:
+            self._leave(self._customers, tenant)
+
+    @contextmanager
+    def reading(self, known: bool) -> Iterator[None]:
+        """While the body of a request arrives, and no longer."""
+        with self._lock:
+            if self._reads[known] >= (ALL_READS if known else READS):
+                raise _too_many_at_once() if known else _full()
+            self._reads[known] += 1
+        try:
+            yield
+        finally:
             with self._lock:
-                self._here[who] -= 1
-                if not self._here[who]:
-                    del self._here[who]
+                self._reads[known] -= 1
 
     async def turn(self) -> None:
         """Wait until less than `at_once` strangers are worked on. Without a thread: those are what all customers share."""
@@ -195,8 +232,8 @@ def add(p: Any) -> None:
         answer.set_cookie(name, value, max_age=seconds, path="/", secure=secure, httponly=True, samesite=same)
 
     @app.get("/healthz", tags=["setup"])
-    def health() -> dict:
-        """That this program runs, and nothing else: whoever asks can be anybody."""
+    async def health() -> dict:
+        """That this program runs, and nothing else: whoever asks can be anybody. Without a thread, so that it answers also when all of them are taken."""
         return {"ok": True}
 
     @app.get("/auth/login", tags=["browser"], include_in_schema=bool(console))
@@ -270,13 +307,13 @@ def add(p: Any) -> None:
 
     @app.get("/v1/session", tags=["browser"])
     def session(request: Request) -> dict:
-        """Who is logged in, also without a project. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers."""
+        """Who is logged in, also without a project. `as` is what a page sends along as X-Dexraflow-As, so that it does nothing for somebody else who signed in since. `may_create` says whether this person can make one now, and `login` whether there is a login for browsers."""
         out: dict[str, Any] = {"signed_in": False, "name": "", "project": None, "roles": [], "may_create": "off", "login": bool(console)}
         try:
             who: Login = auth.somebody(request)
         except NotSignedIn:
             return out
-        out |= {"signed_in": True, "name": who.label}
+        out |= {"signed_in": True, "name": who.label, "as": auth.shown(who)[0]}
         c = Connection(settings.dsn, who.tenant or 0, settings.schema)
         try:
             if not who.tenant:

@@ -140,14 +140,14 @@ def retry_after(response: Any, now: datetime | None = None) -> float | None:
         return None
 
 
-def wait_for(attempt: int, response: Any = None) -> float:
+def wait_for(attempt: int, response: Any = None, most: float = MAX_WAIT) -> float:
     """How long to wait before try number `attempt + 2`: the service's hint, else 1, 2, 4... seconds."""
     hint = retry_after(response) if response is not None else None
-    return min(MAX_WAIT, hint if hint is not None else float(2 ** attempt))
+    return min(most, hint if hint is not None else float(2 ** attempt))
 
 
-def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = ATTEMPTS) -> Any:
-    """Run `call` (which makes one HTTP request and returns the response) with retries.
+def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = ATTEMPTS, most: float = MAX_WAIT) -> Any:
+    """Run `call` (which makes one HTTP request and returns the response) with retries. `most`: seconds to wait before each, at most.
 
     Returns the last response: the caller turns a remaining error status into its own error.
     Raises Unreachable when no answer came back at all.
@@ -181,7 +181,7 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
         if status == 429 or (status >= 500 and repeatable):
             if last:
                 return response
-            time.sleep(wait_for(attempt, response))
+            time.sleep(wait_for(attempt, response, most))
             continue
         return response
     return response

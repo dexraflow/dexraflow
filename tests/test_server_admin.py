@@ -1,6 +1,7 @@
 """What the operator does: every act is in the audit log, and what takes something away is noted in the journal before it is done."""
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -8,7 +9,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
 from batch_world import lead  # noqa: E402
-from made_up_s3 import MadeUpS3  # noqa: E402
+from made_up_s3 import MadeUpS3, S3Error  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld, ssh_key  # noqa: E402
 
@@ -282,6 +283,81 @@ def test_a_server_whose_journal_and_list_are_in_s3(w, monkeypatch, tmp_path):
     assert str(n) in json.loads(S.open_file("s3://made-up-bucket/approvers.json").read_text())
 
 
+def test_init_in_a_cloud_can_be_run_again(w, monkeypatch):
+    s3 = MadeUpS3()
+    monkeypatch.setattr(S, "client", lambda: s3)
+    for name, value in {"JOURNAL": "s3://made-up-bucket/journal", "APPROVERS": "s3://made-up-bucket/approvers.json", "KMS_KEY": "alias/made-up"}.items():
+        monkeypatch.setenv(f"DEXRAFLOW_{name}", value)
+    s3.trouble["put"] = [None, "lost after"]               # the answer to the list of approvers
+    assert "was there already" not in staff("init")
+    S.open_file("s3://made-up-bucket/approvers.json").replace('{"1": {}}', MadeUpS3.etag(b"{}"))
+    assert "s3://made-up-bucket/approvers.json was there already" in staff("init")
+    assert S.open_file("s3://made-up-bucket/approvers.json").read_text() == '{"1": {}}'
+    s3.put_object(Bucket="made-up-bucket", Key="approvers.json", Body=b"[]", ChecksumAlgorithm="SHA256")
+    staff("init", code=2)                                   # something is there, and it is no list
+
+
+def in_s3(w, monkeypatch, **notes):
+    """The journal of this server is in S3, and so long that no look at it ends in time: `notes` more of the server, and of the customer."""
+    s3, was = MadeUpS3(), Journal(w.journal)
+    j = S.S3Journal(s3, "made-up-bucket", "journal")
+    monkeypatch.setattr(S, "client", lambda: s3)
+    monkeypatch.setenv("DEXRAFLOW_JOURNAL", "s3://made-up-bucket/journal")
+    for t in (0, *was.tenants()):
+        for e in was.entries(t):
+            j.add(**{k: v for k, v in e.items() if k != "at"})
+    for t, n in notes.items():
+        for i in range(n):
+            j.add("made up", int(t[1:]), n=i)
+    monkeypatch.setattr(S, "PORTION", 4)
+    monkeypatch.setattr(S, "WAIT", 0.0)
+    return s3
+
+
+@pytest.mark.parametrize("whose", ["t0", "t1"])
+def test_every_command_works_with_a_journal_of_years(w, monkeypatch, whose, capsys):
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    assert (a.tenant, b.tenant) == (1, 2)
+    in_s3(w, monkeypatch, **{whose: 30})
+    with pytest.raises(DexraflowError, match="still being read"):
+        S.open_journal("s3://made-up-bucket/journal").entries(int(whose[1:]))
+    key = w.pg.sql("insert into api_keys (tenant, person, name, hash, roles, expires_at) values (%s, %s, 'x', 'x', '{viewer}', now()) returning id", (a.tenant, a.operator.id))[0][0]
+    account = w.pg.sql("update connections set confirmed_at=now() where tenant=%s and service='hubspot' returning account", (a.tenant,))[0][0]
+    for command in (("pause", 1), ("resume", 1), ("four-eyes", 1, "on"), ("key-off", 1, key), ("roles", 1, a.admin.id, "--role", "viewer"), ("forbid", 1, "hubspot", "4242"), ("release", "hubspot", account),
+                    ("approver", 1, a.approver.id, "--remove"), ("person-off", 1, a.operator.id), ("forget", 1, 1002), ("purge", 1), ("signup", "off"), ("daily",), ("upgrade",), ("restored",), ("checked",),
+                    ("remove-customer", 1, "--yes-delete", "Customer A")):
+        staff(*command)
+    assert capsys.readouterr().err == "" and w.pg.sql("select id from tenants") == [(b.tenant,)]
+    monkeypatch.setattr(S, "SAY_EVERY", 0.0)
+    staff("restored")
+    assert "The journal of approvals is still being read: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [("approver", "1", "{sam}", "--remove"), ("remove-customer", "1", "--yes-delete", "Customer A")])
+def test_a_long_journal_is_read_before_the_customer_is_locked(w, monkeypatch, command):
+    """That takes minutes, in which nobody else could do anything for this customer."""
+    a, tried = w.ready("Customer A"), []
+    s3 = in_s3(w, monkeypatch, t1=30)
+
+    def free(what, kw):
+        if what == "get" and f"{1:020d}" in kw["Key"]:
+            tried.append(w.pg.sql("select id from tenants for update nowait"))
+    s3.before = free
+    monkeypatch.setattr(S, "TOGETHER", 1)
+    staff(*(x.format(sam=a.approver.id) for x in command))
+    assert len(tried) >= 30
+
+
+def test_somebody_is_taken_off_the_list_although_the_answer_got_lost(w, monkeypatch):
+    c, s3 = w.ready(), MadeUpS3()
+    monkeypatch.setattr(S, "client", lambda: s3)
+    monkeypatch.setenv("DEXRAFLOW_APPROVERS", "s3://made-up-bucket/approvers.json")
+    S.open_file("s3://made-up-bucket/approvers.json").replace(w.approvers.read_text(), None)
+    s3.trouble["put"] = ["lost after"]
+    staff("approver", c.tenant, c.approver.id, "--remove")
+    assert log(w, c.tenant) == [(WHO, "approver_unlisted", f"p{c.approver.id}")]
+
+
 def test_init_makes_a_server_that_can_start_and_never_a_second_one_over_it(w, monkeypatch, tmp_path):
     w.pg.sql(f"drop schema {w.pg.schema} cascade")
     w.pg.sql(f"create schema {w.pg.schema}")
@@ -348,3 +424,171 @@ def test_a_customer_is_removed_whole_and_nobody_else(w):
     assert not any(count(a.tenant).values()) and count(b.tenant) == theirs, count(a.tenant)
     assert w.pg.sql("select hash from browser_sessions") == [(str(b.tenant),)] and noted(w, a.tenant) == [{"what": "customer_removed"}]
     assert a.admin.call("GET", "/v1/me").status_code in (401, 403) and b.admin.call("GET", "/v1/me").status_code == 200
+
+
+def test_a_removal_that_failed_is_not_repeated_after_a_restore(w, monkeypatch):
+    """The customer goes on working, and nobody can take a note back."""
+    a, b = w.ready("Customer A"), w.ready("Customer B")
+    monkeypatch.setattr(A, "remove", lambda *x: (_ for _ in ()).throw(psycopg2.OperationalError("made up")))
+    staff("remove-customer", a.tenant, "--yes-delete", "Customer A", code=2)
+    monkeypatch.undo()
+    w.environment(monkeypatch)
+    assert not noted(w, a.tenant) and a.admin.call("GET", "/v1/me").status_code == 200
+    real = Journal._add
+    monkeypatch.setattr(Journal, "_add", lambda self, tenant, note, unless: real(self, tenant, note, unless) if tenant == 0 else (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+    staff("remove-customer", a.tenant, "--yes-delete", "Customer A", code=2)            # without the note nothing is deleted
+    monkeypatch.setattr(Journal, "_add", real)
+    staff("restored")
+    assert w.pg.sql("select id from tenants order by id") == [(a.tenant,), (b.tenant,)]
+
+
+def test_a_removal_that_was_noted_and_not_done_says_so(w, monkeypatch, capsys):
+    """S3 takes the note, its answer is lost, and S3 is away for the next seconds."""
+    w.environment(monkeypatch)
+    c, s3 = w.ready(), in_s3(w, monkeypatch)
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    put = s3.put_object
+
+    def lost(**kw):
+        if b"customer_removed" in kw["Body"]:
+            s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    monkeypatch.setattr(s3, "put_object", lost)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
+    said = capsys.readouterr().err
+    assert "Nothing was" not in said and "the next `restored` deletes a customer who is still there" in said and "Run this again" in said
+    assert c.admin.call("GET", "/v1/me").status_code == 200
+    s3.trouble["list"] = []
+    monkeypatch.setattr(s3, "put_object", put)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 0 and w.pg.sql("select 1 from tenants") == []
+
+
+class NoAnswer(psycopg2.extensions.connection):
+    """The commit is done, or not, and its answer is lost."""
+    done = True
+
+    def __exit__(self, kind, value, trace):
+        if kind is None:
+            self.commit() if NoAnswer.done else self.rollback()
+            raise psycopg2.OperationalError("made up: no answer to the commit")
+        return super().__exit__(kind, value, trace)
+
+
+@pytest.mark.parametrize("done", [True, False])
+def test_a_removal_whose_answer_was_lost_can_be_run_again(w, monkeypatch, capsys, done):
+    w.environment(monkeypatch)
+    c, said, read = w.ready(), [], A.Admin._read
+    w.pg.sql("update connections set kind='oauth' where service='hubspot'")
+    monkeypatch.setattr(NoAnswer, "done", done)
+    with monkeypatch.context() as m:
+        m.setattr(A.Admin, "_read", lambda self, t: (read(self, t), m.setattr(db, "open_to", lambda dsn: psycopg2.connect(dsn, connection_factory=NoAnswer))))
+        assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], said.append) == 2 and said == []
+    assert "Run this again" in capsys.readouterr().err and (w.pg.sql("select 1 from tenants") == []) == done
+    for _ in range(2):                                      # and once more does no harm
+        said.clear()
+        assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], said.append) == 0
+        assert A.LOGIN_LEFT in said[-1] and w.pg.sql("select 1 from tenants") == []
+    assert A.main(["remove-customer", str(c.tenant + 1), "--yes-delete", "Made-up customer"], print) == 2      # somebody who never was
+
+
+@pytest.mark.parametrize("where", ["S3", "a file"])
+def test_a_clear_no_of_the_journal_leaves_nothing_open(w, monkeypatch, capsys, where):
+    w.environment(monkeypatch)
+    c = w.ready()
+    if where == "S3":
+        in_s3(w, monkeypatch).trouble["put"] = [S3Error(403, "AccessDenied")]
+    else:
+        w.journal.chmod(0o400)
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], print) == 2
+    w.journal.chmod(0o600)
+    said = capsys.readouterr().err
+    assert "Nothing was written" in said and "can be in the journal" not in said and c.admin.call("GET", "/v1/me").status_code == 200
+
+
+def test_the_workers_key_is_not_exchanged_for_itself(w, monkeypatch, capsys, tmp_path):
+    """The setting still names the old one: that must not look as if it were done."""
+    from dexraflow.server.vault import make_key
+    w.environment(monkeypatch)
+    w.ready()
+    assert A.main(["upgrade", "--new-worker-key"], print) == 2 and "names this key of the worker already" in capsys.readouterr().err
+    make_key(tmp_path / "new")                              # it makes the folder
+    old, said = os.environ["DEXRAFLOW_WORKER_PUB"], []
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(tmp_path / "new" / "worker.pub"))
+    assert A.main(["upgrade", "--new-worker-key"], said.append) == 0 and "before" not in said[0]
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", old)           # another window of the shell, which still has the old one
+    assert A.main(["pause", "1"], print) == 2 and "DEXRAFLOW_WORKER_PUB names the new one here too" in capsys.readouterr().err
+    assert A.main(["upgrade", "--new-worker-key"], said.append) == 0 and "goes back to it" in said[1]
+
+
+def test_a_new_key_of_the_worker_whose_note_was_not_confirmed_comes_to_an_end(w, monkeypatch, capsys, tmp_path):
+    """"Do it again, until it ends without an error" never ended: a key that the journal names already is an error too."""
+    from dexraflow.server.vault import make_key
+    w.environment(monkeypatch)
+    w.ready()
+    s3 = in_s3(w, monkeypatch)
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    make_key(tmp_path / "new")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(tmp_path / "new" / "worker.pub"))
+    put = s3.put_object
+
+    def lost(**kw):
+        s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    with monkeypatch.context() as m:
+        m.setattr(s3, "put_object", lost)
+        assert A.main(["upgrade", "--new-worker-key"], print) == 2
+    said = capsys.readouterr().err
+    assert "Run this again. When it then says that the journal names this key already, it was: go on." in said and "until it ends without an error" not in said
+    s3.trouble["list"] = []
+    assert A.main(["upgrade", "--new-worker-key"], print) == 2
+    said = capsys.readouterr().err
+    assert "The journal names this key of the worker already, since 20" in said and "(by staff Kim Keeper)" in said and "If that is the new one, this was done before: go on" in said
+    assert A.main(["pause", "1"], print) == 0
+
+
+def test_the_setting_that_counts_is_the_one_that_is_named(w, monkeypatch, capsys):
+    """The key service is looked at first. To change DEXRAFLOW_WORKER_PUB would not have helped."""
+    w.environment(monkeypatch, KMS_KEY="arn:aws:kms:eu-central-1:111122223333:key/made-up")
+    w.ready()
+    assert A.main(["pause", "1"], print) == 2
+    said = capsys.readouterr().err
+    assert "DEXRAFLOW_KMS_KEY names the new one here too" in said and "WORKER_PUB" not in said
+    monkeypatch.delenv("DEXRAFLOW_KMS_KEY")
+    monkeypatch.delenv("DEXRAFLOW_WORKER_PUB")
+    from dexraflow.server.vault import make_key
+    make_key(w.folder / "other")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", str(w.folder / "other" / "worker.key"))
+    assert A.main(["pause", "1"], print) == 2 and "DEXRAFLOW_WORKER_KEY names the new one here too" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("what", ["pause", "key-off", "person-off"])
+def test_a_note_whose_answer_was_lost_is_not_called_nothing(w, monkeypatch, capsys, what):
+    w.environment(monkeypatch)
+    c, s3 = w.ready(), in_s3(w, monkeypatch)
+    w.admin.add_key(c.tenant, c.operator.id, "our program", ["viewer"])
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    put, had = s3.put_object, []
+
+    def lost(**kw):
+        had.append(kw["Key"])
+        s3.trouble["put"], s3.trouble["list"] = ["lost after"], [S3Error(503, "SlowDown")] * 50
+        return put(**kw)
+    monkeypatch.setattr(s3, "put_object", lost)
+    assert A.main([what, str(c.tenant), *([] if what == "pause" else ["1"])], print) == 2 and had
+    said = capsys.readouterr().err
+    assert "It is not known whether this was noted" in said and "Nothing was" not in said
+
+
+def test_a_journal_that_only_grows_keeps_a_note_that_failed_too_late(w, monkeypatch):
+    """The disk fails after the line was written, and the file cannot be made shorter."""
+    from dexraflow.server import approvals
+    def no(*a):
+        raise PermissionError(1, "made up")
+    j = approvals.Journal(w.journal)
+    with monkeypatch.context() as m:
+        m.setattr(approvals.os, "fsync", lambda fd: no())
+        m.setattr(approvals.os, "ftruncate", no)
+        with pytest.raises(DexraflowError) as e:
+            j.add("made up", 1)
+    assert "not known" in str(e.value.fix) and not getattr(e.value, "nothing_noted", False)
+    assert [x["what"] for x in approvals.Journal(w.journal).entries(1)][-1] == "made up"

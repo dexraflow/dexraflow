@@ -52,7 +52,8 @@ class Sealer:
 
     def __init__(self, public: bytes):
         self._public = X25519PublicKey.from_public_bytes(public)
-        self.mark = f"2:{hashlib.sha256(public).hexdigest()[:8]}:"
+        self.name = hashlib.sha256(public).hexdigest()[:8]          # as the journal names it too (`restore.fingerprint`)
+        self.mark = f"2:{self.name}:"
 
     def seal(self, tenant: int, service: str, address: str, secrets: dict[str, str]) -> str:
         once, what_for = X25519PrivateKey.generate(), _what_for(tenant, service, address)
@@ -90,6 +91,7 @@ def public_half(private: bytes) -> bytes:
 
 def make_key(folder: Path) -> None:
     """`worker.key` for the worker alone, and `worker.pub` for the API."""
+    folder.mkdir(mode=0o700, exist_ok=True)
     private = X25519PrivateKey.generate()
     fd = os.open(folder / "worker.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:

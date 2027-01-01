@@ -11,6 +11,7 @@ was turned off works again, and what was cancelled can be approved. The journal 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 import time
@@ -26,15 +27,15 @@ from . import db
 from .approvals import (CUSTOMER_REMOVED, DISCONNECTED, FORBIDDEN, FORGOTTEN, FOUR_EYES, KEY_OFF, MARKER, PERSON_OFF, POLICY_OFF, RELEASED, REMOVED, RESTORED,
                         ROLES, SERVER)
 from .auth import APPROVER
-from .journal_s3 import BEING_READ
+from .journal_s3 import patiently, slowly
 
 log = logging.getLogger("dexraflow.server")
 HOUR = 3600                              # seconds between two markers, when nothing is applied
 EVERY, AGAIN = 60, 5                     # seconds between two looks, and when the last one said no
 KNOWN_FOR = 300                          # seconds for which the last good answer counts while the journal or the database cannot be read. Without them nothing can be applied anyway
-PATIENCE = 120                           # seconds for the first look: a long journal is read once after a start
 BEFORE = timedelta(minutes=10)           # what was noted so shortly before the backup is repeated too: two clocks, and an act that was still on its way
 FAR = 1_000_000                          # so far above every number that is known the new ones begin
+FOUND = "put_back"                       # in dexraflow_meta from the first `restored` until `checked`: how the database was found
 PUT_BACK = "The database was put back to an earlier state. Nothing is done until `dexraflow-server restored` was run"
 
 
@@ -43,8 +44,8 @@ def fingerprint(public: bytes) -> str:
     return hashlib.sha256(public).hexdigest()[:8]
 
 
-def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged: bool = False) -> None:
-    """Note whose journal this is. Once: a journal that belongs to another server is refused. `exchanged`: the worker has another key from now on."""
+def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged: bool = False) -> bool:
+    """Note whose journal this is, or give False when that is there. A journal that belongs to another server is refused. `exchanged`: the worker has another key from now on."""
     mine = {"id": about["server"], "environment": about["environment"], "key": key}
 
     def why(known: list[dict]) -> str:
@@ -53,7 +54,8 @@ def introduce(journal: Any, about: dict[str, str], key: str, by: str, exchanged:
             return ""
         return "there" if was == mine else "This journal belongs to another server, or to another key of the worker"
     if (said := journal.add(SERVER, 0, why, **mine, by=by)) not in ("", "there"):
-        raise DexraflowError("DX102", said, fix="Look at DEXRAFLOW_JOURNAL, DEXRAFLOW_WORKER_PUB and the address of the database: one of them is for another server.")
+        raise DexraflowError("DX102", said, fix="Look at DEXRAFLOW_JOURNAL, at DEXRAFLOW_WORKER_PUB or DEXRAFLOW_KMS_KEY, and at the address of the database: one of them is for another server.")
+    return not said
 
 
 def _marker(notes: list[dict]) -> int:
@@ -68,6 +70,7 @@ class Guard:
         self._dsn, self._schema, self._journal, self._key, self._environment = dsn, schema, journal, key, environment
         self._lock, self._said, self._at = threading.Lock(), None, 0.0      # type: threading.Lock, str | None, float
         self._good = self._marked = float("-inf")
+        self.beat: Callable[[], None] = lambda: None         # the worker's (`health.py`)
 
     def _read(self) -> tuple[list[dict], dict[str, str]]:
         """The journal first: the database gets a new marker before the journal does, so read this way round it is never behind."""
@@ -93,15 +96,11 @@ class Guard:
         return ""
 
     def start(self) -> tuple[str, str]:
-        """The server's number and environment. A mix of two servers is an error at once. A database that was put back is none: then it runs, and does nothing."""
-        end = time.monotonic() + PATIENCE
-        while True:
-            try:
-                notes, about = self._read()
-                break
-            except DexraflowError as e:
-                if e.reason != BEING_READ or time.monotonic() > end:       # a wrong address is told at once
-                    raise
+        """The server's number and environment. A mix of two servers is an error at once. A database that was put back is none: then it runs, and does nothing.
+        The journal of some years takes minutes to read. That goes on for as long as it is read, with `beat` as a sign of life."""
+        say = slowly(log.info)
+        with patiently(self._journal, lambda n, of: (self.beat(), say(n, of))[1]):
+            notes, about = self._read()
         if why := self._mixed(notes, about):
             raise DexraflowError("DX102", why, "It was not started.", "Look at the addresses of the database and the journal, the worker's key and DEXRAFLOW_ENVIRONMENT.")
         return about["server"], about["environment"]
@@ -193,8 +192,6 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
     whose = next((e for e in reversed(notes) if e["what"] == SERVER), {})
     if (whose.get("id"), whose.get("environment")) != (about["server"], about["environment"]):
         raise DexraflowError("DX102", "The database and the journal belong to two different servers", "Nothing was changed.")
-    then = [parse_ts(e["at"]) for e in notes if e["what"] == MARKER and int(e["n"]) == int(about["marker"])]
-    since = min(then) - BEFORE if then else datetime.min.replace(tzinfo=timezone.utc)      # nobody knows how old the backup is: then everything is repeated
     journalled = journal.tenants()
     with closing(db.open_to(owner)) as c:
         def do(sql: str, args: tuple = ()) -> Any:
@@ -203,6 +200,12 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
         with c, c.cursor() as q:                 # first, and by itself: whatever goes wrong from here on, nothing is done with this database
             do(f"set local search_path to {db._name(schema)}")
             do("update dexraflow_meta set value = 'Everything is held after a restore, until `dexraflow-server checked` was run' where key = 'hold'")
+            # What only the first run can see. A later one would find the marker and the lines that this one makes, and take them for those of the backup.
+            q.execute("select tenant, max(id) from audit_log group by 1")
+            do("insert into dexraflow_meta select %s, json_build_object('marker', value::bigint, 'kept', %s::json)::text from dexraflow_meta where key = 'marker' on conflict do nothing", (FOUND, json.dumps(dict(q.fetchall()))))
+            found = json.loads(do("select value from dexraflow_meta where key = %s", (FOUND,))[0])
+        then = [parse_ts(e["at"]) for e in notes if e["what"] == MARKER and int(e["n"]) == found["marker"]]
+        since = min(then) - BEFORE if then else datetime.min.replace(tzinfo=timezone.utc)      # nobody knows how old the backup is: then everything is repeated
         numbers = _numbers(journal, listed)
         with c, c.cursor() as q:
             do(f"set local search_path to {db._name(schema)}")
@@ -210,7 +213,6 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
             for t in sorted(journalled - set(tenants)):
                 if not any(e["what"] == CUSTOMER_REMOVED for e in journal.entries(t)):
                     out["gone"].append(t)
-            before = dict(_pairs(q, "select tenant, max(id) from audit_log group by 1"))
             do("update tenants set paused = true, repairs_from = clock_timestamp()")
             do("update api_keys set off_at = coalesce(off_at, clock_timestamp())")
             do("delete from browser_sessions; delete from flows; delete from pending_connections; delete from invites where used_at is null; update dexraflow_meta set value = 'off' where key = 'signup'")
@@ -228,13 +230,14 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
                 for e in notes_of:
                     if _repeat(do, t, e, parse_ts(e["at"]) >= since):
                         out["repeated"].append({"customer": t, **{k: v for k, v in e.items() if k not in ("tenant", "by")}})
-                do("insert into audit_log (tenant, who, what, about) values (%s, %s, 'restored', '')", (t, by))
-            kept = {t: before.get(t, 0) for t in do("select id from tenants")}
+            kept = {t: found["kept"].get(str(t), 0) for t in do("select id from tenants")}
             for table in ("tenants", "people", "api_keys", "audit_log"):
                 highest = max(numbers.get(table, 0), do(f"select coalesce(max(id), 0) from {table}")[0], do("select coalesce(pg_sequence_last_value(pg_get_serial_sequence(%s, 'id')::regclass), 0)", (table,))[0],
                               max((copied(t) for t in tenants), default=0) if copied and table == "audit_log" else 0)
                 do(f"alter table {table} alter column id restart with {int(highest) + FAR}")
                 numbers[table] = int(highest) + FAR
+            for t in sorted(kept):               # with a new number: the next one after the backup can be in the copy of the log already, for a line that is lost
+                do("insert into audit_log (tenant, who, what, about) values (%s, %s, 'restored', '')", (t, by))
             n = max(_marker(notes), int(about["marker"])) + 1
             do("update dexraflow_meta set value = %s where key = 'marker'", (str(n),))
     for t in sorted(kept):
@@ -246,13 +249,8 @@ def restored(owner: str, worker: str, schema: str, journal: Any, listed: dict, b
                 one.forget(contact)
                 out["repeated"].append({"customer": t, "what": FORGOTTEN, "contact": contact})
     # Last. Until the journal has the marker, `checked` knows that this did not come to its end.
-    journal.add_all(0, [{"what": RESTORED, "by": by, "kept": {str(t): x for t, x in kept.items()}, "next": numbers["audit_log"]}, {"what": MARKER, "n": n}])
+    journal.add_all(0, [{"what": RESTORED, "by": by, "kept": {str(t): x for t, x in kept.items()}, "next": numbers["audit_log"], "next_customer": numbers["tenants"]}, {"what": MARKER, "n": n}])
     return out
-
-
-def _pairs(q: Any, sql: str) -> list[tuple]:
-    q.execute(sql)
-    return list(q.fetchall())
 
 
 def _repeat(do: Callable[..., Any], t: int, e: dict, late: bool) -> bool:
@@ -302,4 +300,5 @@ def checked(owner: str, schema: str, journal: Any, by: str) -> None:
         q.execute("update dexraflow_meta set value = '' where key = 'hold' and value <> ''")
         if not q.rowcount:
             raise DexraflowError("DX602", "Nothing is held")
+        q.execute("delete from dexraflow_meta where key = %s", (FOUND,))
         q.execute("insert into audit_log (tenant, who, what) select id, %s, 'checked' from tenants", (by,))

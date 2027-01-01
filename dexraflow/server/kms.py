@@ -46,10 +46,11 @@ def _unavailable(e: Exception) -> DexraflowError:
 
 class KmsSealer:
     """What the API has."""
-    mark = "k:"
+    mark = "k:"                                 # the same for every key: whether it is this one shows only when it is opened (`tokens.reseal`)
 
     def __init__(self, client: Any, key: str):
         self._client, self._key = client, key
+        self.name = hashlib.sha256(key.encode()).hexdigest()[:8]    # as the journal names it (`admin.worker_key`)
 
     @staticmethod
     def _context(what_for: bytes) -> dict[str, str]:

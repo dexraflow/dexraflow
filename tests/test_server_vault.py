@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
 from dexraflow.server import vault  # noqa: E402
 from dexraflow.server.kms import KmsOpener, KmsSealer  # noqa: E402
+from dexraflow.server.restore import fingerprint  # noqa: E402
 from dexraflow.server.vault import Opener, Sealer, make_key  # noqa: E402
 
 FOR = (1, "n8n", "https://n8n.example.com/api/v1")
@@ -225,6 +226,17 @@ def test_the_api_does_not_start_when_aws_lets_it_open_keys(start, monkeypatch):
     assert refused(lambda: run.api(8710, True)).code == "DX502" and not started
     service.trouble, service.may_open = "", False
     assert run.api(8710, True) == 0 and isinstance(started[0].sealer, KmsSealer)
+
+
+def test_the_worker_names_the_key_that_it_locks_with(start, monkeypatch):
+    """Not another one that is set too: it locks each login that it renews, and nobody could open that later."""
+    run, started, _, folder = start
+    pair(folder, "new")
+    monkeypatch.setenv("DEXRAFLOW_WORKER_PUB", str(folder / "new" / "worker.pub"))
+    monkeypatch.setenv("DEXRAFLOW_WORKER_KEY", str(folder / "worker.key"))
+    assert run.worker(True) == 0 and started[0].guard._key == started[0].opener.name == fingerprint((folder / "worker.pub").read_bytes())
+    monkeypatch.setenv("DEXRAFLOW_KMS_KEY", KEY)
+    assert run.worker(True) == 0 and started[1].guard._key == fingerprint(KEY.encode())
 
 
 def test_a_worker_takes_the_new_key_and_the_old_one(start, monkeypatch):

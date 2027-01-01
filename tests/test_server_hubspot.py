@@ -2,15 +2,21 @@
 import logging
 import re
 import threading
+from dataclasses import replace
 
 import pytest
 
 pytest.importorskip("fastapi", reason="needs dexraflow[server]")
+import psycopg2  # noqa: E402
 from hubspot_world import ALL, ID, SECRET, Browser, HubSpotWorld  # noqa: E402
 from server_world import Person  # noqa: E402
 
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
+from dexraflow.server import admin as A  # noqa: E402
+from dexraflow.server import db  # noqa: E402
+from dexraflow.server import hubspot_login as H  # noqa: E402
 from dexraflow.server import tokens as T  # noqa: E402
+from dexraflow.server import web  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
 from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
@@ -76,6 +82,24 @@ def test_an_admin_connects_hubspot_and_a_plan_is_carried_out_with_it(w, c, b):
     assert next(x for x in c.admin.call("GET", "/v1/connections").json()["connections"] if x["service"] == "hubspot")["confirmed"]
     assert w.hs.renewed == 1                # one token for all of it, over two jobs
     assert w.pg.sql("select who, what, about from audit_log where what like '%hubspot%' or about = 'hubspot' order by id desc limit 3")[0] == (c.admin.name + f" [p{c.admin.id}]", "connected", "hubspot")
+
+
+def test_a_login_is_not_connected_without_its_line_in_the_audit_log(w, c, b, monkeypatch):
+    """There is nothing left to say yes to a second time, so nobody could have written the line any more."""
+    run, left = db.Connection._run, ["insert into audit_log"]
+
+    def broken(self, sql, args=()):
+        if left and left[0] in sql:
+            left.pop()
+            raise psycopg2.OperationalError("made up")
+        return run(self, sql, args)
+    b.open(w.hs.login(b.begin(), account(c)))
+    monkeypatch.setattr(db.Connection, "_run", broken)
+    assert b.confirm(account(c)).status_code == 503 and not left
+    assert w.pg.sql("select kind from connections where service = 'hubspot'") == [("key",)] and b.pending().status_code == 200
+    before = w.pg.sql("select count(*) from audit_log where (what, about) = ('connected', 'hubspot')")[0][0]
+    assert b.confirm(account(c)).status_code == 201 and w.pg.sql("select kind from connections where service = 'hubspot'") == [("oauth",)]
+    assert w.pg.sql("select count(*) from audit_log where (what, about) = ('connected', 'hubspot')")[0][0] == before + 1
 
 
 @pytest.mark.parametrize("who, status, reason", [("operator", 403, "role_missing"), ("program", 403, "role_missing"), ("nobody", 401, "not_signed_in"), ("no session", 403, "not_from_here")])
@@ -187,6 +211,42 @@ def test_an_answer_that_is_not_the_documented_one_connects_nothing(w, c, b, answ
     refused(r, 503, "service_silent")
     assert SECRET not in r.text + caplog.text
     nothing_waits(w)
+
+
+def test_a_slow_hubspot_holds_only_a_few_places(w, c):
+    """Whoever comes back from there stands among those who log in. The one who finds no place has not used up the login: the same page works a moment later."""
+    come = [Browser(w, c.admin) for _ in range(H.AT_ONCE + 1)]
+    links = [w.hs.login(b.begin(), account(c)) for b in come]
+    hangs, inside = threading.Event(), threading.Semaphore(0)
+    w.hook = lambda method, url: hangs.is_set() or (inside.release(), hangs.wait(20))
+    codes, threads = [], [threading.Thread(target=lambda b=b, link=link: codes.append(b.open(link).status_code)) for b, link in zip(come[:-1], links)]
+    for t in threads:
+        t.start()
+    try:
+        assert all(inside.acquire(timeout=10) for _ in threads)
+        assert "load this page again" in refused(come[-1].open(links[-1]), 429, "too_many_requests")["fix"]
+    finally:
+        hangs.set()
+        for t in threads:
+            t.join()
+    assert codes == [303] * H.AT_ONCE and come[-1].open(links[-1]).status_code == 303
+    assert H.AT_ONCE + web.EXCHANGES < web.AT_ONCE       # when the login service is slow too
+
+
+def test_only_the_worker_waits_as_long_as_hubspot_says(w, monkeypatch):
+    """In the API somebody waits at their browser, and holds a place."""
+    from dexraflow.server import run
+    slept = []
+    monkeypatch.setattr(T.http.time, "sleep", slept.append)
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_ID", ID)
+    monkeypatch.setenv("DEXRAFLOW_HUBSPOT_CLIENT_SECRET", SECRET)
+    for app, seconds in ((run.hubspot(), [60, 60]), (run.hubspot(wait=run.HUBSPOT_WAIT), [3, 3])):
+        w.hs.faults += [("/oauth/", lambda: FakeResponse(429, {}, headers={"Retry-After": "600"}))] * 3
+        app = replace(app, session=w.app.session)      # the made-up HubSpot, with the settings of the real one
+        with pytest.raises(DexraflowError, match="limiting"):
+            app.renew("made-up-refresh-00000001")
+        assert slept == seconds
+        slept.clear()
 
 
 def test_the_account_is_asked_when_the_answer_does_not_name_it_and_never_assumed(w, c, b):
@@ -518,6 +578,147 @@ def test_when_hubspot_cannot_be_asked_the_login_is_forgotten_in_the_end(w):
         assert j["status"] == ("waiting" if n < W.MOST_REVOKES else "failed"), j
         w.pg.sql("update jobs set not_before = clock_timestamp()")
     assert "Connected apps" in j["result"]["fix"] and w.pg.sql("select count(*) from connections where service='hubspot'")[0][0] == 0
+
+
+def removed(w):
+    """A customer who removed HubSpot a moment ago. Gives them, and the row and the logins that are left."""
+    c = w.with_login()
+    assert c.admin.call("DELETE", "/v1/connections/hubspot").status_code == 200
+    return c, lambda: (w.pg.sql("select count(*) from connections where service='hubspot'")[0][0], len(w.hs.logins))
+
+
+def again(w):
+    """The wait until the next try is over."""
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    return w.work()
+
+
+def test_a_paused_customers_login_is_withdrawn_and_nothing_else_is_done(w):
+    c = w.with_login()
+    c.gtm.batch(2, fails=(2,))
+    assert c.operator.call("POST", "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"}).status_code == 202
+    w.admin.pause(c.tenant, True)
+    assert "is withdrawing it at HubSpot" in c.admin.call("DELETE", "/v1/connections/hubspot").json()["login"]
+    before = w.pg.sql("select status, lease_no from jobs where kind <> 'revoke' order by id")
+    assert again(w) == 1
+    assert revoke_job(w, c)["result"]["withdrawn"] is True and w.hs.logins == {} and w.pg.sql("select service from connections") == [("n8n",)]
+    assert w.pg.sql("select status, lease_no from jobs where kind <> 'revoke' order by id") == before and len(before) == 2
+    w.pg.sql("update dexraflow_meta set value = 'restored' where key = 'hold'")
+    w.pg.sql("update jobs set status = 'queued' where kind = 'revoke'")
+    assert again(w) == 0                                                    # while everything is held it waits too
+
+
+def test_a_withdrawal_waits_for_a_worker_that_renews_and_is_tried_again(w, monkeypatch):
+    c, left = removed(w)
+    monkeypatch.setattr(T, "WAIT", 0.2)
+    with T.alone(w.pg.connect(c.tenant)(), "hubspot"):
+        w.work()
+    j = revoke_job(w, c)
+    assert j["status"] == "waiting" and j["result"]["tries"] == 1 and "Another worker" in j["result"]["why"] and left() == (1, 1)
+    assert w.work() == 0                                                    # not at once
+    again(w)
+    assert revoke_job(w, c)["result"]["withdrawn"] is True and left() == (0, 0)
+
+
+@pytest.mark.parametrize("where, logins", [("sealed", 1), ("taken", 1), ("forget", 0)])
+def test_one_failed_question_to_the_database_does_not_end_a_withdrawal(w, monkeypatch, where, logins):
+    c, left = removed(w)
+    with monkeypatch.context() as m:
+        m.setattr(Store, where, lambda *a, **kw: (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+        w.work()
+    assert revoke_job(w, c)["status"] == "waiting" and left() == (1, logins)
+    again(w)                                                                # one that was withdrawn already is withdrawn once more, and HubSpot says that it is over
+    assert revoke_job(w, c)["result"]["withdrawn"] is True and left() == (0, 0)
+
+
+def test_a_withdrawal_does_not_end_before_the_login_is_forgotten(w, monkeypatch):
+    c, left = removed(w)
+    w.hs.faults += [("/revoke", lambda: FakeResponse(503, {}))] * 100
+    for _ in range(W.MOST_REVOKES - 1):
+        again(w)
+    with monkeypatch.context() as m:
+        m.setattr(Store, "forget", lambda *a: (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+        again(w)
+    assert revoke_job(w, c)["status"] == "running" and left()[0] == 1       # as after a worker that died
+    w.pg.sql("update jobs set lease_until = clock_timestamp() - interval '1 second' where kind = 'revoke'")
+    w.work()
+    assert revoke_job(w, c)["status"] == "failed" and revoke_job(w, c)["result"]["fix"] == W.BY_HAND and left()[0] == 0
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "connected again"])
+def test_a_withdrawal_whose_workers_die_ends_with_the_login_forgotten(w, meanwhile):
+    c, left = removed(w)
+    if meanwhile != "nothing":
+        assert Browser(w, c.admin).connect(account(c)).status_code == 201
+    w.pg.sql("update jobs set status='running', lease_no=6, died=5, lease_until=clock_timestamp() - interval '1 second' where kind='revoke'")
+    w.work()
+    j = revoke_job(w, c)
+    if meanwhile == "nothing":
+        assert j["status"] == "failed" and j["result"] == {"why": "its worker stopped again and again", "code": "DX901", "service": "hubspot", "withdrawn": False, "fix": W.BY_HAND} and left()[0] == 0
+    else:
+        assert j["status"] == "finished" and j["result"]["why"].startswith("it was connected again") and w.row(c.tenant) == ""
+
+
+@pytest.mark.parametrize("how", ["the last try", "workers that died", "it worked"])
+def test_the_end_of_a_withdrawal_that_could_not_be_noted_does_not_say_that_somebody_connected_again(w, monkeypatch, how):
+    c, left = removed(w)
+    if how != "it worked":
+        w.hs.faults += [("/revoke", lambda: FakeResponse(503, {}))] * 100
+    if how == "the last try":
+        for _ in range(W.MOST_REVOKES - 1):
+            again(w)
+    elif how == "workers that died":
+        w.pg.sql("update jobs set status='running', lease_no=6, died=5, lease_until=clock_timestamp() - interval '1 second' where kind='revoke'")
+    w.pg.sql("update jobs set not_before = clock_timestamp() + case when kind='revoke' then interval '0' else interval '1 day' end")
+    with monkeypatch.context() as m:
+        m.setattr(W.Jobs, "finish", lambda *a, **kw: (_ for _ in ()).throw(DexraflowError("DX502", "made up")))
+        w.work()
+    assert left()[0] == 0 and revoke_job(w, c)["status"] == "running"
+    w.pg.sql("update jobs set lease_until = clock_timestamp() - interval '1 second' where kind = 'revoke'")
+    w.work()
+    j = revoke_job(w, c)
+    assert j["status"] == "failed" and "not known whether it was withdrawn" in j["result"]["why"] and j["result"]["fix"] == W.BY_HAND
+
+
+def test_a_login_for_an_account_of_another_customer_is_forgotten_and_not_withdrawn(w):
+    c, left = removed(w)
+    d = w.customer("Another made-up customer")
+    w.pg.sql("insert into connections (tenant, service, address, account, sealed, by_whom, confirmed_at) values (%s, 'hubspot', %s, %s, 'x', 'x', now())", (d, account(c), account(c)))
+    w.work()
+    j = revoke_job(w, c)
+    assert j["status"] == "failed" and j["result"]["reason"] == "account_taken" and len(w.hs.logins) == 1 and not [p for p, _ in w.hs.asked if p.endswith("/revoke")]
+    assert w.pg.sql("select tenant from connections where service='hubspot'") == [(d,)]
+
+
+@pytest.mark.parametrize("how", ["a login", "a login that was removed", "a key"])
+def test_the_operator_is_told_of_a_login_that_stays_at_hubspot(w, monkeypatch, how):
+    w.environment(monkeypatch)
+    c = w.ready() if how == "a key" else w.with_login()
+    if how == "a login that was removed":
+        c.admin.call("DELETE", "/v1/connections/hubspot")
+    out = []
+    assert A.main(["remove-customer", str(c.tenant), "--yes-delete", "Made-up customer"], out.append) == 0
+    assert out[0].startswith("Customer ") and len(out) == (1 if how == "a key" else 2)
+    assert how == "a key" or "was not withdrawn" in out[1] and "Connected apps" in out[1]
+
+
+@pytest.mark.parametrize("how", ["a login", "a key"])
+def test_the_operator_is_told_of_a_login_when_an_account_is_released(w, monkeypatch, how):
+    w.environment(monkeypatch)
+    c = w.ready() if how == "a key" else w.with_login()
+    w.pg.sql("update connections set confirmed_at = now()")
+    out = []
+    assert A.main(["release", "hubspot", account(c)], out.append) == 0
+    assert "can be connected by another one" in out[0] and len(out) == (1 if how == "a key" else 2)
+    assert how == "a key" or "was not withdrawn" in out[1] and "Connected apps" in out[1] and "before the account is connected again" in out[1]
+
+
+def test_the_console_has_words_for_every_kind_of_job():
+    from pathlib import Path
+
+    from dexraflow.server import jobs
+    kinds = re.search(r"const KINDS = \{(.*?)\}", (Path(jobs.__file__).parent / "console" / "app.js").read_text())[1]
+    assert set(re.findall(r'(\w+): "', kinds)) == {jobs.INSPECT, jobs.PLAN, jobs.APPLY, jobs.CLOSE, jobs.DETECT, jobs.CHECK, jobs.REVOKE}
 
 
 def test_connecting_again_after_removing_is_not_undone_by_the_old_job(w):

@@ -329,6 +329,19 @@ def test_a_bucket_that_keeps_no_versions_is_refused():
     assert "versions" in unusable(S3Journal(s3, "made-up-bucket", "journal").add, "server", 0, id="s")
 
 
+def test_a_note_that_is_in_the_bucket_is_not_called_nothing():
+    """Somebody suspended the versions. The bucket takes the note, and only then the journal sees that it cannot be used."""
+    s3 = MadeUpS3()
+    S3Journal(s3, "made-up-bucket", "journal").add("server", 0, id="s")
+    s3.versioning = False
+    j = S3Journal(s3, "made-up-bucket", "journal")
+    with pytest.raises(DexraflowError) as e:
+        j.add("paused", 1, on=True)
+    assert json.loads(s3.rows[f"journal/{1:020d}/{1:012d}"][0][1])["notes"] == [{"what": "paused", "on": True}]
+    assert "versions" in str(e.value) and "The note was written" in e.value.fix and "Nothing" not in e.value.fix and not getattr(e.value, "nothing_noted", False)
+    assert "Nothing was written" in str(pytest.raises(DexraflowError, j.entries, 1).value.fix)          # a look writes nothing
+
+
 def test_a_lead_with_five_corrections_is_well_within_the_time_of_the_engine(s3):
     """Eleven looks and five notes, at 50 ms for each request. LATE is 20 seconds."""
     j = s3.open()
@@ -379,6 +392,112 @@ def test_a_first_look_that_is_too_long_goes_on_at_the_next_try(monkeypatch):
     assert [e["n"] for e in found] == list(range(10)) and tries > 1
 
 
+# ------------------------------------------------------------ a journal of years
+def long_one(monkeypatch, n=20, each=S.WAIT / 5):
+    """A journal of `n` notes of the server and of a customer, where each note takes `each` seconds. The store and the clock."""
+    s3, now = MadeUpS3(page=7), [0.0]
+    j = S3Journal(s3, "made-up-bucket", "journal")
+    j.add("server", 0, id="made-up")
+    for i in range(n):
+        j.add("made up", 1, n=i)
+        j.add("marker", 0, n=i)
+    monkeypatch.setattr(S, "PORTION", 4)
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    s3.before = lambda what, kw: now.__setitem__(0, now[0] + (each if what == "get" else 0))
+    return s3, now
+
+
+def test_a_command_reads_a_long_journal_to_its_end(monkeypatch):
+    """It is a new program each time: what one that gave up had read is lost, and trying again never helps."""
+    s3, now = long_one(monkeypatch)
+    unusable(S3Journal(s3, "made-up-bucket", "journal").entries, 0)
+    steps = []
+    j = S3Journal(s3, "made-up-bucket", "journal", step=lambda *n: steps.append(n))
+    assert [e["n"] for e in j.entries(1)] == list(range(20)) and now[0] > 3 * S.WAIT
+    assert steps[0] == (0, 0) and (0, 14) in steps and (21, 21) in steps and [n for n in steps if n[1] > 0][-1] == (20, 20) and steps[-1] == (0, -1)
+    fresh = S3Journal(s3, "made-up-bucket", "journal", step=lambda *n: None)
+    s3.trouble["put"] = [S3Error(412, "PreconditionFailed")]                 # the time for the note begins after the reading
+    assert fresh.add("made up", 1, n=20) == "" and fresh.tenants() == {1}
+
+
+def test_patience_ends_when_s3_does_not_answer(monkeypatch):
+    s3, now = long_one(monkeypatch)
+    s3.trouble["get"] = [None] * 9 + [S3Error(503, "SlowDown")] * 1000
+    assert "cannot be read (503)" in unusable(S3Journal(s3, "made-up-bucket", "journal", step=lambda *n: None).entries, 0)
+    assert len(s3.trouble["get"]) > 500
+
+
+def test_patience_is_only_for_the_start(monkeypatch):
+    s3, now = long_one(monkeypatch)
+    j = S3Journal(s3, "made-up-bucket", "journal")
+    with S.patiently(j, lambda *n: None):
+        assert len(j.entries(0)) == 21
+    assert "still being read" in unusable(j.entries, 1)
+
+
+def test_each_look_reads_something_also_when_the_names_alone_take_too_long(monkeypatch):
+    s3, now = long_one(monkeypatch, each=0)
+    s3.before = lambda what, kw: now.__setitem__(0, now[0] + (S.WAIT if what == "list" else 0))
+    j, tries = S3Journal(s3, "made-up-bucket", "journal"), 0
+    while tries < 20:
+        tries += 1
+        try:
+            assert len(j.entries(1)) == 20
+            break
+        except DexraflowError as e:
+            assert e.reason == S.BEING_READ
+    assert tries < 20
+
+
+def test_whoever_waits_is_told_every_ten_seconds(monkeypatch):
+    now, said = [0.0], []
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    step = S.slowly(said.append)
+    now[0] = 60                                             # the work before it does not count
+    step(0, 0)
+    for n in range(1, 25):
+        now[0] += 1
+        step(n, 24)
+    assert said == ["The journal of approvals is still being read: 10 of 24 notes", "The journal of approvals is still being read: 20 of 24 notes"]
+
+
+def test_many_short_journals_one_after_the_other_are_one_long_reading(monkeypatch):
+    now, said = [0.0], []
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    step = S.slowly(said.append)
+    for _ in range(50):
+        step(0, 0)
+        now[0] += 0.5
+        step(3, 3)
+    assert len(said) == 2 and said[0].startswith("The journal of approvals is still being read")
+
+
+def a_clock(monkeypatch):
+    now, said = [0.0], []
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: None))
+    made_up = MadeUpS3()
+    S.S3Journal(made_up, "made-up-bucket", "j").add("server", 0)
+    return now, said, made_up
+
+
+def test_customers_without_notes_are_read_too_and_slowly(monkeypatch):
+    now, said, made_up = a_clock(monkeypatch)
+    made_up.before = lambda *a: now.__setitem__(0, now[0] + 0.6)
+    j = S.S3Journal(made_up, "made-up-bucket", "j", step=S.slowly(said.append))
+    for t in range(100, 130):
+        j.entries(t)
+    assert len(said) >= now[0] // 15 > 1, (now, said)
+
+
+def test_one_new_note_after_other_work_is_not_a_long_reading(monkeypatch):
+    now, said, made_up = a_clock(monkeypatch)
+    mine = S.S3Journal(made_up, "made-up-bucket", "j", step=S.slowly(said.append))
+    mine.entries(0)
+    now[0] += 40
+    S.S3Journal(made_up, "made-up-bucket", "j").add("marker", 0, n=1)
+    assert len(mine.entries(0)) == 2 and said == []
+
+
 def test_one_that_waits_for_s3_holds_up_no_other_customer(s3):
     j, free = s3.open(), threading.Event()
     j.add("cancelled", 1, target="RP-1")
@@ -420,6 +539,24 @@ def test_a_file_in_s3_is_changed_only_when_it_is_the_one_that_was_read():
     with pytest.raises(OSError):
         f.read_text()
     assert f.read_text() == '{"1": {}}'
+
+
+def test_a_change_of_a_file_whose_answer_got_lost_is_looked_at():
+    s3 = MadeUpS3()
+    f = S3File(s3, "made-up-bucket", "approvers.json")
+    s3.trouble["put"] = ["lost after"]
+    f.replace("{}", None)                                   # it was done
+    s3.trouble["put"] = ["lost before"]
+    with pytest.raises(OSError, match="not known whether approvers.json was changed"):
+        f.replace("[]", f.read()[1])
+    assert f.read_text() == "{}"
+    was = f.read()[1]
+    s3.trouble.update(put=["lost after"], get=[S3Error(503, "SlowDown")])
+    with pytest.raises(OSError, match="not known"):
+        f.replace("[]", was)
+    s3.trouble["put"] = [S3Error(403, "AccessDenied")]
+    with pytest.raises(OSError, match="did not take"):
+        f.replace("{}", "x")
 
 
 def test_a_worker_reads_its_list_from_s3_each_time():

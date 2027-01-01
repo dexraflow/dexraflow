@@ -101,7 +101,9 @@ create table recovery_events (
 create index events_of on recovery_events (tenant, plan_id);
 create index events_named on recovery_events (tenant, event);
 
--- Numbers that a customer sees are counted for that customer alone. Otherwise they would tell how much the others do.
+-- The numbers of policies, jobs, attempts and events are counted for each customer alone. Otherwise they would tell how much the others do.
+-- Those of customers, people and API keys are counted over the whole server, so they tell how many of these there are in all, and nothing else.
+-- They stay that way: a number of somebody who was turned off, or that a journal names, is never given to somebody else.
 -- Whoever adds a row holds the customer's turn, so no number is given twice.
 create function own_number() returns trigger language plpgsql set search_path = {{schema}}, pg_temp as $$
 begin
@@ -243,9 +245,10 @@ create function taken(which text, whose text) returns boolean language sql secur
   select exists (select 1 from connections c where c.service = which and c.account = whose and c.confirmed_at is not null and c.tenant <> {ME}
     and not (which = 'n8n' and exists (select 1 from tenants a join tenants b on a.company = b.company where a.id = c.tenant and b.id = {ME}))) $$;
 
+-- A paused customer gets no job, but for the one that withdraws a login: whoever removed it was told that it ends at HubSpot, and it writes nothing to a lead.
 create or replace function next_jobs() returns table (tenant bigint, job bigint) language sql security definer set search_path = {{schema}}, pg_temp as $$
   select x.tenant, x.id from (select distinct on (j.tenant) j.tenant, j.id from jobs j join tenants t on t.id = j.tenant
-  where not t.paused and not held() and (j.status in ('queued', 'waiting') and j.not_before <= clock_timestamp() or j.status = 'running' and j.lease_until < clock_timestamp())
+  where (not t.paused or j.kind = 'revoke') and not held() and (j.status in ('queued', 'waiting') and j.not_before <= clock_timestamp() or j.status = 'running' and j.lease_until < clock_timestamp())
     and not (j.kind in ('apply', 'close') and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind in ('apply', 'close') and o.status = 'running'))
     and not (j.kind = 'detect' and exists (select 1 from jobs o where o.tenant = j.tenant and o.id <> j.id and o.kind = 'detect' and o.status = 'running'))
   order by j.tenant, j.not_before, j.id) x order by (select max(o.renewed_at) from jobs o where o.tenant = x.tenant) nulls first, x.id limit 20 $$;

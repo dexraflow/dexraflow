@@ -38,12 +38,12 @@ def account_of(service: str, address: str) -> str:
 
 
 def for_others(service: str, address: str) -> bool:
-    """May a server for others talk to it? n8n only over https, at the usual port, and not on this computer or in its own network. Where the name leads to is looked at
-    when the connection is made (`egress.py`)."""
+    """May a server for others talk to it? n8n only over https, at the usual port, and not on this computer or in its own network. Not with an IPv6
+    number either: the way out does not read those. Where the name leads to is looked at when the connection is made (`egress.py`)."""
     account = account_of(service, address)
     if service != "n8n" or not account:
         return bool(account)
     host = (urlsplit(address).hostname or "").rstrip(".")
-    if urlsplit(address).scheme != "https" or account != host or host.rsplit(".", 1)[-1] in ("localhost", "local", "internal"):
+    if urlsplit(address).scheme != "https" or account != host or ":" in host or host.rsplit(".", 1)[-1] in ("localhost", "local", "internal"):
         return False
-    return public(host) if ":" in host or re.fullmatch(r"[0-9.]+|0x.*", host) else True
+    return public(host) if re.fullmatch(r"[0-9.]+|0x.*", host) else True

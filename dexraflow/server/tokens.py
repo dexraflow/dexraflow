@@ -70,17 +70,17 @@ class App:
     client_id: str
     secret: str = field(repr=False)
     session: Callable[[], Any] = http.Session       # for tests: a made-up HubSpot
+    wait: float = http.MAX_WAIT                     # seconds before it is asked again, at most, whatever HubSpot says. In the API somebody waits for the answer
 
     def _post(self, where: str, form: dict[str, str]) -> dict:
         hide(self.secret)
         s = self.session()
         return self._answer(lambda: s.post(TOKEN + where, data={**form, "client_id": self.client_id, "client_secret": self.secret}, timeout=(http.CONNECT, 10), allow_redirects=False))
 
-    @staticmethod
-    def _answer(ask: Callable[[], Any]) -> dict:
+    def _answer(self, ask: Callable[[], Any]) -> dict:
         """Asked again only when HubSpot clearly did nothing. What it said is not told: the text of an error can repeat what was sent."""
         try:
-            r = http.send(ask, repeatable=False, attempts=3)
+            r = http.send(ask, repeatable=False, attempts=3, most=self.wait)
         except http.Unreachable as e:
             raise DexraflowError("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
         except OSError as e:                    # what `requests` raises, when an answer breaks off
@@ -257,15 +257,28 @@ class Tokens:
         return 0
 
 
-def reseal(dsn: str, schema: str, tenant: int, opener: Any) -> int:
-    """Lock this customer's secrets with the key that counts now. How many had another lock."""
-    c, n = Connection(dsn, tenant, schema), 0
+def reseal(dsn: str, schema: str, tenant: int, opener: Any) -> tuple[int, dict[str, str]]:
+    """Lock this customer's secrets with the key that counts now. How many had another lock, and what is left: each service, and why.
+    What carries the mark of that key is opened too: every key of the key service has the same mark, and only opening shows whether it is this one."""
+    c, n, left = Connection(dsn, tenant, schema), 0, dict[str, str]()
     try:
         for (service,) in c.execute("select service from connections order by 1").fetchall():
-            with alone(c, service):             # a login that is renewed at this moment would be lost
-                address, sealed = c.execute("select address, sealed from connections where service=?", (service,)).fetchone() or ("", opener.mark)
-                if not sealed.startswith(opener.mark):
-                    n += Tokens._change(c, "update connections set sealed=? where service=? and sealed=?", (opener.seal(tenant, service, address, opener.open(tenant, service, address, sealed)), service, sealed))
-        return n
+            broken = ""
+            try:                                # one that does not open must not keep the others on the old key
+                with alone(c, service):         # a login that is renewed at this moment would be lost
+                    if (row := c.execute("select address, sealed, broken from connections where service=?", (service,)).fetchone()) is None:
+                        continue
+                    address, sealed, broken = row
+                    secrets = opener.open(tenant, service, address, sealed)
+                    if not sealed.startswith(opener.mark):
+                        n += Tokens._change(c, "update connections set sealed=? where service=? and sealed=?", (opener.seal(tenant, service, address, secrets), service, sealed))
+            except DexraflowError as e:
+                if e.reason != "key_does_not_open":
+                    left[service] = f"{e}. Run this again"
+                elif broken == REMOVED:         # nobody can connect that one again
+                    left[service] = "it was removed, and what is stored of it does not open. A worker forgets it by itself within two hours. Then run this again"
+                else:
+                    left[service] = "the stored key does not open. Give the worker the key that it was locked with, or have the service connected again. Then run this again"
+        return n, left
     finally:
         c.close()

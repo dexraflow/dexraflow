@@ -39,6 +39,25 @@ def _unusable(what: str) -> DexraflowError:
     return DexraflowError("DX502", what, fix="Nothing was written. Approvals cannot be checked until this is repaired.")
 
 
+def _not_noted(what: str) -> DexraflowError:
+    """The same, when it is certain that the note is not there."""
+    e = _unusable(what)
+    e.nothing_noted = True      # type: ignore[attr-defined]
+    return e
+
+
+def _unknown(what: str) -> DexraflowError:
+    """The note can be there."""
+    e = DexraflowError("DX502", what, fix="It is not known whether this was noted. Do it again, until it ends without an error.")
+    e.maybe_noted = True        # type: ignore[attr-defined]
+    return e
+
+
+def _noted(what: str) -> DexraflowError:
+    """The note is there, and the journal cannot be used."""
+    return DexraflowError("DX502", what, fix="The note was written, but what it is about may not be done yet. Repair the journal, because no approval can be checked until then. Then do it again.")
+
+
 class Journal:
     """A file to which lines are only added. In a cloud it is a store in which nothing can be deleted or changed."""
 
@@ -99,6 +118,7 @@ class Journal:
 
     def _add(self, tenant: int, note: dict, unless: Callable[[list[dict]], str] | None) -> str:
         line = json.dumps({"at": self._clock().isoformat(), **note})
+        wrong = _not_noted
         line = line[:-1].replace("}", "\\u007d") + "}\n"       # so that only a whole line ends with one, whatever a person is called
         try:
             with self._open(fcntl.LOCK_EX) as fd:
@@ -108,16 +128,18 @@ class Journal:
                 size = os.fstat(fd).st_size
                 if size and os.pread(fd, 1, size - 1) != b"\n":       # the computer failed in the middle of a line. This one gets its own
                     line = "\n" + line
+                wrong = _unknown
                 try:
                     if os.write(fd, line.encode()) != len(line.encode()):
                         raise OSError("cut off")
                     os.fsync(fd)
                 except OSError:
-                    os.ftruncate(fd, size)      # half a note must not stay
+                    os.ftruncate(fd, size)      # half a note must not stay. A file to which one can only add refuses this
+                    wrong = _unusable
                     raise
             return ""
         except OSError as e:
-            raise _unusable(f"The journal of approvals cannot be written ({type(e).__name__})") from e
+            raise wrong(f"The journal of approvals cannot be written ({type(e).__name__})") from e
 
     def entries(self, tenant: int) -> list[dict]:
         try:

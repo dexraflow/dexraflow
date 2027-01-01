@@ -63,12 +63,13 @@ class Jobs:
                     raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
                 raise
 
-    def add(self, kind: str, request: dict, by: str = "", key: str | None = None, person: int | None = None, api_key: int | None = None, after: float = 0) -> tuple[dict, bool]:
-        """(the job, whether it is new). The same key with the same request is the same job, however often it is sent."""
-        same = digest([kind, request])
-        rows, n = self._write(("insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
+    def add(self, kind: str, request: dict, by: str = "", key: str | None = None, person: int | None = None, api_key: int | None = None, after: float = 0, audit: bool = False) -> tuple[dict, bool]:
+        """(the job, whether it is new). The same key with the same request is the same job, however often it is sent. With `audit` it gets its line in the audit
+        log together with it: when the same is sent again there is no new job, and so nobody would write the line any more."""
+        same, line = digest([kind, request]), f"), line as (insert into audit_log (who, what, about) select by_whom, 'job_' || kind, 'job ' || id from made) select {FIELDS} from made"
+        rows, n = self._write((("with made as (" if audit else "") + "insert into jobs (kind, request, by_whom, by_person, by_key, idempotency_key, request_digest, not_before) "
                                "select ?,?,?,?,?,?,?, clock_timestamp() + make_interval(secs => ?::double precision) where (select count(*) from jobs where status in (?,?,?) and (kind <> 'detect' or strpos(idempotency_key, 'event ') = 1)) < ? "
-                               f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}",
+                               f"on conflict (tenant, idempotency_key) do nothing returning {FIELDS}" + (line if audit else ""),
                                (kind, json.dumps(request), by, person, api_key, key, same, after, QUEUED, RUNNING, PAUSED, MOST_OPEN)))[0]
         if n:
             return _job(rows[0]), True
@@ -89,6 +90,11 @@ class Jobs:
     def applying(self) -> bool:
         """Does a worker apply something for this customer now, or close it?"""
         return bool(self._one("select 1 from jobs where kind in (?,?) and status=? and lease_until > clock_timestamp()", (APPLY, CLOSE, RUNNING)))
+
+    def waits(self, kind: str, request: dict) -> int | None:
+        """The job that was asked for the same and that nobody took yet."""
+        r = self._one("select id from jobs where kind=? and status=? and request=? order by id limit 1", (kind, QUEUED, json.dumps(request)))
+        return r[0] if r else None
 
     def known(self, key: str) -> bool:
         return bool(self._one("select 1 from jobs where idempotency_key=?", (key,)))
@@ -167,11 +173,30 @@ class Jobs:
             self._write((f"update jobs set result=null, request=? where id=? and {old}", (json.dumps(request), job, days)))
         return len(rows)
 
-    def forget(self, executions: set[str], targets: set[str]) -> int:
-        """The same now, for the jobs that looked at one of these executions, or dealt with one of these plans or batches."""
+    def busy(self) -> bool:
+        """Does a worker that is alive do anything for this customer now?"""
+        return bool(self._one("select 1 from jobs where status=? and lease_until > clock_timestamp()", (RUNNING,)))
+
+    def looking(self) -> list[int]:
+        """The jobs that read leads now, or soon will. What they store when they end, nobody who forgets a contact can find yet."""
         with self._lock:
-            rows = [(json.loads(r[1]), r[0]) for r in self._c.execute("select id, request from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)").fetchall()]
-        rows = [(request, job) for request, job in rows if request.get("execution") in executions or request.get("target") in targets]
+            return [r[0] for r in self._c.execute("select id from jobs where kind in (?,?) and status in (?,?,?) or kind=? and status=? order by id", (INSPECT, PLAN, QUEUED, RUNNING, PAUSED, DETECT, RUNNING)).fetchall()]
+
+    def forget(self, contact: str, executions: set[str], targets: set[str]) -> int:
+        """The same now, for the jobs that looked at one of these executions, or dealt with one of these plans or batches, and for each whose result names the contact:
+        of an execution that was retried since, and in which the lead was right, nothing else knows any more."""
+        with self._lock:
+            # The database only chooses which results can name them. It cannot open one that holds a NUL, which any form in front of n8n lets through.
+            rows = [(json.loads(r[1]), r[0], r[2]) for r in self._c.execute("select id, request, case when strpos(result, ?) > 0 then result end "
+                    "from jobs where status not in ('queued', 'waiting', 'running') and kind <> 'detect' and (result is not null or strpos(request, '\"why\"') > 0)", (contact,)).fetchall()]
+
+        def named(result: str) -> bool:
+            said = json.loads(result)
+            leads = said.get("leads") or [] if isinstance(said, dict) else None
+            if not isinstance(leads, list):     # nothing here stores such a thing. The digits are in it, so it goes too
+                return True
+            return any(isinstance(x, dict) and str(x.get("contact")) == contact for x in leads)
+        rows = [(request, job) for request, job, result in rows if request.get("execution") in executions or request.get("target") in targets or result and named(result)]
         for request, job in rows:
             request.pop("why", None)
             self._write(("update jobs set result=null, request=? where id=?", (json.dumps(request), job)))

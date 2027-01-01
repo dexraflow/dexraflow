@@ -41,7 +41,7 @@ Each key is locked with a data key of its own, bound to customer, service and ad
 
 - `test_server_security.py`: `test_s2_the_api_can_store_a_key_and_not_read_it`, `test_s2_a_key_does_not_open_for_another_customer_service_or_address`, `test_s2_a_connection_whose_address_was_changed_in_the_database_sends_nothing`
 - `test_server_vault.py`: `test_a_text_from_the_key_service_does_not_open_for_anybody_else`, `test_the_text_itself_is_bound_too_not_only_its_data_key`, `test_a_changed_or_cut_text_and_the_wrong_key_open_nothing`, `test_the_api_does_not_start_with_the_workers_key`, `test_the_api_does_not_start_when_aws_lets_it_open_keys`
-- `test_server_connections.py`: `test_reseal_locks_everything_of_one_customer_with_the_new_key`
+- `test_server_connections.py`: `test_reseal_locks_everything_of_one_customer_with_the_new_key`, `test_reseal_never_locks_with_another_key_than_the_one_that_counts`, `test_reseal_does_not_say_that_all_is_well_when_the_key_is_another_one`, `test_one_key_of_the_key_service_is_not_exchanged_for_another`
 
 ## S3: no key in a log, answer, error, job or table
 
@@ -57,6 +57,7 @@ Each key is locked with a data key of its own, bound to customer, service and ad
 - `test_server_security.py`: `test_s4_only_a_signed_in_approver_approves`, `test_s4_nobody_can_give_themselves_a_role`, `test_s4_whoever_asked_cannot_approve_where_two_people_are_wanted`
 - `test_server_web.py`: `test_nobody_approves_in_the_browser`, `test_a_state_is_good_once_and_in_one_browser`, `test_an_id_token_that_nobody_signed`, `test_a_session_that_was_there_before_the_login_is_worth_nothing`, `test_a_stolen_cookie_is_worth_nothing_after_the_logout`, `test_another_page_cannot_use_the_session`, `test_a_session_ends_when_nobody_uses_it_and_after_twelve_hours`
 - `test_server_projects.py`: `test_a_key_has_no_more_than_its_person`; `test_server_console.py`: `test_there_is_no_way_to_approve_here`
+- `test_server_console_truth.py`: `test_the_server_refuses_what_a_tab_of_somebody_else_asks`, `test_what_was_pressed_for_one_project_is_not_done_in_another`, `test_the_text_is_not_shown_to_whoever_signs_in_next`; `test_server_journey.py`: `test_three_people_from_the_first_login_to_the_last`
 
 That whoever asked for a plan may not approve it (`four-eyes`) is checked by the API alone. The signature of an approver is checked by the worker.
 
@@ -90,7 +91,7 @@ That two projects are one company is written by the operator (`dexraflow-server 
 
 ## S8: connecting HubSpot
 
-- `test_server_hubspot.py`: `test_s8_a_link_finished_in_another_browser_connects_nothing`, `test_s8_another_person_customer_or_session_cannot_say_yes`, `test_s8_a_login_counts_once_and_not_for_long`, `test_the_account_that_is_confirmed_is_the_one_that_was_opened`, `test_an_account_of_another_customer_is_refused_before_anything_is_sent`, `test_removing_hubspot_ends_the_login_there_too`
+- `test_server_hubspot.py`: `test_s8_a_link_finished_in_another_browser_connects_nothing`, `test_s8_another_person_customer_or_session_cannot_say_yes`, `test_s8_a_login_counts_once_and_not_for_long`, `test_the_account_that_is_confirmed_is_the_one_that_was_opened`, `test_an_account_of_another_customer_is_refused_before_anything_is_sent`, `test_removing_hubspot_ends_the_login_there_too`, `test_a_withdrawal_whose_workers_die_ends_with_the_login_forgotten`, `test_the_end_of_a_withdrawal_that_could_not_be_noted_does_not_say_that_somebody_connected_again`
 - `test_server_schema.py`: `test_what_was_opened_in_the_browser_is_taken_by_the_same_person_and_session`
 
 HubSpot gives one token for reading and writing. Access that was already given out can live up to 30 minutes after a login was removed.
@@ -98,7 +99,7 @@ HubSpot gives one token for reading and writing. Access that was already given o
 ## S9: where the values of leads are
 
 - `test_server_security.py`: `test_s9_lead_values_are_in_plans_and_results_only_and_go_with_a_purge`, `test_s9_a_purge_touches_one_customer_and_nothing_recent`
-- `test_server_daily.py`: `test_an_interrupted_plan_does_not_keep_its_values_for_ever`, `test_a_forgotten_contact_leaves_no_value_and_is_still_not_done_twice`
+- `test_server_daily.py`: `test_an_interrupted_plan_does_not_keep_its_values_for_ever`, `test_a_forgotten_contact_leaves_no_value_and_is_still_not_done_twice`, `test_a_value_that_the_database_cannot_open_does_not_stop_forgetting`, `test_a_job_that_still_reads_the_contact_is_named`
 - `test_server_restore.py`: `test_what_the_journal_knows_is_repeated_and_everything_is_held`
 - `test_server_attacks.py`: `test_the_log_holds_no_address_of_a_lead`; `test_server_reads.py`: `test_the_list_of_jobs_holds_no_value_of_a_lead`
 
@@ -107,11 +108,12 @@ The number of a contact and a hash of its address stay, because they prevent tha
 ## S10: limits
 
 - `test_server_security.py`: `test_s10_a_customer_who_floods_hinders_nobody_else`, `test_s10_waiting_jobs_and_sizes_have_a_limit`
-- `test_server_web.py`: `test_a_customer_is_served_while_strangers_flood`, `test_a_sender_who_guesses_is_stopped_before_the_database_is_asked`, `test_a_request_of_a_stranger_who_sends_too_much_is_not_even_read`, `test_the_senders_address_is_believed_from_our_own_proxy_only`
+- `test_server_web.py`: `test_a_customer_is_served_while_strangers_flood`, `test_how_many_requests_of_one_customer_are_here_at_once`, `test_who_sends_slowly_keeps_out_only_others_who_send`, `test_what_was_turned_off_cannot_use_up_its_customers_limit`, `test_a_sender_who_guesses_is_stopped_before_the_database_is_asked`, `test_a_request_of_a_stranger_who_sends_too_much_is_not_even_read`, `test_the_senders_address_is_believed_from_our_own_proxy_only`
 - `test_server_review.py`: `test_a_policy_with_long_or_very_many_names_is_refused_quickly`; `test_server_attacks.py`: `test_a_small_answer_that_unpacks_to_a_large_one_is_refused`
+- `test_server_run.py`, with the real program: `test_neither_a_customer_nor_a_stranger_can_fill_the_connections`, `test_who_does_not_read_an_answer_is_cut_off`, `test_in_a_flood_the_health_check_still_gets_its_answer`
 - `test_server_projects.py`: `test_a_project_only_as_far_as_the_operator_lets_it`
 
-The limits for people nobody knows yet count for each process of the API, and begin anew when it starts.
+The limits count for each process of the API, and begin anew when it starts. Connections that send nothing are not limited: only the load balancer may reach the API.
 
 ## S11: the audit log only grows
 

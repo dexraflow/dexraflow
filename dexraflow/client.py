@@ -317,8 +317,10 @@ class Policies:
         """What is wrong with it, and how many open plans it would close. Stores nothing."""
         return self._c._post("/v1/policies/check", {"text": text})
 
-    def store(self, text: str) -> dict[str, Any]:
-        return self._c._post("/v1/policies", {"text": text})
+    def store(self, text: str, instead_of: int | None = None) -> dict[str, Any]:
+        """`instead_of`: the `version` that your text began from, 0 for a new policy. When somebody stored another one or switched it off since,
+        that is a `Conflict`, and nothing is stored."""
+        return self._c._post("/v1/policies", {"text": text, **({} if instead_of is None else {"instead_of": instead_of})})
 
     def disable(self, name: str) -> dict[str, Any]:
         return self._c._post(f"/v1/policies/{quote(name, safe='')}/disable")

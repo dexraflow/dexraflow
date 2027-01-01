@@ -101,9 +101,13 @@ class Detected:
 
     @property
     def problem(self) -> str:
-        """Why this look does not show that all is well, whatever `results` says."""
-        quiet = lastrun.said(self.last_run) if self.last_run and self.last_run.state != lastrun.RAN else ""
-        return ". ".join(x for x in ("" if self.complete else "There were more executions than one look can take", quiet) if x)
+        """Why `results` is not all that there was to find."""
+        return "" if self.complete else "There were more executions than one look can take"
+
+    @property
+    def quiet(self) -> str:
+        """That the workflow did not run as often as the policy expects, or that nobody can tell. What `results` says holds all the same."""
+        return lastrun.said(self.last_run) if self.last_run and self.last_run.state != lastrun.RAN else ""
 
     @property
     def refused(self) -> dict[str, dict[str, int]]:

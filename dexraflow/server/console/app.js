@@ -306,12 +306,13 @@ function lastLook(x) {
     !x.enabled ? p("Dexraflow does not look for failed executions of this workflow.") : !l ? p("Dexraflow has not looked yet.") : [
       l.looked_at && p("Looked ", time(l.looked_at), "."),
       l.problem && h("div", {class: "box bad"}, p(h("b", null, "The look had a problem. "), val(l.problem)), p("So it is not known whether something has to be recovered.")),
-      found(l)]);
+      didItRun(l), found(l)]);
 }
+const didItRun = (l) => l.quiet && h("div", {class: "box look"}, p(h("b", null, "Did it run? "), val(l.quiet)));
 /** What a look found. That nothing was found is only said when each list that could say otherwise is there, and empty: what is not known must not look like "all is well". */
 function found(l) {
   const about = (e) => ["Execution ", code(e.execution), ": "], where = (e) => [about(e), "step ", val(e.step), ", ", many(e.leads, "lead")];
-  const nothing = !l.problem && l.looked_at && !["waiting", "for_a_person", "failed_elsewhere", "left", "refused_before_the_list", "missing_fields"].some((k) => (l[k] || []).length);
+  const nothing = !l.problem && !l.quiet && l.looked_at && !["waiting", "for_a_person", "failed_elsewhere", "left", "refused_before_the_list", "missing_fields"].some((k) => (l[k] || []).length);
   const full = l.only_seen && l.failed_elsewhere;
   return [nothing && !full && p("What this look found was not noted in full. The next look says it."), nothing && full && !l.only_seen.length && p("Nothing that this policy covers was found undone."),
       some(l.only_seen, (y) => [p(h("b", null, "Found undone. This policy only looks, so no plan was made:")), list(y.map(where)), p(link("look", "Look at an execution"), " to see each lead. To have it corrected, set ", code("mode: approval_required"), " in the policy.")]),
@@ -640,7 +641,7 @@ function oneJob(j) {
     j.kind === "inspect" && j.status === "finished" && section("What was found", p("Nothing was proposed. ", link("look", "Make a plan of it")), (r.leads || []).map((l) => h("article", null, h("h3", null, l.lead ? `Lead ${l.lead} of ${l.of} ` : "One lead ", l.contact && h("small", null, "contact ", code(l.contact)), " ", l.state && stands(l.state)),
       table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, [val(o.reason), o.only_when && p("Only when ", o.only_when.all.map((x, i) => [i ? " and " : "", val(x.value), " ", val(x.rule), " (here: ", x.saw ? val(x.saw) : "no value", ")"]), "."), (o.left_out || []).map((x) => p("Left out: ", val(x.field), ". ", val(x.why), "."))]])), some(l.failed_elsewhere, (y) => [p("Failed in n8n, and the policy does not cover it:"), list(y.map((e) => [val(e.step), ". n8n says: ", val(e.error)]))]),
       some((l.not_covered || []).filter((n) => !(l.failed_elsewhere || []).some((e) => e.step === n)), (y) => p("Did not run, or not to its end, and the policy does not cover it: ", val(y.join(", "))))))),
-    j.kind === "detect" && r.looked_at && !r.problem && section("What was found", p("Looked ", time(r.looked_at), "."), found(r)),
+    j.kind === "detect" && r.looked_at && !r.problem && section("What was found", p("Looked ", time(r.looked_at), "."), didItRun(r), found(r)),
     j.kind === "check" && j.status === "finished" && !r.problem && h("div", {class: "box good"}, p("The key opened the account. ", link("connections", "Connections"))),
     j.kind === "close" && some(r.closed, (x) => p("Closed as uncertain: ", x.map((y) => [link("recovery/" + y), " "])))];
 }

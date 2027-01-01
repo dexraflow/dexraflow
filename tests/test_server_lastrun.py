@@ -28,11 +28,11 @@ def test_the_look_of_the_server_says_that_the_workflow_did_not_run(w):
         w.pg.sql("update jobs set not_before = clock_timestamp()")
         w.work()
         return next(p["last_look"] for p in c.operator.call("GET", "/v1/policies").json()["policies"] if p["last_look"])
-    assert "cannot be told" in look()["problem"]
+    assert "cannot be told" in look()["quiet"] and look()["problem"] == ""            # the look itself went well
     c.gtm.batch(2)
     run = c.gtm.n8n.executions["7001"]
     run.update(status="success", finished=True)
-    assert look()["problem"] == ""
+    assert look()["quiet"] == look()["problem"] == ""
     run["startedAt"] = (c.gtm.now - timedelta(hours=30)).isoformat()
-    said = look()["problem"]
+    said = look()["quiet"]
     assert said.startswith("No run started in the last 24 hours") and "example.com" not in json.dumps(said)

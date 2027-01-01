@@ -83,6 +83,25 @@ def test_all_is_well_is_said_only_when_it_is_known(tab, w, c):
     assert FINE not in said and "The next look says it." in said
 
 
+def test_a_workflow_that_did_not_run_is_no_problem_of_the_look_and_hides_nothing_that_was_found(tab, w, c):
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  expect_run_every_hours: 24\n").replace("mode: approval_required", "mode: read_only")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    w.work()
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert "Did it run? Whether the workflow ran in the last 24 hours cannot be told" in said
+    assert "The look had a problem" not in said and "not known whether something has to be recovered" not in said and FINE not in said
+    c.gtm.batch(2, fails=(2,))
+    c.gtm.n8n.executions["7001"]["mode"] = "manual"
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    w.work()
+    assert last_look(c)["quiet"] and last_look(c)["only_seen"]
+    number = w.pg.sql("select max(id) from jobs where kind='detect'")[0][0]
+    for page in ("overview", f"jobs/{number}"):
+        said = words(t.go(page))
+        assert "Did it run? Whether" in said and "Found undone. This policy only looks" in said and "Problem:" not in said, said
+
+
 def test_a_failed_step_that_the_policy_does_not_cover_is_not_all_is_well(tab, w, c):
     c.gtm.batch(2, fails=(), goes_on=True)
     with_sheet(c.gtm, executionStatus="error", error={"message": "<b>No more rows</b>", "httpCode": "400"}, data=None).update(status="error", finished=False)

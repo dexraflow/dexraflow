@@ -131,6 +131,7 @@ dexraflow recovery validate policy.yaml
 | `outcome.task` | The node, and the task's fixed `subject` and `body` |
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
+| `only_when` | Optional, for each of these and for the properties: the leads that it is done for. [How it works](#a-step-that-is-done-only-for-some-leads) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
 | `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. With 1, nothing says how many items were refused in front of the lead. [How it works](#several-leads-in-one-execution) |
 | `recovery.max_attempts` | 1 to 5, counted per operation, across plans. What was stopped before it was sent does not count |
@@ -180,6 +181,57 @@ What you can count on:
 - **To keep wins over `correct_mapping`.** A property with a keep word is left alone also when this step itself wrote it wrongly.
 - What Dexraflow writes has to be there when it reads it back. When something else overwrites it right away, the plan has failed, also for a property with a keep word.
 - **When the plan is done, the contact counts as finished for this execution and this policy.** What was left out is not written later, when the source has a value. A property that you add to the policy afterwards is not written either. The plan says so.
+
+It was tested with simulated services only, not with a real account.
+
+### A step that is done only for some leads
+
+Many workflows tell sales about hot leads only. When something before the IF node fails, the message is missing, and n8n does not say whether it was wanted: the IF node never ran. Then Dexraflow leaves it to a person. Write your own rule into the policy, and it can tell:
+
+```yaml
+  message:
+    destination: slack
+    step: Tell sales about a hot lead
+    only_when:
+      decided_at: ["Hot?"]
+      all:
+        - {value: lead.tier, is: hot}
+        - {value: lead.score, at_least: 80}
+```
+
+`only_when` can stand in `outcome.owner`, `task`, `enrollment` and `message`. For the properties it stands in `outcome` itself, next to `outcome.step`. Each has its own.
+
+| Words | Meaning |
+|---|---|
+| `decided_at` | The steps of the n8n workflow that decide whether this one runs: the IF, Switch or Filter node, and every other step before it that can hand on nothing, such as a Code node or a request that reads. `inspect` prints the names that it found. Put them in quotes: YAML cannot read `[Hot?]` |
+| `all` | The lines of the rule. Each one has to hold. There is no "or" and no formula |
+| `value` | A value from `sources`, such as `lead.tier` |
+| `is`, `is_not`, `one_of` | Exactly this text, number, or true or false |
+| `at_least`, `at_most` | A number, with the limit itself |
+| `filled` | `true`: there is a value. `false`: the field is there and empty |
+
+There are three answers:
+
+- **Due**: every line holds. The step is checked and planned like any other, also when the IF node never ran. The plan shows the rule and the values: `only when lead.tier is hot (here: "hot"). Decided in n8n at 'Hot?'.` They are a part of what you approve, and are read again before the write. When one is another by then, nothing is written.
+- **Not due**: a line clearly does not hold, the step did not run, and a step in `decided_at` was on its way. That is a good end, like "complete": exit code 0, no alert, and nothing to do. In a plan for the rest it stands under "Not due for this lead, so not done".
+- **Not known**: all else. A person has to look.
+
+"Not known" is the answer more often than you may think, so that no guess is ever written:
+
+- **Your rule and the workflow do not agree.** The rule says no, and the step ran or failed. Or the rule says yes, and the IF node ran and sent the lead another way. Dexraflow says so and proposes nothing.
+- A value differs only in upper and lower case or in spaces, such as `Hot` and `hot`. n8n can have taken them for the same or not.
+- A value is missing, is of another kind, or looks like a key. An empty value is only an answer for `filled`. The step that gives it failed, or may have failed.
+- `decided_at` leaves out a step that could have kept the workflow from this one, or names one that the workflow does not have.
+
+**What to take care of:**
+
+- **The rule is a copy.** When somebody changes the IF node in n8n, change the policy too. Dexraflow does not read what the IF node asks. It only sees when the two do not agree about a run.
+- **A wrong rule can send a real message or start a real email** for a lead that should have none, after a failure before the IF node. Your approval is the last stop: read the line "For this lead".
+- A step before it that writes to a CRM and that the policy does not cover [still holds the message back](#nobody-is-told-about-a-record-that-was-not-written), also behind the same IF node.
+- A failed step that the policy does not cover still needs a person, also when nothing is due for the lead.
+- Leads that were open before you wrote the rule are closed when they are looked at again. `detect` looks back 24 hours. For older ones, use `inspect` with the execution.
+
+With [`check_successful`](#runs-that-n8n-calls-successful) this is what keeps healthy runs quiet: a cold lead without a message is "not due", and no longer a skipped step that somebody has to look at.
 
 It was tested with simulated services only, not with a real account.
 
@@ -550,7 +602,7 @@ workflow:
   check_successful: true
 ```
 
-- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say.
+- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say. [`only_when`](#a-step-that-is-done-only-for-some-leads) says for which leads it is due: the others are then "not due", and the run counts as fine.
 - What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
 - A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
 - A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.
@@ -748,7 +800,8 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "redacted" | The workflow's redaction policy hides values | Allow the key to see them, or repair by hand |
 | "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. If the later execution began at another trigger of the same workflow, such as its own Error Trigger, that does not help: look at it, and correct the lead by hand. Put the Error Trigger into a workflow of its own to avoid it. An approval you gave stands until it expires |
 | "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
-| "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
+| "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted. If it is done only for some leads, [say so in the policy](#a-step-that-is-done-only-for-some-leads): `inspect` prints the names for `decided_at` |
+| "the rule of the policy and the one in n8n are not the same" | `only_when` says no, and the workflow came to the step all the same | Look at the IF node in n8n and at `only_when`, and correct the one that is wrong |
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |
 | "several items" | A step handled a batch | Allow it with [`max_batch_size`](#several-leads-in-one-execution), or repair by hand |
 | "the policy allows 200" | The execution had more leads | Raise `max_batch_size` if that is right |

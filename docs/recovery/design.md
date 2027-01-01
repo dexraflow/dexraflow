@@ -70,7 +70,7 @@ Three separate fields, so that one never stands in for another:
 
 - **execution**: what n8n says. `NOT_EXECUTED`, `EXECUTION_REPORTED_SUCCESS`, `FAILED`, `UNKNOWN`.
 - **verification**: what HubSpot shows. `VERIFIED_COMPLETE`, `VERIFIED_INCOMPLETE`, `CONFLICTED`,
-  `UNKNOWN`, `OUT_OF_SCOPE`.
+  `UNKNOWN`, `OUT_OF_SCOPE`. And `NOT_DUE`, which HubSpot does not show: the policy's `only_when` says no for this lead, and the step did not run.
 - **recovery**: what Dexraflow did. `NONE`, `AWAITING_APPROVAL`, `APPROVED`, `RECOVERING`,
   `RECOVERED`, `RECOVERY_FAILED`, `REJECTED`.
 

@@ -78,6 +78,10 @@ All notable changes to this project are recorded here. The format follows
   is, and the others are still repaired. `value: "..."` gives every lead the same value. `include` of a Slack message or a lemlist enrollment can have `when_empty` and `value` too.
   The plan names what it leaves out, and that is a part of what is approved. It is not written later: when the plan is done, the contact counts as finished.
   A failed step is never taken for an empty value. A policy and a plan without the new words keep their digest. [How it works](docs/recovery/README.md#each-field-by-itself)
+- `only_when` in a recovery policy (experimental, tested with simulated services): the team's own rule for a step that is done only for some leads, such as a Slack message about hot leads. For the message,
+  the follow-up task, the lemlist enrollment, the owner and the properties. When the workflow failed before its IF node, the missing step can now be proposed, and the plan shows the rule with the values of the lead.
+  A lead for whom it is not due gets the new answer `NOT_DUE` ("not due"): exit code 0, no alert, no plan. When the rule and the workflow do not agree, or a value is not clear, a person has to look.
+  A policy and a plan without it keep their digest. [How it works](docs/recovery/README.md#a-step-that-is-done-only-for-some-leads)
 - `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
   its approvals. Tested with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy

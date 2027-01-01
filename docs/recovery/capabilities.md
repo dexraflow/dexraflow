@@ -15,6 +15,7 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Propose the smallest correction | Works | One contact per plan, one plan for each lead |
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
 | Repair some properties when another is empty or was changed | Works in simulation | Only where the policy says so for that property: [the words](README.md#each-field-by-itself). What is left out is not written later |
+| Tell for which leads a step is due | Works in simulation | Only by the rule in the policy, which has to be kept the same as the one in n8n: [`only_when`](README.md#a-step-that-is-done-only-for-some-leads). All lines have to hold, there is no "or" |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |

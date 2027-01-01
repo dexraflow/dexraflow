@@ -218,8 +218,9 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 
 | Setting | What it is |
 |---|---|
-| `DEXRAFLOW_LISTEN` | The address to listen on. Without it, only this computer. Anything else needs the next two |
-| `DEXRAFLOW_PUBLIC_URL` | The https address of the API. It answers to this name only |
+| `DEXRAFLOW_LISTEN` | The address to listen on. Without it, only this computer. Anything else needs `DEXRAFLOW_PUBLIC_URL` and `DEXRAFLOW_PROXIES` |
+| `DEXRAFLOW_PUBLIC_URL` | The https address of the server, for example `https://app.example.com`: the console, the login in the browser and HubSpot's way back. Without the next setting, also for programs. The server answers to no other name |
+| `DEXRAFLOW_API_URL` | An address of its own for programs and the command line, for example `https://api.example.com`. Another name, and not only another port. Not with `--local` |
 | `DEXRAFLOW_PROXIES` | The networks of what stands in front and ends TLS. Only what they say about a sender is believed |
 | `DEXRAFLOW_LOGIN_HOSTS` | For the way out: the servers of your login service. Start it with `dexraflow-server egress --api-port <port>`, and the API can reach these and HubSpot through that port, and nothing else |
 | `DEXRAFLOW_KMS_KEY`, `AWS_REGION` | A key at the key service of AWS in place of the worker's key file (`pip install "dexraflow[server,aws]"`) |
@@ -227,6 +228,11 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 | `DEXRAFLOW_HEARTBEAT` | A file that the worker touches between its steps. `dexraflow-server health worker` reads it |
 
 - **Network.** The API and the worker may reach the database, the way out and the services of the cloud, and nothing else. The program cannot see to that.
+- **Two names.** With `DEXRAFLOW_API_URL` each name does its own work only, so that what was stolen or set up for one is no use at the other. The one for programs answers `/v1/` with an `Authorization` header, and `/v1/login`, which
+  `dexraflow login` asks first. It has no page, reads no cookie and sets none. The one for people has the console, and refuses a request with an `Authorization` header with a text that names the other address (421, `other_address`). Both names
+  lead to the same program, whose limits count them together, and both answer `/healthz`. Each answer tells a browser to come back by https only, for a year. On the command line it is
+  `dexraflow login --server https://api.example.com`, and an n8n that sends events sends them there too. At HubSpot and at the login service the ways back stay at the name for people. Whoever changes a server from one name to two tells everybody:
+  logins and programs have the old address.
 - **Database.** On another computer only over a checked connection: `sslmode=verify-full` with `sslrootcert`. Not through a pooler that changes the connection between two transactions: the locks do not hold there.
 - **It writes nothing at first.** See [the lock on writing](#the-lock-on-writing).
 - **The key of the key service.** The API may only make data keys (`kms:GenerateDataKey`), the worker may also open them (`kms:Decrypt`).

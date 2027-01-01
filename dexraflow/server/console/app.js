@@ -233,7 +233,7 @@ function signIn() {
   if (unstored()) return [h("div", {class: "box look"}, p("Your session is over. The text of your policy is not stored, and it is still here as long as this tab is open."), p("Sign in in a new tab. Then come back to this one, and go on.")),
     h("div", {class: "row"}, signInHere("Sign in in a new tab", true), button("I have signed in", start, "main"))];
   return [me.over && h("div", {class: "box look"}, p("Your session is over. Sign in again to go on.")), p("Dexraflow finds what a failed workflow left undone, and proposes the exact correction. A person approves it, and only then it is written."),
-    me.login ? signInHere("Sign in") : h("div", {class: "box"}, p("This server has no login for the console. It can be used with the command line: "), code("dexraflow login"))];
+    me.login ? signInHere("Sign in") : h("div", {class: "box"}, p("This server has no login for the console. It can be used with the command line: "), code("dexraflow login" + (me.api ? ` --server ${me.api}` : "")))];
 }
 
 function newProject() {
@@ -502,7 +502,8 @@ function howToApprove(target, view, plans, policy, fourEyes, writes) {
   if (!writes) return writesNothing(p("The plan shows what would be written. There is nothing to approve."));
   if (onlyLooks(policy.mode)) return h("section", {class: "box"}, h("h2", null, "This cannot be approved"), p("The policy ", link("policies/" + policy.name, policy.name), " only looks. To have this corrected, an admin sets ", code("mode: approval_required"), " in it. Then ", link("look", "ask for a new plan"), "."));
   if (view.expired) return h("section", {class: "box"}, h("h2", null, "It is too late to approve this"), p("It waited longer than it may, and the values can have changed. ", link("look", "Ask for a new plan"), "."));
-  return h("section", {class: "box wait"}, h("h2", null, "To approve this"), p("An approver of this project runs this command on their own computer", view.expires_at && [", until ", time(view.expires_at)], ":"), copied(`dexraflow recovery approve ${target} --remote`), fourEyes && p("In this project two people are needed: whoever asked for a plan cannot approve it."),
+  return h("section", {class: "box wait"}, h("h2", null, "To approve this"), p("An approver of this project runs this command on their own computer", view.expires_at && [", until ", time(view.expires_at)], ":"), copied(`dexraflow recovery approve ${target} --remote`),
+    me.api && [p("Whoever is not logged in on that computer runs this one first:"), copied(`dexraflow login --server ${me.api}`, "Copy the login")], fourEyes && p("In this project two people are needed: whoever asked for a plan cannot approve it."),
     p("It cannot be approved on this page. An approval is signed with a key that is only on the approver's computer, so nobody who gets into this page or this server can approve in their name. The command shows every value again. What it shows is what gets signed, so check it there."),
     p(`Code of exactly ${plans === 1 ? "this plan" : `these ${plans} plans`}: `, code12(view.code), ". The command works it out by itself. With another code, something has changed since you opened this page."));
 }
@@ -637,7 +638,7 @@ async function keys() {
   const people = rows(await ask("/v1/people"), "people"), mine = [section("People", table("People", ["Name", "Roles"], people.map((x) => [[val(x.name), x.off_at && [" ", badge(["turned off", ""])]], [(x.roles || []).join(", ") || "none", x.signing_key === false && !x.off_at && (x.roles || []).includes("approver") && [" ", badge(["no signing key yet, so cannot approve", "look"])]]])), note("Whoever runs this server adds people and changes their roles."))];
   if (!may("admin")) return [...mine, section("API keys", only("admin", "see and make API keys"))];
   const said = await ask("/v1/keys"), once = h("div"), own = (r) => h("label", {class: "check"}, h("input", {type: "checkbox", name: "role", value: r, checked: r === "viewer"}), h("span", null, h("b", null, r), " ", ROLES[r]));
-  return [...mine, section("API keys", p("A program uses a key. It never can approve, and never can do more than you."), once,
+  return [...mine, section("API keys", p("A program uses a key. It never can approve, and never can do more than you."), me.api && p("Programs use the address ", code(me.api), " and not that of this page."), once,
     said.keys.length ? table("API keys", ["Name", "Roles", "Made", "Ends", ""], said.keys.map((k) => [k.name, (k.roles || []).join(", "), time(k.created_at), k.off_at ? ["turned off ", time(k.off_at)] : time(k.expires_at), k.off_at ? "" : button("Turn it off", async () => {
       if (await sure(`Turn the key ${k.name} off?`, p("Every program that uses it is refused from now on. It cannot be turned on again."), "Turn it off") === null) return;
       await ask("/v1/keys/" + encodeURIComponent(k.id), "DELETE");

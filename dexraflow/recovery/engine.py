@@ -826,7 +826,7 @@ class RecoveryEngine:
             raise Refused(f"The code given does not belong to RP-{plan_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.", reason=WRONG_CODE)
         now = self.clock()
         if now - parse_ts(plan["created_at"]) > timedelta(hours=L.PLAN_HOURS):
-            self._close(plan, L.EXPIRED, "nobody approved it within a day", NONE)
+            self._close(plan, L.EXPIRED, L.LAPSED, NONE)
             raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old", reason=PLAN_EXPIRED)
         self._same_policy(plan)
         ends = now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])

@@ -10,12 +10,14 @@ from ..recovery import classify, cli
 from ..recovery import ledger as L
 from ..recovery.batch import Batches
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED
+from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED, UPDATE
+from ..recovery.policy import PolicyError
 from ..recovery.service import Planned, text
 from ..util import parse_ts
 
 SWITCHED_OFF, EARLIER_STATE, NOBODY = "its policy was switched off", "the database was put back to an earlier state", "nobody looked at it for "
 WITHOUT_A_WORD = (SWITCHED_OFF, EARLIER_STATE, NOBODY)       # how the reason of a cancelled plan begins that nobody decided about
+PUT_AWAY = "put away after it was closed"   # how the reason of a rejected plan begins that was closed before anybody decided
 
 
 def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict | None = None) -> dict[str, Any]:
@@ -35,6 +37,12 @@ def stand(engine: RecoveryEngine, p: dict) -> dict:
     return {**p, "status": L.EXPIRED} if ends_at(engine, p["status"], p["created_at"], p["approval"])["expired"] else p
 
 
+def lapsed(engine: RecoveryEngine, p: dict) -> bool:
+    """A proposal that is over without a word of anybody: nobody approved it within its hours, or before a newer one took its place. Whatever was noted later, nothing brings it back."""
+    end = lambda: parse_ts(p["created_at"]) + timedelta(hours=L.PLAN_HOURS)      # noqa: E731
+    return not p["approval"] and (stand(engine, p)["status"] == L.EXPIRED or p["status"] == L.INVALIDATED and (p["result"] == L.REPLACED or parse_ts(p["updated_at"]) >= end()))
+
+
 def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
     """Which of these plans that ended without success need nobody any more. A lead that a person has to look at must never be missing on the overview, while one that is there twice does
     little harm. So a plan is settled only when each of its own changes is right by now, or a newer plan speaks for that very change:
@@ -43,9 +51,10 @@ def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: l
     - It came to its own end, or still can, and names the change under "Not fixed by this plan" as in conflict, which is how the last look found it.
 
     A proposal that lapsed or can never be approved, and a plan that was closed without a word about its lead, say nothing.
-    Whether something uncertain was written, only a person can say: for that a newer plan counts once somebody approved or refused it."""
+    One that was closed before anybody approved it needs a person only for what the policy may still write, and says nothing about the rest.
+    Whether something uncertain was written, only a person can say: for that a newer plan counts once somebody approved or refused it, and only for what it holds itself."""
     ended = {p["id"]: p for p in plans if stand(engine, p)["status"] in (L.FAILED, L.UNRESOLVED, L.EXPIRED, L.INVALIDATED)}
-    asked = {n: p for n, p in ended.items() if not p["body"].get("purged")}         # of the others nobody can see any more what they were about
+    asked = {n: p for n, p in ended.items() if not p["body"].get("purged") and not lapsed(engine, p)}         # of those without their values nobody can see any more what they were about
     if not asked:
         return set(ended)
     found = {key: (recovery == RECOVERED or seen == COMPLETE, seen == CONFLICTED, execution) for key, recovery, seen, execution in rows(
@@ -54,22 +63,52 @@ def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: l
     executions = {json.dumps(p["body"]["workflow"]["execution_id"]) for p in asked.values()} | {x[2] for x in found.values() if x[2]}
     speaks: dict[Any, int] = {}                 # for what -> the newest plan that does. The rows come in the order of their numbers
     decided: dict[Any, int] = {}                # the same, of those that a person approved or refused
-    for n, status, made, data, given, why in rows("select id, status, created_at, data, approval, result from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
+    newest: dict[str, Any] = {}                 # the version of each policy that counts now
+
+    def needs(p: dict) -> list[dict]:
+        """Which of its changes a person has to look at, when nothing newer speaks for them. Those of a plan that somebody approved all, whatever the policy says by now."""
+        b = p["body"]
+        if p["status"] != L.INVALIDATED or p["approval"]:
+            return b["actions"]
+        if b.get("purged"):
+            return []
+        if (name := b["policy"]["name"]) not in newest:
+            newest[name] = _counts(engine, b["policy"])
+        return [a for a in b["actions"] if _covers(newest[name], b, a)]
+    for n, status, made, ended_at, data, given, why in rows("select id, status, created_at, updated_at, data, approval, result from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
         b, given = json.loads(data), json.loads(given) if given else None
-        now = stand(engine, {"status": status, "created_at": made, "approval": given})["status"]
-        if now == L.EXPIRED and not given or now == L.WAITING and b["policy"].get("mode") == "read_only" or now == L.CANCELLED and (why or "").startswith(WITHOUT_A_WORD):
+        p = {"status": status, "created_at": made, "updated_at": ended_at, "approval": given, "result": why, "body": b}
+        now = stand(engine, p)["status"]
+        if lapsed(engine, p) or now == L.WAITING and b["policy"].get("mode") == "read_only" or now == L.CANCELLED and (why or "").startswith(WITHOUT_A_WORD):
             continue
-        about = [x for a in b["actions"] for x in _names(b, a)]
+        about = [x for a in needs(p) for x in _names(b, a)]
+        if given or now in (L.REJECTED, L.CANCELLED) and not (why or "").startswith(PUT_AWAY):
+            decided.update(dict.fromkeys(about, n))
         if now not in (L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED):
             about += [(_lead(b), r["label"]) for r in b.get("remaining", []) if r.get("state") == CONFLICTED]
-        for said in (speaks, decided) if given or now in (L.REJECTED, L.CANCELLED) else (speaks,):
-            said.update(dict.fromkeys(about, n))
+        speaks.update(dict.fromkeys(about, n))
 
     def over(p: dict, a: dict) -> bool:
         b, (right, conflict, _) = p["body"], found.get(a["key"], (False, False, None))
         said = decided if p["status"] == L.UNRESOLVED else speaks
         return right or any(said.get(x, 0) > p["id"] for x in _names(b, a) + [(_lead(b), a["label"])] * conflict)
-    return ended.keys() - {n for n, p in asked.items() if not all(over(p, a) for a in p["body"]["actions"])}
+    return ended.keys() - {n for n, p in asked.items() if not all(over(p, a) for a in needs(p))}
+
+
+def _counts(engine: RecoveryEngine, meant: dict) -> Any:
+    """The policy as it counts now: None when it is switched off, and False when nobody can read it, so that it is not known what it covers."""
+    try:
+        return engine.policy_store.newest(meant)
+    except PolicyError as e:
+        return False if e.problems else None
+
+
+def _covers(policy: Any, b: dict, a: dict) -> bool:
+    """May this version still write the change? The value can be another one by now: then the next plan has that."""
+    if not policy:
+        return policy is False
+    fields = {f.name for f in policy.fields}
+    return policy.mode != "read_only" and policy.workflow_id == b["workflow"]["id"] and a["kind"] in policy.kinds() and (a["kind"] != UPDATE or any(x["field"] in fields for x in a["changes"]))
 
 
 def _lead(b: dict) -> tuple[str, ...]:

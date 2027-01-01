@@ -17,6 +17,7 @@ from pg_server import owner_dsn  # noqa: E402
 from playwright.sync_api import expect  # noqa: E402
 from server_world import Person  # noqa: E402
 from test_recovery_elsewhere import with_sheet  # noqa: E402
+from test_recovery_only_when import score_and_task  # noqa: E402
 from test_server_client import person as sdk_of  # noqa: E402
 from test_server_console import browser, c, everybody, tab, w, words  # noqa: E402, F401
 
@@ -108,6 +109,20 @@ def test_a_field_that_the_source_did_not_have_is_shown_and_so_is_what_a_plan_lea
     job = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).json()["id"]
     w.work()
     assert "Left out: qualification_status. source.status is not in the output" in words(t.go(f"jobs/{job}"))
+
+
+def test_what_is_not_due_for_a_lead_is_shown_with_the_rule_and_its_value(tab, w, c):
+    t = tab(c.approver)
+    for n, tier in enumerate(("warm", "hot"), 1):
+        c.gtm.hubspot.contacts.clear()
+        score_and_task(c.gtm, tier)
+        assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+        job = c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7001"})["result"]
+        said, rule = words((t.open if n == 1 else t.go)(f"recovery/{job['approve_with']}")), f'only when source.tier is hot (here: "{tier}"). Decided in n8n at \'Hot?\'.'
+        assert (f"Not due for this lead, so not done Create the follow-up task: {rule}" in said, f"For this lead {rule}" in said) == (tier == "warm", tier == "hot"), said
+    job = c.operator.call("POST", "/v1/recovery/inspect", {"policy": "hot_leads", "execution": "7001"}).json()["id"]
+    w.work()
+    assert "Only when source.tier is hot (here: hot)." in words(t.go(f"jobs/{job}"))
 
 
 # ------------------------------------------------------------ whom a tab shows

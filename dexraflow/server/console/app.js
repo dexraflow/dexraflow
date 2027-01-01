@@ -183,7 +183,7 @@ function copied(text, name = "Copy") {
 // ------------------------------------------------------------ words
 const STANDS = {awaiting_approval: ["waiting for a decision", "wait"], approved: ["approved", "wait"], applying: ["sent, not verified yet", "look"], recovered: ["recovered", "good"], not_needed: ["was done already", "good"],
   failed: ["failed", "bad"], unresolved: ["uncertain", "bad"], rejected: ["rejected", ""], cancelled: ["cancelled", ""], expired: ["expired", ""], invalidated: ["no longer fit", "look"],
-  complete: ["complete", "good"], invalid_data: ["with invalid data", "look"], conflict: ["in conflict", "look"], unknown: ["not known", "look"], recoverable: ["can be recovered", "wait"]};
+  complete: ["complete", "good"], not_due: ["not due", "good"], invalid_data: ["with invalid data", "look"], conflict: ["in conflict", "look"], unknown: ["not known", "look"], recoverable: ["can be recovered", "wait"]};
 const RUNS = {queued: ["waits for a worker", "wait"], running: ["running", "wait"], waiting: ["waits for its next turn", "wait"], finished: ["finished", ""], failed: ["failed", "bad"], cancelled: ["cancelled", ""]};
 const KINDS = {inspect: "look at an execution", plan: "make a plan", apply: "apply what was approved", close: "close what was interrupted", detect: "look for failed executions", check: "check a connection", revoke: "withdraw a login at HubSpot"};
 const LEFT = {decided: "a person decided about it, or about one of its leads, before, so another plan is made only on request", unsettled: "not everything could be read, or a write may still be on its way", in_use: "a plan for it is being applied, or was made a moment ago"};
@@ -542,10 +542,11 @@ function decide(target, plans, writes) {
 function change(x, whole) {
   return h("div", {class: "change"}, h("h4", null, x.label), x.fields.length ? table("The exact change", ["Field", "Before", "After"], x.fields.map((f) => [code(f.field), f.before ? h("del", null, val(f.before)) : h("i", null, "empty"), h("ins", null, val(f.after))]))
     : h("div", {class: "writes"}, x.writes.map((line) => h("p", {class: /^ /.test(line) ? "in" : ""}, val(line.trim(), {dir: "ltr"})))),
-    facts([["Why", x.why + "."], ["What went wrong", x.cause + "."], ["Evidence", some(x.evidence, (y) => list(y.map((e) => val(e))))], whole && ["Side effects", x.side_effects], whole && ["Can be undone", x.reversible]]));
+    facts([x.only_when && ["For this lead", val(x.only_when)], ["Why", x.why + "."], ["What went wrong", x.cause + "."], ["Evidence", some(x.evidence, (y) => list(y.map((e) => val(e))))], whole && ["Side effects", x.side_effects], whole && ["Can be undone", x.reversible]]));
 }
 const outcomes = (x) => some(x.actions.filter((a) => a.outcome), (y) => h("ul", null, y.map((a) => h("li", null, a.label, ": ", val(a.outcome.replaceAll("_", " "))))));
-const notFixed = (x) => some(x.review.not_fixed, (y) => h("div", {class: "box look"}, h("h4", null, "Not fixed by this plan"), list(y.map((r) => [val(r.label), ": ", val(r.why)]))));
+const labelled = (title, rows) => some(rows, (y) => h("div", {class: "box look"}, h("h4", null, title), list(y.map((r) => [val(r.label), ": ", val(r.why)]))));
+const notFixed = (x) => [labelled("Not fixed by this plan", x.review.not_fixed), labelled("Not due for this lead, so not done", x.review.not_due)];
 const PURGED = () => p(h("i", null, "The values of this plan were removed, because it is long over. What was done is still known, so nothing is done twice."));
 const outcome = (x) => [x.why && p(h("b", null, "Outcome: "), val(x.why)), FOR_A_PERSON[x.status] && h("p", {class: "todo"}, FOR_A_PERSON[x.status]), outcomes(x)];
 const approval = (x) => x.approval && note("Approved by ", val(x.approval.by), " at ", time(x.approval.at), ", valid until ", time(x.approval.expires_at), ".");
@@ -637,13 +638,13 @@ function oneJob(j) {
     j.kind === "plan" && j.status === "finished" && section("What was found", r.approve_with ? p(r.new === false ? "This waits already: " : "This is proposed: ", link("recovery/" + r.approve_with)) : p("There is nothing that a plan can correct."),
       some(r.held, (x) => h("div", {class: "box look"}, list(x.map((y) => val(y))))), some(r.without_plan, (x) => table("Leads without a plan", ["Lead", "Stands at", "Why"], x.map((l) => [String(l.position ?? "1"), stands(l.state), l.why])))),
     j.kind === "inspect" && j.status === "finished" && section("What was found", p("Nothing was proposed. ", link("look", "Make a plan of it")), (r.leads || []).map((l) => h("article", null, h("h3", null, l.lead ? `Lead ${l.lead} of ${l.of} ` : "One lead ", l.contact && h("small", null, "contact ", code(l.contact)), " ", l.state && stands(l.state)),
-      table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, [val(o.reason), (o.left_out || []).map((x) => p("Left out: ", val(x.field), ". ", val(x.why), "."))]])), some(l.failed_elsewhere, (y) => [p("Failed in n8n, and the policy does not cover it:"), list(y.map((e) => [val(e.step), ". n8n says: ", val(e.error)]))]),
+      table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, [val(o.reason), o.only_when && p("Only when ", o.only_when.all.map((x, i) => [i ? " and " : "", val(x.value), " ", val(x.rule), " (here: ", x.saw ? val(x.saw) : "no value", ")"]), "."), (o.left_out || []).map((x) => p("Left out: ", val(x.field), ". ", val(x.why), "."))]])), some(l.failed_elsewhere, (y) => [p("Failed in n8n, and the policy does not cover it:"), list(y.map((e) => [val(e.step), ". n8n says: ", val(e.error)]))]),
       some((l.not_covered || []).filter((n) => !(l.failed_elsewhere || []).some((e) => e.step === n)), (y) => p("Did not run, or not to its end, and the policy does not cover it: ", val(y.join(", "))))))),
     j.kind === "detect" && r.looked_at && !r.problem && section("What was found", p("Looked ", time(r.looked_at), "."), found(r)),
     j.kind === "check" && j.status === "finished" && !r.problem && h("div", {class: "box good"}, p("The key opened the account. ", link("connections", "Connections"))),
     j.kind === "close" && some(r.closed, (x) => p("Closed as uncertain: ", x.map((y) => [link("recovery/" + y), " "])))];
 }
-const FOUND = {NOT_EXECUTED: "did not run", EXECUTION_REPORTED_SUCCESS: "says it worked", FAILED: "failed", UNKNOWN: "not known", VERIFIED_COMPLETE: "it is there", VERIFIED_INCOMPLETE: "it is missing", CONFLICTED: "somebody changed it", OUT_OF_SCOPE: "not looked at"};
+const FOUND = {NOT_EXECUTED: "did not run", EXECUTION_REPORTED_SUCCESS: "says it worked", FAILED: "failed", UNKNOWN: "not known", VERIFIED_COMPLETE: "it is there", VERIFIED_INCOMPLETE: "it is missing", CONFLICTED: "somebody changed it", OUT_OF_SCOPE: "not looked at", NOT_DUE: "not due for this lead"};
 
 // -- people and keys
 const ROLES = {viewer: "Read everything in this project", operator: "Look at executions, make plans, and apply what a person approved", events: "Only say that an execution ended"};

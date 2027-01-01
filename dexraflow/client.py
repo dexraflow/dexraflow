@@ -26,7 +26,7 @@ import requests
 from .errors import DexraflowError, hide
 from .http import own_session
 
-GOOD = ("recovered", "not_needed", "complete")
+GOOD = ("recovered", "not_needed", "complete", "not_due")
 OVER = ("finished", "failed", "cancelled")
 TRIES, LONGEST = 5, 30.0
 AT_LEAST = 5.0                           # seconds for one answer, however little time is left: a short wait is still one whole look
@@ -106,6 +106,7 @@ class Plan:
     why: str
     raw: dict[str, Any] = field(repr=False)
     left_out: list[str] = field(default_factory=list)           # fields that the policy leaves as they are. They are not written later
+    not_due: list[str] = field(default_factory=list)            # changes that the policy's `only_when` does not want for this lead
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,7 @@ def _actions(rows: list[dict]) -> list[Action]:
 
 def _plan(p: dict) -> Plan:
     return Plan(p["id"], p["status"], p["code"], p.get("lead"), _actions(p["actions"]), [r["label"] for r in p["body"].get("remaining", [])], p.get("planned_by", ""), p.get("why", ""), p,
-                [x["field"] for x in p["body"].get("left_out", [])])
+                [x["field"] for x in p["body"].get("left_out", [])], [x["label"] for x in (p.get("review") or {}).get("not_due", [])])
 
 
 class Job(Generic[T]):

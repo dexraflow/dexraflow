@@ -8,9 +8,9 @@ from typing import Any, Callable, Iterable
 
 from ..recovery import classify, cli
 from ..recovery import ledger as L
-from ..recovery.batch import Batches
+from ..recovery.batch import LEFT_ALONE, Batches
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED, UPDATE
+from ..recovery.model import CONFLICTED, CREATES, RECOVERED, SETTLED, UPDATE
 from ..recovery.policy import PolicyError
 from ..recovery.service import Planned, text
 from ..util import parse_ts
@@ -75,7 +75,7 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
 
     def look(of: Iterable[dict]) -> None:
         for key, recovery, seen, execution in rows("select key, recovery_state, verification_state, (data::json->'execution_id')::text from recovery_operations where key = any(?)", (sorted({a["key"] for p in of for a in p["body"]["actions"]} - found.keys()),)):
-            found[key] = recovery == RECOVERED or seen == COMPLETE, seen == CONFLICTED
+            found[key] = recovery == RECOVERED or seen in SETTLED, seen == CONFLICTED
             executions.update([execution] if execution else [])       # a retry by n8n is another execution with the same operations
     look(asked.values())
     done: set[str] = set()
@@ -224,8 +224,10 @@ def review(p: dict, alone: bool = True) -> dict[str, Any]:
     if b.get("purged"):
         return {"purged": True, "changes": [], "not_fixed": []}
     out = {"purged": False, "changes": [{"label": a["label"], "writes": [line[2:] for line in cli._change(a)], "fields": _fields(a), "why": text(a["explanation"], 600), "cause": classify.CLASSES[a["failure_class"]].title,
-                                         "evidence": [text(x, 400) for x in a["evidence"]], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in b["actions"]],
-           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]] + [{"label": label, "why": why} for label, why in cli._not_written(b)]}
+                                         "evidence": [text(x, 400) for x in a["evidence"]], "side_effects": a["side_effects"], "reversible": a["reversible"],
+                                         **({"only_when": cli._rule(a["only_when"])} if a.get("only_when") else {})} for a in b["actions"]],
+           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]] + [{"label": label, "why": why} for label, why in cli._not_written(b)],
+           **({"not_due": [{"label": label, "why": why} for label, why in cli._not_due(b)]} if b.get("not_due") else {})}
     if not alone:
         return out
     return {**out, "workflow": f"{text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}" + (f", which was {cli.ENDED[w['status']]}" if w.get("status") in cli.ENDED else "")
@@ -274,7 +276,7 @@ def batch_view(engine: RecoveryEngine, b: dict) -> dict[str, Any]:
     ends = [ends_at(engine, p["status"], p["created_at"]) for p in waiting]
     return {"id": f"RB-{b['id']}", "code": code if waiting else "", "created_at": b["created_at"], "execution": b["execution"], "policy": b["policy"], "leads": b["leads"], "counts": b["counts"],
             "expires_at": min((e["expires_at"] for e in ends), default=None), "expired": any(e["expired"] for e in ends), "review": batch_review(engine, b, plans),
-            "waiting": [f"RP-{p['id']}" for p in waiting], "plans": [plan_view(engine, p, alone=False) for p in plans], "without_plan": b["others"], "complete": b.get("complete", []),
+            "waiting": [f"RP-{p['id']}" for p in waiting], "plans": [plan_view(engine, p, alone=False) for p in plans], "without_plan": b["others"], "complete": b.get("complete", []), **({"not_due": b["not_due"]} if b.get("not_due") else {}),
             "refused_before_the_list": b.get("refused_before_the_list") or {}, "batch": {k: v for k, v in b.items() if k not in ("id", "created_at")}}
 
 
@@ -287,7 +289,7 @@ def leads_view(engine: RecoveryEngine, target: str) -> list[dict[str, Any]]:
     b = engine.ledger.batch(int(target[3:]))
     rows = [one(p) for p in Batches(engine).plans(b)]
     rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": WITHOUT.get(o["state"], "unknown"), "why": o["why"], "actions": []} for o in b["others"]]
-    rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": "complete", "why": "", "actions": []} for o in b.get("complete", [])]
+    rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": status, "why": "", "actions": []} for status in ("complete", LEFT_ALONE) for o in b.get(status, [])]
     return sorted(rows, key=lambda r: r["lead"] or 0)
 
 
@@ -301,9 +303,9 @@ def planned_view(p: Planned) -> dict[str, Any]:
         rest = [{"position": o["lead"], "state": WITHOUT.get(o["state"], "unknown"), "why": o["why"]} for o in p.batch["others"]]
     else:
         rest = [{"position": r.execution.position or None, "state": "complete" if state_of(r) == FINE else WITHOUT.get(state_of(r), "unknown"),
-                 "why": r.why_open} for r in p.results if not (p.plan and r.execution.item in with_plan)]
+                 "why": r.findings[0].reason if state_of(r) == LEFT_ALONE else r.why_open} for r in p.results if not (p.plan and r.execution.item in with_plan)]
     return {**out, "without_plan": rest}
 
 
-WITHOUT = {"complete": "complete", "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
+WITHOUT = {"complete": "complete", LEFT_ALONE: LEFT_ALONE, "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
 __all__ = ["asking", "batch_view", "can_be_put_away", "ends_at", "leads_view", "plan_view", "planned_view", "settled", "text"]

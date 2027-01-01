@@ -24,7 +24,7 @@ from ..errors import CATALOG, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery.destinations import DestinationError
 from ..recovery.engine import ACCOUNT_SILENT, NotSent, RecoveryEngine, not_said
-from ..recovery.model import COMPLETE
+from ..recovery.model import SETTLED
 from ..recovery.reconcile import MISSING
 from ..recovery.service import APPLY as WRITE
 from ..recovery.service import LOOK, STORED, RecoveryService, as_json, batch_id, name, plan_id, within
@@ -462,7 +462,7 @@ class Run:
         rows: dict[tuple, int] = {}
         for r in found.results:
             for f in r.findings:
-                if f.verification != COMPLETE and f.recoverable == recoverable:
+                if f.verification not in SETTLED and f.recoverable == recoverable:
                     at = (r.execution.id, f.step, f.kind, f.verification)
                     rows[at] = rows.get(at, 0) + 1
         return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]

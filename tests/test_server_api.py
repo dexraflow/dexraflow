@@ -12,6 +12,7 @@ from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld  # noqa: E402
 from test_recovery_elsewhere import with_sheet  # noqa: E402
+from test_recovery_only_when import TASK, hot_list, list_policy  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
@@ -246,6 +247,29 @@ def test_a_plan_says_to_the_reviewer_what_it_leaves_as_it_is(w):
     n = c.operator.call("GET", "/v1/recovery/plans").json()["plans"][0]["id"]
     rows = c.operator.call("GET", f"/v1/recovery/plans/{n}").json()["review"]["not_fixed"]
     assert rows[0] == {"label": "Update contact properties", "why": "qualification_status is left as it is: source.status is empty."} and rows[1]["label"] == "Later" and "counts as finished" in rows[1]["why"]
+
+
+def test_a_lead_for_whom_a_step_is_not_due_is_left_alone_and_the_answer_says_so(w):
+    c = w.ready()
+    c.gtm.path.write_text(list_policy(TASK))
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    hot_list(c.gtm, ["hot", "warm", "cold"], "healthy", TASK)
+    while w.work():
+        pass
+    looks = [x["last_look"] for x in c.operator.call("GET", "/v1/policies").json()["policies"] if x["name"] == "hot_leads"]
+    assert looks[0]["looked_at"] and all(not x["waiting"] and not x["for_a_person"] and not x["only_seen"] and not x["problem"] for x in looks) and not c.ledger().plans()
+    j = c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7001"})
+    assert [(x["position"], x["state"]) for x in j["result"]["without_plan"]] == [(1, "complete"), (2, "not_due"), (3, "not_due")]
+    assert "only when source.tier is hot, and it is not" in j["result"]["without_plan"][1]["why"]
+    hot_list(c.gtm, ["hot", "warm", "hot"], "early", TASK)
+    c.gtm.path.write_text(list_policy(TASK).replace("check_successful: true}", "check_successful: true, accept_failures_of: [Enrich]}"))
+    c.gtm.hubspot.tasks.clear()
+    c.gtm.n8n.executions["7002"] = {**c.gtm.n8n.executions.pop("7001"), "id": "7002"}
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7002"})
+    b = c.operator.call("GET", "/v1/recovery/batches/RB-1").json()
+    assert [x["lead"] for x in b["not_due"]] == [2] and b["review"]["not_recovered"] == [] and len(b["plans"]) == 2
+    assert b["plans"][0]["review"]["changes"][0]["only_when"] == "only when source.tier is hot (here: \"hot\"). Decided in n8n at 'Hot?'."
 
 
 def test_a_policy_that_is_switched_on_again_is_looked_at_again(w):

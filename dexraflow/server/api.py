@@ -36,7 +36,7 @@ from ..recovery.model import NONE, digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
 from . import qualification
-from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, Journal, fits, noted, removed_lately
+from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, TAKEN_BACK, Journal, fits, noted, removed_lately
 from .capabilities import HOSTED, LOCAL, RECOVERY, account_of, for_others, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
@@ -467,12 +467,9 @@ def create(settings: Settings) -> FastAPI:
         if not waiting or target.startswith("RP-") and found["status"] == L.APPROVED:
             before = [p for p in ([found] if target.startswith("RP-") else [ledger.plan(n) for n in found["plans"]]) if p["approval"]]
             if before and not any(p["status"] in (L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED) for p in before) and all((p["approval"].get("proof") or {}).get("statement") == what.statement for p in before):
-                if not desk.store.was_noted(who.label, "approved", target):
-                    desk.store.note(who.label, "approved", target)
                 return show(desk, target)
+        desk.engine.ledger.line = (who.label, "approved", target)
         out = desk.service.approve(target, who.label, said["code"], proof, until)
-        if target.startswith("RP-") or out["approved"]:      # of a batch, every plan can have been refused
-            desk.store.note(who.label, "approved", target)
         return {**show(desk, target), **({"refused": out["refused"]} if out.get("refused") else {})}
 
     @app.post("/v1/recovery/plans/{target}/reject", tags=["recovery"])
@@ -497,6 +494,13 @@ def create(settings: Settings) -> FastAPI:
             confirmed(who, target, every)
             if key is not None and desk.store.was_noted(who.label, "rejected_by_request", this):       # the answer to this very request was lost
                 return show(desk, target)
+            # The line failed the first time, and then the worker closed the plan because of the journal. Every try is in the journal, also one that came too late: only one from before the end counts.
+            tries = [parse_ts(e["at"]) for e in settings.journal.entries(who.tenant) if (e["what"], e.get("target"), e.get("by")) == (CANCELLED, target, who.label)]
+            taken = [p for p in every if p["status"] in (L.INVALIDATED, L.FAILED) and (p["result"] or "").endswith(TAKEN_BACK)]
+            if any(parse_ts(p["created_at"]) <= at <= parse_ts(p["updated_at"]) for p in taken for at in tries):
+                covers = [target, *(f"RB-{b['id']}" for b in ledger.batches() if target == f"RP-{found['id']}" and found["id"] in b["plans"])]       # the line of a batch is also that of its plans
+                if not any(desk.store.was_noted(who.label, "rejected", x) for x in covers):
+                    desk.store.note(who.label, "rejected", target)
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
         if key is None or not desk.store.was_noted(who.label, "rejected_by_request", this):        # before the plans are closed: the same request again finds nothing open, and would leave it out
             desk.store.note(who.label, "rejected", target, *([("rejected_by_request", this)] if key is not None else []))

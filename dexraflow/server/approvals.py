@@ -25,6 +25,7 @@ from ..recovery.model import digest
 from ..util import parse_ts, utcnow
 
 SENT, CANCELLED, REMOVED, BATCH = "sent", "cancelled", "approver_removed", "batch"
+TAKEN_BACK = BATCH_TAKEN_BACK, PLAN_TAKEN_BACK = "its batch was cancelled", "it was cancelled"       # why an approval does not count. The plan that the worker closes for it ends with these words
 SEVERAL = "several"                      # notes that are one line
 SERVER, MARKER, RESTORED = "server", "marker", "restored"      # for customer 0: whose journal this is, how far the database had got, and that it was put back
 # What takes something away is noted before it is done. The database can be put back to a moment before it, this cannot.
@@ -287,12 +288,12 @@ class Approvals:
             if e["what"] == BATCH and code in e.get("plans", ()):
                 batches.add(e.get("target"))
             elif e["what"] == CANCELLED and e.get("target") in batches:         # in this order: a number can come back after the database was restored
-                return "its batch was cancelled"
+                return BATCH_TAKEN_BACK
             if e["what"] == REMOVED and e.get("person") == said["approver"] and parse_ts(e["at"]) >= start - AHEAD:
                 return "its approver was removed"
             # By the code, and also by the number: whoever holds the database could show the API another content in the moment of the cancellation.
             if e["what"] == CANCELLED and (e.get("plan") == code or e.get("target") in (f"RP-{plan_id}", said["target"]) and parse_ts(e["at"]) >= start - AHEAD):
-                return "it was cancelled"
+                return PLAN_TAKEN_BACK
             if e["what"] == SENT and e.get("plan") == code and e.get("run") != self.run:
                 return "it was used before"
         return ""

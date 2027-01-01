@@ -41,6 +41,7 @@ class PostgresLedger(Ledger):
     def __init__(self, connect: Callable[[], Connection], clock: Callable[[], datetime] = utcnow, lease: tuple[int, int] | None = None):
         """`lease` is (job, its number). Without one the ledger can be read, and plans can be decided, but nothing can be sent to a service."""
         self.path, self._clock, self._lock, self.lease = "the server", clock, threading.RLock(), lease
+        self.line: tuple[str, str, str] | None = None       # (who, what, about) for the audit log, written together with the next approval: of a batch, with the first one that is not refused
         self._ticks, self._fresh_until, self._send_until = time.monotonic, 0.0, None       # by this computer's own running time, which no clock change moves
         try:
             self._c = connect()
@@ -74,6 +75,12 @@ class PostgresLedger(Ledger):
         """With the job and the number of its lease, so that the history shows which worker it was."""
         head, values = sql.split(") values (")
         return int(c.execute(f"{head}, job, lease_no) values ({values[:-1]},?,?) returning id", (*args, *(self.lease or (None, None)))).fetchone()[0])
+
+    def _event(self, c: Any, event: str, plan_id: int | None = None, op_key: str | None = None, **detail: Any) -> None:
+        super()._event(c, event, plan_id, op_key, **detail)
+        if self.line and event == f"plan_{L.APPROVED}":     # together: whoever approves again finds nothing that waits, and nobody would write the line any more
+            c.execute("insert into audit_log (who, what, about) values (?,?,?)", self.line)
+            self.line = None
 
     def people(self, plan_id: int) -> dict[str, str]:
         """Who asked for the plan is what the worker noted. The API may add to the history as well, but not in the name of a job."""

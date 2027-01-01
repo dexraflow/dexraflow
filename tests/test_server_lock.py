@@ -20,6 +20,7 @@ from dexraflow.recovery.service import APPLY as WRITE  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
 from dexraflow.server import journal_s3, qualification  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
+from dexraflow.server.approvals import Approvals, Journal, _unknown  # noqa: E402
 from dexraflow.testing.recovery_sim import Crash  # noqa: E402
 
 DOC = Path(__file__).parent.parent / "docs" / "recovery" / "security.md"
@@ -353,6 +354,95 @@ def test_a_record_that_can_never_be_read_right_before_a_change_comes_to_an_end(w
     else:                                                    # its use was noted, so it is over
         assert states(c) == ["failed"] * leads and "used up" in str(c.ledger().plans()), j
         assert len(asked) == leads * (len(E.PATIENCE) + 1)
+
+
+def one(c):
+    """An approved plan with three changes, on a server that may write."""
+    target = approved(c, 1, (1,))
+    c.world.qualified()
+    return target
+
+
+def waiting(w, c):
+    """The engine's own waits. The made-up time goes on in them."""
+    waits = []
+
+    def sleep(seconds):
+        c.gtm.now += timedelta(seconds=seconds)
+        waits.append(seconds)
+    w.setup.engine["sleep"] = sleep
+    return waits
+
+
+def nth_time(monkeypatch, of, name, nth, then):
+    real, times = getattr(of, name), []
+
+    def asked(self, plan):
+        times.append(plan)
+        if len(times) == nth:
+            then()
+        return real(self, plan)
+    monkeypatch.setattr(of, name, asked)
+
+
+@needs_postgres
+@pytest.mark.parametrize("long", [5, 20, 10 ** 6])
+@pytest.mark.parametrize("of, name, nth", [(Approvals, "genuine", 2), (Approvals, "genuine", 3), (W.Run, "before_sending", 1), (W.Run, "before_sending", 2),
+                                           (Approvals, "used", 1), (Approvals, "used", 2), (W.Run, "still", 1), (Approvals, "still", 1), (W.Run, "still", 3)])
+def test_a_silent_store_of_journal_and_record_ends_nothing(w, c, monkeypatch, of, name, nth, long):
+    """In a cloud both lie in the same S3, together with the list of approvers. The silence begins in this moment. Every note that could not be made is one that is not there."""
+    target, start, opened = one(c), [], Journal._open
+    here, record = w.setup.journal, w.record
+
+    def silent():
+        return bool(start) and (c.gtm.now - start[0]).total_seconds() < long
+
+    def open_(self, how):
+        if self is here and silent():
+            raise OSError("the store does not answer")
+        return opened(self, how)
+
+    class Record:
+        def read_text(self, encoding=None):
+            if silent():
+                raise OSError("the store does not answer")
+            return record.read_text()
+    monkeypatch.setattr(Journal, "_open", open_)
+    w.setup.record = Record()
+    nth_time(monkeypatch, of, name, nth, lambda: start.append(c.gtm.now))
+    waits, n = waiting(w, c), put_in(c, target)
+    for _ in range(W.MOST_SILENT + 5):
+        w.work()
+        c.gtm.now += timedelta(seconds=20 if long < 100 else 1)
+        w.pg.sql("update jobs set not_before = clock_timestamp() where status = 'waiting'")
+    j, waits, unused = result(c, n), [s for s in waits if s >= 2], (name, nth) in {("genuine", 2), ("before_sending", 1), ("used", 1)}
+    assert start
+    if long < 100:
+        assert j["status"] == "finished" and not j["result"]["problems"] and states(c) == ["recovered"], j
+        assert len(c.gtm.hubspot.writes) == 3 and sum(waits) == (0 if unused else 6 if long == 5 else 30)
+    elif unused:                                             # the approval was not used, so it stays
+        assert j["status"] == "failed" and states(c) == ["approved"] and not waits and not c.gtm.hubspot.writes, j
+    else:
+        assert states(c) == ["failed"] and waits == list(E.PATIENCE) and len(c.gtm.hubspot.writes) == (0 if nth == 1 else nth - 1 if name != "genuine" else 1), (j, waits)
+
+
+@needs_postgres
+@pytest.mark.parametrize("nth", [1, 2])
+def test_a_use_that_may_have_been_noted_is_not_tried_again(w, c, monkeypatch, nth):
+    target, add, times = one(c), Journal.add, []
+
+    def lost(self, what, *a, **kw):
+        out = add(self, what, *a, **kw)
+        if what == "sent":
+            times.append(what)
+            if len(times) == nth:
+                raise _unknown("the answer was lost")
+        return out
+    monkeypatch.setattr(Journal, "add", lost)
+    waits, n = waiting(w, c), put_in(c, target)
+    w.work()
+    assert result(c, n)["status"] == "finished" and len(times) == nth and max(waits, default=0) < 2
+    assert states(c) == [("approved", "failed")[nth - 1]] and len(c.gtm.hubspot.writes) == nth - 1
 
 
 @needs_postgres

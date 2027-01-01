@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 
 from ..errors import DexraflowError
 from ..util import utcnow
-from .approvals import SERVER, Journal, _each, _not_noted, _noted, _unknown, _unusable
+from .approvals import SERVER, Journal, _certainly_not, _each, _not_noted, _noted, _unknown, _unusable
 
 WAIT = 8.0                               # seconds for one note or one look, with every try. A request may leave 20 s after the last look at the services
 SAY_EVERY = 10.0                         # seconds between two words that a long journal is still being read
@@ -134,14 +134,14 @@ class S3Journal:
         while True:
             try:
                 n, known = self._look(tenant, end)
+                if mine in self._seen[tenant].names:               # an answer that never came, or a "taken" by our own first try
+                    return ""
+                if unless is not None and (why := unless(known)):
+                    return why
             except DexraflowError as e:
                 if sent:
                     raise _unknown(str(e)) from e
-                raise
-            if mine in self._seen[tenant].names:                   # an answer that never came, or a "taken" by our own first try
-                return ""
-            if unless is not None and (why := unless(known)):
-                return why
+                raise _certainly_not(e)
             try:
                 said = self._s3.put_object(Bucket=self._bucket, Key=self._key(tenant, n + 1), Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", ContentType="application/json")
             except Exception as e:              # noqa: BLE001  boto3 has many kinds, and only what S3 answered counts

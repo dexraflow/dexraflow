@@ -314,16 +314,14 @@ def _hubspot(policy: Policy, leads: list[Execution], engine: RecoveryEngine) -> 
                 owners.add(expected_of(OWNER, policy, lead)[OWNER_FIELD])
             except Unresolved:                           # said already
                 continue
-    properties = f"the HubSpot properties {', '.join(names)}"
+    properties = f"the HubSpot properties {', '.join(names)}" if names else "the contact in HubSpot"
     problem = _account(hubspot, "HUBSPOT_ACCESS_TOKEN and HUBSPOT_PORTAL_ID are not set")
     if problem:
-        if names:
-            yield Check(NOT_CHECKED, "property", f"{properties}: {problem}")
+        yield Check(NOT_CHECKED, "property", f"{properties}: {problem}")
         if policy.owner:
             yield Check(NOT_CHECKED, "owner", f"the HubSpot owners: {problem}")
         return
-    if names:
-        yield from _properties(policy, leads, engine, names, properties)
+    yield from _properties(policy, leads, engine, names, properties)
     if policy.owner and not owners:
         yield Check(NOT_CHECKED, "owner", "the HubSpot owner: this run does not name one")
     elif policy.owner:
@@ -350,6 +348,8 @@ def _properties(policy: Policy, leads: list[Execution], engine: RecoveryEngine, 
             why = str(e)
             break
         if record:
+            if not names:
+                yield Check(FITS, "property", "the contact of this run is in HubSpot")
             for name in names:
                 yield Check(FITS, "property", f"{name} is a contact property in HubSpot") if record.fields[name].defined else Check(
                     WRONG, "property", f"HubSpot has no contact property {name}. Use the internal name, which can differ from the label")

@@ -230,6 +230,22 @@ def test_without_the_contact_the_properties_are_not_checked(w):
     assert code == 4 and "the HubSpot properties lead_scor, qualification_status, hubspot_owner_id: HubSpot has no such contact" in text and "fits this run" not in text
 
 
+def test_a_contact_that_hubspot_does_not_have_is_said_for_a_policy_with_only_a_message(tmp_path):
+    w = rules.world(tmp_path, way="hot", item={"tier": "hot"})
+    assert "the contact of this run is in HubSpot" in said(w, fit.FITS) and told(w)[0] == 0, told(w)[1]
+    w.hubspot.contacts.clear()
+    code, text = told(w)
+    assert code == 4 and "the contact in HubSpot: HubSpot has no such contact" in text and "fits this run" not in text
+
+
+def test_of_a_batch_only_some_leads_are_looked_up(tmp_path):
+    w = BatchWorld(tmp_path)
+    w.batch(fit.CONTACTS + 3)
+    w.hubspot.contacts.clear()
+    assert told(w)[0] == 4
+    assert sum("/objects/contacts" in p for _, p in w.hubspot.calls) == fit.CONTACTS, w.hubspot.calls
+
+
 def test_an_owner_who_is_not_active(w):
     w.ran()
     w.edit('amer: "102"', 'amer: "999"')

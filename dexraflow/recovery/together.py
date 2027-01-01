@@ -55,6 +55,11 @@ class Asked:
     def _once(self, question: str, ask: Callable[[], Any]) -> Any:
         return self.look.once(question, ask) if self.look else ask()
 
+    def prepare(self) -> bool:
+        """Ask now for what a write would need to know, such as whose account the key is for: between the last look and a write nothing
+        may be asked. True when something was asked, so that what was seen before may be old. An adapter whose writes need nothing leaves it."""
+        return False
+
 
 def slowed() -> bool:
     return http.limited_at is not None and time.monotonic() - http.limited_at < SLOWED

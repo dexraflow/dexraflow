@@ -1,20 +1,22 @@
 """The SDK and the approver's command line, against the real API with a real worker behind it."""
 import json
+import os
 import threading
 
 import pytest
 
-pytest.importorskip("psycopg2")
+psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
-from server_world import ISSUER, ServerWorld  # noqa: E402
+from server_world import ISSUER, ServerWorld, ssh_key  # noqa: E402
 
 from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
 from dexraflow.client import Dexraflow  # noqa: E402
-from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.errors import DexraflowError, render  # noqa: E402
+from dexraflow.server import db  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 HERE = "https://dexraflow.test"
@@ -66,6 +68,101 @@ def waits(w, job, **more):
         return job.wait(timeout=60, **more)
     finally:
         t.join()
+
+
+def test_the_command_that_the_console_shows_finds_the_key_of_the_guide(w, monkeypatch, tmp_path):
+    """docs/recovery/onboarding.md makes ~/.ssh/dexraflow_approver, and the approver can have a key for other things too."""
+    c = w.ready(edit=("approval_expiry_minutes: 30", "approval_expiry_minutes: 120"))
+    w.work()
+    c.gtm.batch(2, fails=(2,))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ssh = tmp_path / "home" / ".ssh"
+    ssh.mkdir(parents=True)
+    ssh_key(ssh, "id_ed25519").rename(ssh / "id_ed25519")
+    (ssh / "id_ed25519.key.pub").rename(ssh / "id_ed25519.pub")
+    said = []
+
+    def approve(**more):
+        return remote.approve(target, out=said.append, ask=lambda q: (said.append(q), target)[1], client=person(w, c.approver), now=w.now, **more)
+    with pytest.raises(DexraflowError, match="not one of the key"):
+        approve()
+    (ssh / "dexraflow_approver").write_bytes(c.approver.key.read_bytes())
+    (ssh / "dexraflow_approver").chmod(0o600)
+    (ssh / "dexraflow_approver.pub").write_bytes(c.approver.key.with_name(c.approver.key.name + ".pub").read_bytes())
+    said.clear()
+    assert approve() == 0 and sum("for 120 minutes" in x for x in said) == 2                 # as long as the policy says, and not 30 for everybody
+    assert w.pg.sql("select count(*) from recovery_plans where status = 'approved'")[0][0] == 2                 # one for each lead
+
+
+def test_the_command_says_which_key_it_signs_with(w, monkeypatch, tmp_path):
+    """An approver of two servers has the key of the guide for one of them, and ~/.ssh/id_ed25519 is registered at the other. They were told only that the key is wrong."""
+    c = w.ready()
+    w.work()
+    c.gtm.batch(1, fails=(1,))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ssh = tmp_path / "home" / ".ssh"
+    ssh.mkdir(parents=True)
+    ssh_key(ssh, "other").rename(ssh / "dexraflow_approver")
+    said = []
+
+    def approve(key=""):
+        said.clear()
+        return remote.approve(target, key, out=said.append, ask=lambda q: (said.append(q), target)[1], client=person(w, c.approver), now=w.now)
+    with pytest.raises(DexraflowError, match="not one of the key") as e:
+        approve()
+    assert e.value.reason == "wrong_signature" and str(ssh / "dexraflow_approver") in e.value.fix and "--signing-key" in e.value.fix
+    for key, file in (("", ssh / "dexraflow_approver"), (str(c.approver.key), c.approver.key)):
+        if key:
+            assert approve(key) == 0
+        assert next(i for i, x in enumerate(said) if str(file) in x) < next(i for i, x in enumerate(said) if x.startswith("Approve exactly this"))
+
+
+@pytest.mark.parametrize("leads", [1, 2])
+def test_approving_again_after_the_audit_log_failed_leaves_its_line(w, c, monkeypatch, leads):
+    """The approval was stored without it. The command then found nothing that waits, and sent nothing: no line, for good."""
+    c.gtm.batch(leads, fails=range(1, leads + 1))
+    target = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with
+    run, left = db.Connection._run, [1]
+
+    def broken(self, sql, args=()):
+        if left and "insert into audit_log" in sql:
+            left.pop()
+            raise psycopg2.OperationalError("made up")
+        return run(self, sql, args)
+    monkeypatch.setattr(db.Connection, "_run", broken)
+
+    def approve():
+        return remote.approve(target, str(c.approver.key), out=lambda s: None, ask=lambda q: target, client=person(w, c.approver), now=w.now)
+
+    def noted():
+        return w.pg.sql("select who, about from audit_log where what = 'approved'")
+    with pytest.raises(sdk.Unavailable):
+        approve()
+    assert not left and noted() == [] and {p["status"] for p in c.ledger().plans()} == {"awaiting_approval"}
+    assert approve() == 0 and noted() == [(f"{c.approver.name} [p{c.approver.id}]", target)] and {p["status"] for p in c.ledger().plans()} == {"approved"}
+
+
+@pytest.mark.parametrize("name, shown", [("odd\x1b[2J\x1b[Hname\u202e\nApproved", r"odd\x1b[2J\x1b[Hname\u202e\nApproved"), (os.fsdecode(b"odd\xff"), r"odd\udcff")])
+def test_the_name_of_the_key_file_cannot_act_on_the_terminal(w, c, tmp_path, monkeypatch, name, shown):
+    """It stands between the plan and the question. And a name that is no text ended the command there."""
+    c.gtm.batch(1, fails=(1,))
+    target, said = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with, []
+    monkeypatch.setattr(remote.approval, "sign", lambda text, file, sign=remote.approval.sign: sign(text, other) if file == tmp_path / name else 1 / 0)        # not every disk takes such a name
+    other = ssh_key(tmp_path, "other")
+    with pytest.raises(DexraflowError, match="not one of the key") as e:
+        remote.approve(target, str(tmp_path / name), out=said.append, ask=lambda q: target, client=person(w, c.approver), now=w.now)
+    assert f"  with the key {tmp_path}/{shown}" in said and f"{tmp_path}/{shown}. Name" in e.value.fix
+    "".join([*said, render(e.value)]).encode()                  # it can be printed
+
+
+@pytest.mark.parametrize("name, shown", [("odd\x1b[2J\u202e\nRP-1001 is approved by Sam Sample.", r"odd\x1b[2J\u202e\nRP-1001 is approved by Sam Sample."), (os.fsdecode(b"odd\xff"), r"odd\udcff")])
+def test_the_name_of_a_key_file_that_cannot_sign_is_spelled_out_too(tmp_path, name, shown):
+    """There is no such file. With a line break in its name the error looked like a success."""
+    with pytest.raises(DexraflowError) as e:
+        remote.approval.sign("made up", tmp_path / name)
+    assert f"could not be signed with {tmp_path}/{shown}" in render(e.value) and render(e.value).encode()
 
 
 def test_the_example_of_the_proposal(w, c, capsys):

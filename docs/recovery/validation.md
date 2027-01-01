@@ -35,7 +35,7 @@ same computer, with a signed approval. **Nothing was tried with real leads, nobo
 
 | Kind | Records | What was real | What it cannot say |
 |---|---|---|---|
-| Simulation (level 2) | 7, 9, the first run of 1, all unit tests, the [benchmark](benchmark.md) | At most n8n. HubSpot, lemlist and Slack were stand-ins that we wrote | How the real services behave |
+| Simulation (level 2) | 7, 9, 12, the first run of 1, all unit tests, the [benchmark](benchmark.md) | At most n8n. HubSpot, lemlist and Slack were stand-ins that we wrote | How the real services behave |
 | Partly real (level 3 for the service named) | 4: Slack. 5: lemlist | That service and n8n. HubSpot was a stand-in | Anything about HubSpot |
 | Real services (level 3) | The second run of 1, and 3, 6, 8, 10, 11 | n8n, and each service that the record names, with test accounts and made-up leads | Real leads, other accounts, daily use, load |
 | Pilot, production (levels 4 and 5) | **none** | | |
@@ -281,6 +281,7 @@ Pull requests are squashed, so most tested commits are not in the history of `ma
 | 10, c, d, e | `f8d4036587969179b17670e88df5de7df07f69c1`, `f5726fcfeff5c8216054d856706d5fbecc98fd9c`, `0ac1ef0fd1045d345526221be819901a52ffb040` | [116](https://github.com/dexraflow/dexraflow/pull/116) | | corrected afterwards, see record 10 |
 | 10, f and g | `a850ccdfaeb9b8c7cd31aee78c7e07dcd07318fa`, `a886adbce39b8944b5d33e615697ea5ff5503a7b` | [116](https://github.com/dexraflow/dexraflow/pull/116) | | corrected afterwards, see record 10 |
 | 11 | `db39d8d` | [117](https://github.com/dexraflow/dexraflow/pull/117) | `db39d8d` | yes, it ran on `main` |
+| 12, simulated | `37cc5a2` | the last part of the server for a pilot | | yes, only documents came after it |
 
 Records 2 and 3 have no commit: they looked at n8n and HubSpot, before record 1.
 
@@ -794,6 +795,24 @@ was there twice.
 
 **What it says, and what not.** The corrections broke nothing in a run like this one. It does not show that they work: most are about a database, a journal or a connection that fails, or about unusual workflows, and
 nothing of that happened here. All limits of record 10 hold: everything on one computer, a made-up login, one worker at a time, one customer with accounts.
+
+## Record 12: the server for a pilot, simulated
+
+- Date: 2027-01-01. Code: `37cc5a2`, with all ten parts of the server for a pilot.
+- Kind of evidence: **simulation, level 2**. n8n was real. HubSpot, lemlist and Slack were stand-ins, the login was made up, and everything ran on one computer. **Nothing of this ran in a cloud or for a customer.**
+- Why: the server got logins, projects, connections, a console, a way out and a lock for writes since record 11. None of that has met a real service yet.
+
+| What ran | Result |
+|---|---|
+| The whole test suite, Python 3.13, PostgreSQL 14 | 3,929 tests, none failed or skipped |
+| The server's tests, Python 3.11 | 1,465 tests, none failed, 4 skipped |
+| The tests of the recovery with its ledger in PostgreSQL | 1,570 passed, 11 skipped |
+| The start of all programs, as the image does it, without Docker | passed: they start, do a job, lose their database and get it back, and end cleanly. 13 secrets were in no log |
+| The guide "Start one on your computer", step by step | every command ended with 0 |
+| The batch of 10 leads of record 11, through the server | **pass** |
+
+The batch ended as in record 11: 6 leads complete, 4 left to a person, 18 changes written, nothing twice, one worker killed on the way. The six things that must not write anything wrote nothing.
+Machine-readable: [the run](validation/2027-01-01-n8n-2.50.21-server-for-a-pilot-simulated.json). What is still missing for a first customer stands in [is it ready?](release-readiness.md)
 
 ## Compared with n8n's own retry
 

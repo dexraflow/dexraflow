@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .errors import DexraflowError
-from .util import parse_ts
+from .util import parse_ts, spelled
 
 NAMESPACE = "dexraflow-approval"
 FIRST, FIELDS = "Dexraflow approval, version 2", ("server", "environment", "customer", "target", "code", "decision", "approver", "from", "until")
@@ -71,7 +71,7 @@ def sign(text: str, key_file: Path) -> str:
         except (OSError, subprocess.TimeoutExpired) as e:
             raise DexraflowError("DX102", f"ssh-keygen could not be used ({type(e).__name__})", fix="Install OpenSSH 8.1 or newer.") from e
         if done.returncode:
-            raise DexraflowError("DX102", f"The approval could not be signed with {key_file}", fix="Check that the key exists and that its password is right.")
+            raise DexraflowError("DX102", f"The approval could not be signed with {spelled(str(key_file))}", fix="Check that the key exists and that its password is right.")
         return Path(folder, "approval.sig").read_text(encoding="ascii")
 
 

@@ -55,7 +55,7 @@ def add(p: Any) -> None:
             raise DexraflowError("DX602", "HubSpot is connected in the browser", fix="Sign in to the console, and connect it there.", reason="not_from_here")
         return str(session)
 
-    @app.post("/v1/connections/hubspot/login", tags=["setup"])
+    @app.post("/v1/connections/hubspot/login", tags=["setup"], openapi_extra=s.in_a_browser())
     def begin(desk: Annotated[Any, Depends(p.needs(ADMIN))], request: Request) -> JSONResponse:
         """Where the browser goes to log in at HubSpot. The account is only connected after somebody looked at it and said yes."""
         session = session_of(request)
@@ -119,14 +119,14 @@ def add(p: Any) -> None:
         answer.delete_cookie(cookie, path="/", secure=not s.local, httponly=True, samesite="lax")
         return answer
 
-    @app.get("/v1/connections/hubspot/pending", tags=["setup"])
+    @app.get("/v1/connections/hubspot/pending", tags=["setup"], openapi_extra=s.in_a_browser())
     def pending(desk: Annotated[Any, Depends(p.needs(ADMIN))], request: Request) -> dict:
         """The account that this person opened at HubSpot, to be looked at before it is connected. `missing` is what HubSpot did not allow."""
         if not (found := desk.store.pending("hubspot", desk.caller.person, session_of(request))):
             raise not_there()
         return {**found, "ends_at": found["ends_at"].isoformat()}
 
-    @app.post("/v1/connections/hubspot/confirm", status_code=201, tags=["setup"])
+    @app.post("/v1/connections/hubspot/confirm", status_code=201, tags=["setup"], openapi_extra=s.in_a_browser())
     def confirm(desk: Annotated[Any, Depends(p.needs(ADMIN))], what: Yes, request: Request) -> dict:
         """Yes, this account. It has to be the one that was shown."""
         if not desk.store.take_pending("hubspot", what.account, desk.caller.person, session_of(request), desk.caller.label):

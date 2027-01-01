@@ -746,6 +746,7 @@ def test_a_key_is_shown_once(tab, w, c):
     people = main.get_by_role("table", name="People")
     assert ["no signing key yet" in people.get_by_role("row").filter(has_text=x).inner_text() for x in ("Sam Sample", "Kim Placeholder", "Jo Placeholder")] == [False, True, False]
     assert [x.get_attribute("value") for x in main.get_by_role("checkbox").all()] == ["viewer", "operator", "events"]         # a program never approves
+    assert f"This project has the number {c.tenant} there" in main.inner_text()                # whoever runs the server needs it for every command
     main.get_by_label("Name").fill("a made-up program")
     main.get_by_role("checkbox", name="operator").check()
     t.press("Make the key")

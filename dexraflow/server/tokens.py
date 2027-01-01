@@ -24,6 +24,7 @@ import psycopg2
 
 from .. import http
 from ..errors import DexraflowError, hide
+from ..recovery.engine import ACCOUNT_SILENT
 from .db import Connection
 
 log = logging.getLogger("dexraflow.server")
@@ -32,7 +33,7 @@ DETAILS = "https://api.hubapi.com/account-info/v3/details"
 AUTHORIZE = "https://app.hubspot.com/oauth/authorize"
 READ, WRITE, OWNERS = "crm.objects.contacts.read", "crm.objects.contacts.write", "crm.objects.owners.read"
 SCOPES = (READ, WRITE, OWNERS)           # and never one more. HubSpot adds `oauth` by itself
-EARLY, LAST = 300, 60                    # seconds before its end: a token is renewed before a read, and before a write. Each write comes after a read, so it does not wait for a renewal after the last look
+EARLY, LAST = 300, 60                    # seconds before its end: a token is renewed before a read, and before a write. One that needs a renewal is not sent after the last look: see `held`
 WAIT = 60                                # seconds for another worker that renews the same one
 AGAIN = "Connect HubSpot again"
 REMOVED = "removed"                      # in `connections.broken`: nobody sees or uses it any more. A job withdraws the login at HubSpot, and then the row goes
@@ -40,6 +41,10 @@ REMOVED = "removed"                      # in `connections.broken`: nobody sees 
 
 class Over(DexraflowError):
     """HubSpot does not take this code or this login any more."""
+
+
+class Away(DexraflowError):
+    """HubSpot is busy, or gives no answer. It did not say no."""
 
 
 @dataclass(frozen=True)
@@ -82,17 +87,17 @@ class App:
         try:
             r = http.send(ask, repeatable=False, attempts=3, most=self.wait)
         except http.Unreachable as e:
-            raise DexraflowError("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
+            raise Away("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
         except OSError as e:                    # what `requests` raises, when an answer breaks off
-            raise DexraflowError("DX501", f"HubSpot's login service did not answer whole ({type(e).__name__})", fix="Try again.", reason="service_silent") from None
+            raise Away("DX501", f"HubSpot's login service did not answer whole ({type(e).__name__})", fix="Try again.", reason="service_silent") from None
         try:
             said = http.answer(r) if r.text else {}
         except ValueError:
             said = None
         if r.status_code == 429:
-            raise DexraflowError("DX401", "HubSpot's login service is limiting requests", fix="Try again in a minute.", reason="service_silent")
+            raise Away("DX401", "HubSpot's login service is limiting requests", fix="Try again in a minute.", reason="service_silent")
         if r.status_code >= 500 or 300 <= r.status_code < 400 or r.status_code < 300 and not isinstance(said, dict):
-            raise DexraflowError("DX501", f"HubSpot's login service had a problem (HTTP {r.status_code})", fix="Try again.", reason="service_silent")
+            raise (Away if r.status_code >= 500 else DexraflowError)("DX501", f"HubSpot's login service had a problem (HTTP {r.status_code})", fix="Try again.", reason="service_silent")
         if r.status_code >= 400:
             word = str((said if isinstance(said, dict) else {}).get("error") or "")
             word = word if re.fullmatch(r"[a-z_]{1,40}", word) else "no reason"
@@ -182,7 +187,7 @@ class Tokens:
 
     def now(self, write: bool = False) -> str:
         with self._lock:
-            if not self._token or self._token == self._bad or self._ends - self._clock() < (LAST if write else EARLY):
+            if not self._lasts(LAST if write else EARLY):
                 try:
                     self._c = self._c or self._connect()
                     with alone(self._c, "hubspot"):
@@ -190,6 +195,14 @@ class Tokens:
                 except psycopg2.Error as e:
                     raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from None
             return self._token
+
+    def _lasts(self, seconds: float) -> bool:
+        return bool(self._token) and self._token != self._bad and self._ends - self._clock() >= seconds
+
+    def held(self) -> str:
+        """The one for a write that leaves now, or "" when it would have to be renewed. Renewing can take minutes, and what was looked at before would be old by then."""
+        with self._lock:
+            return self._token if self._lasts(LAST) else ""
 
     def refused(self, token: str) -> None:
         """HubSpot did not take this one, although it should have lasted. The next question renews it."""
@@ -218,8 +231,10 @@ class Tokens:
         after = {"refresh": new.refresh or secrets["refresh"]}
         try:
             account = new.account or self._app.account(new.access)
-        except DexraflowError:
+        except DexraflowError as e:
             self._store(c, address, sealed, after, None)      # the second secret can be a new one, and the old one worth nothing
+            if isinstance(e, Away):
+                raise DexraflowError(e.code, str(e), e.cause, e.fix, ACCOUNT_SILENT) from e
             raise
         if account != address:
             self._broken(c, sealed, "HubSpot's new login is for another account")

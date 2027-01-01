@@ -250,6 +250,17 @@ def test_whose_key_was_put_on_the_list_is_noted_in_both_places(w):
     assert w.approvers.read_text() == before and w.journal.read_text() == notes
 
 
+def test_the_approver_of_a_customer_who_was_deleted_comes_off_the_list_too(w):
+    c = w.ready("Customer A")
+    staff("remove-customer", c.tenant, "--yes-delete", "Customer A")
+    key = ssh_key(w.folder, "another").with_suffix(".key.pub")
+    staff("approver", c.tenant, c.approver.id, "--signing-key", key, code=2)                    # nobody is added to them any more
+    assert f"p{c.approver.id}" in w.approvers.read_text()
+    staff("approver", c.tenant, c.approver.id, "--remove")
+    assert f"p{c.approver.id}" not in w.approvers.read_text() and noted(w, c.tenant)[-1] == {"what": "approver_listed", "person": f"p{c.approver.id}", "fingerprint": ""}
+    staff("approver", c.tenant, c.approver.id, "--remove", code=2)                              # nobody is there
+
+
 def test_the_list_is_not_changed_when_it_cannot_be_noted(w, monkeypatch):
     c = w.ready()
     before = w.approvers.read_text()

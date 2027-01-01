@@ -30,8 +30,10 @@ limited_at: float | None = None      # when a service last answered 429, by time
 
 @dataclass(frozen=True)
 class Limits:
-    """For whoever asks on behalf of others: `before` is called before each request that only reads, and raises when it is enough."""
+    """For whoever asks on behalf of others: `before` is called before each request that only reads, and raises when it is enough.
+    `waiting` is called before each wait for the next try, whatever is asked: a sign that this goes on, and does not hang."""
     before: Callable[[], None]
+    waiting: Callable[[], None] = lambda: None
 
 
 limits: ContextVar[Limits | None] = ContextVar("dexraflow_limits", default=None)
@@ -146,6 +148,12 @@ def wait_for(attempt: int, response: Any = None, most: float = MAX_WAIT) -> floa
     return min(most, hint if hint is not None else float(2 ** attempt))
 
 
+def _wait(seconds: float) -> None:
+    if bounds := limits.get():
+        bounds.waiting()
+    time.sleep(seconds)
+
+
 def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = ATTEMPTS, most: float = MAX_WAIT) -> Any:
     """Run `call` (which makes one HTTP request and returns the response) with retries. `most`: seconds to wait before each, at most.
 
@@ -165,7 +173,7 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
         except requests.ConnectTimeout as e:          # never connected: nothing was sent, always safe to repeat
             if last:
                 raise Unreachable("the connection timed out") from e
-            time.sleep(wait_for(attempt))
+            _wait(wait_for(attempt))
             continue
         except (requests.ConnectionError, requests.Timeout) as e:
             what = "no answer came back in time" if isinstance(e, requests.Timeout) else "the connection failed"
@@ -173,7 +181,7 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
                 raise Unreachable(what, ambiguous=True) from e
             if last:
                 raise Unreachable(what) from e
-            time.sleep(wait_for(attempt))
+            _wait(wait_for(attempt))
             continue
         status = response.status_code
         if status == 429:
@@ -181,7 +189,7 @@ def send(call: Callable[[], Any], *, repeatable: bool = True, attempts: int = AT
         if status == 429 or (status >= 500 and repeatable):
             if last:
                 return response
-            time.sleep(wait_for(attempt, response, most))
+            _wait(wait_for(attempt, response, most))
             continue
         return response
     return response

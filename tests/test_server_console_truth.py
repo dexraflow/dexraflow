@@ -23,6 +23,8 @@ from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
+from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
+from dexraflow.util import parse_ts  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 FINE = "Nothing that this policy covers was found undone."
@@ -884,7 +886,7 @@ def test_a_batch_has_a_line_for_each_way_in_which_its_leads_stand(tab, w, c):
     t = tab(c.operator)
     t.open("overview")
     said = needing(t)
-    assert f"{batch}, 2 plans no longer fit It was approved, and closed" in said and f"{batch}, 1 plan: RP-{ids[2]} failed This was not written" in said
+    assert f"{batch}, 2 plans no longer fit It was closed before it was applied" in said and f"{batch}, 1 plan: RP-{ids[2]} failed This was not written" in said
     assert f"{batch}, 1 plan: RP-{ids[3]} expired The approval ran out" in said
 
 
@@ -895,13 +897,250 @@ def test_a_word_about_the_lead_of_another_customer_counts_nowhere(w, c):
     other = w.ready("The other customer")
     cols = ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name='recovery_plans' and column_name not in ('id', 'tenant', 'status', 'data')"))
     body = json.loads(w.pg.sql("select data from recovery_plans where id=%s", (first,))[0][0])
-    add = lambda tenant, n, it: w.pg.sql(f"insert into recovery_plans (id,tenant,status,data,{cols}) select %s,%s,'rejected',%s,{cols} from recovery_plans where id=%s", (n, tenant, json.dumps(it), first))  # noqa: E731
+    def add(tenant, n, it):                                 # somebody refused it now, after the first one ran out
+        w.pg.sql(f"insert into recovery_plans (id,tenant,status,data,{cols}) select %s,%s,'rejected',%s,{cols} from recovery_plans where id=%s", (n, tenant, json.dumps(it), first))
+        w.pg.sql("update recovery_plans set updated_at=%s where id=%s", ((c.gtm.now + timedelta(minutes=1)).isoformat(), n))
     add(other.tenant, first + 1, body)
     assert left(c) == [first]
     again = {**body, "workflow": {**body["workflow"], "execution_id": "7001 again"}}
     add(c.tenant, first + 2, again)
     w.pg.sql("update recovery_operations set data=(data::jsonb || '{\"execution_id\": \"7001 again\"}')::text where tenant=%s", (c.tenant,))
     assert left(c) == []
+
+
+def without_owner(c):
+    """The policy's text without its rule for the owner: it does not cover that change."""
+    whole = c.gtm.path.read_text()
+    return (whole[:whole.index("  owner:   ")] + whole[whole.index("  task:   "):]).replace("assign_contact_owner, ", "")
+
+
+def unknown_task(c, by_hand=0):
+    """Of the first plan the answer to the new task is lost, so nobody knows whether it is there. The second one holds only the owner, for whom the policy had no rule before.
+    With `by_hand` a rep made so many of these tasks in the meantime, and the second plan says so."""
+    whole = c.gtm.path.read_text()
+    assert c.admin.call("POST", "/v1/policies", {"text": without_owner(c)}).status_code == 201
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    c.approver.approve(first)
+    c.gtm.hubspot.faults.append(Fault("POST", "objects/tasks", BEFORE))
+    assert c.apply(first)["leads"][0]["status"] == "unresolved"
+    c.gtm.now += timedelta(minutes=10)
+    assert c.admin.call("POST", "/v1/policies", {"text": whole}).status_code == 201
+    for _ in range(by_hand):
+        c.gtm.hubspot.add_task("1001", "Follow up with the new lead")
+    second = c.planned()
+    body = c.ledger().plan(int(second[3:]))["body"]
+    assert [a["label"] for a in body["actions"]] == ["Assign the owner"] and [(r["label"], r["state"]) for r in body["remaining"]] == [("Create the follow-up task", "CONFLICTED" if by_hand else "UNKNOWN")]
+    return first, second
+
+
+def test_switching_off_says_that_the_closed_plans_are_not_listed(tab, w, c):
+    first, second = unknown_task(c)
+    t = tab(everybody(c))
+    t.open("policies/" + c.policy)
+    t.press("Switch it off")
+    assert "1 open plan will be closed. They cannot be opened again, and the overview does not list their leads" in words(t.page.get_by_role("dialog"))
+    t.yes("Switch it off")
+    expect(t.page.get_by_role("button", name="Switch it off")).to_have_count(0)
+    t.open("overview")
+    assert first in needing(t) and second not in needing(t)
+
+
+def a_day_later(w, c, hours=25):
+    """The look of now does not list the execution any more."""
+    c.gtm.now += timedelta(hours=hours)
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
+    w.work()
+
+
+@pytest.mark.parametrize("then", ["rejected", "taken back", "switched off", "recovered"])
+def test_what_nobody_knows_stays_listed_whatever_becomes_of_a_plan_for_something_else(tab, w, c, then):
+    first, second = unknown_task(c)
+    t = tab(c.operator)
+    t.open("overview")
+    assert first in needing(t)
+    if then in ("taken back", "recovered"):
+        assert c.approver.approve(second).status_code == 200
+    if then == "recovered":
+        assert c.apply(second)["leads"][0]["status"] == "recovered"
+    else:
+        r = c.admin.call("POST", f"/v1/policies/{c.policy}/disable") if then == "switched off" else c.approver.call("POST", f"/v1/recovery/plans/{second}/reject", {"why": "the owner is set by hand"})
+        assert r.status_code == 200, r.text
+    assert f"{first} uncertain Nobody knows whether this was written" in needing(t) and second not in needing(t)
+    a_day_later(w, c)
+    assert first in needing(t)
+
+
+def test_a_conflict_that_no_plan_named_stays_listed(tab, w, c):
+    """The lost request arrived after all, and a rep had made the task by hand too. The second plan was made before anybody knew."""
+    first, second = unknown_task(c)
+    c.approver.approve(second)
+    c.apply(second)
+    for _ in range(2):
+        c.gtm.hubspot.add_task("1001", "Follow up with the new lead")
+    c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    assert w.pg.sql("select 1 from recovery_operations where verification_state = 'CONFLICTED'")
+    t = tab(c.operator)
+    t.open("overview")
+    assert first in needing(t)
+    a_day_later(w, c)
+    assert first in needing(t)
+
+
+def test_what_nobody_knows_stays_listed_when_a_plan_for_something_else_only_names_it(tab, w, c):
+    """A rep had made the task, twice, and the lost one can be there too. The plan for the owner says so, somebody approved it for the owner, and the uncertain one was gone."""
+    first, second = unknown_task(c, by_hand=2)
+    t = tab(c.operator)
+    for run in (lambda: None, lambda: c.approver.approve(second), lambda: c.apply(second), lambda: a_day_later(w, c)):
+        run()
+        assert f"{first} uncertain" in (t.open("overview"), needing(t))[1]
+    c.gtm.hubspot.tasks.clear()                             # a person looked, and left one of them
+    c.gtm.hubspot.add_task("1001", "Follow up with the new lead")
+    c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    assert "RP-" not in needing(t)
+
+
+def store(c, text):
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+
+
+def test_a_closed_proposal_is_listed_only_while_its_policy_covers_it(tab, w, c):
+    """No look can find right what the policy does not ask about any more, so the proposal stood there until its values were removed."""
+    c.gtm.batch(1, fails=(1,), started=c.gtm.now - timedelta(hours=30))
+    for name, value in (("lead_score", "51"), ("qualification_status", "qualified")):
+        c.gtm.hubspot.change("1001", name, value, "CRM_UI", c.gtm.now)
+    c.gtm.hubspot.add_task("1001", "Follow up with the new lead")
+    first, whole = c.planned(), c.gtm.path.read_text()
+    assert [a["label"] for a in c.ledger().plan(int(first[3:]))["body"]["actions"]] == ["Assign the owner"]
+    t, shorter = tab(c.operator), without_owner(c)
+    t.open("overview")
+    for text, listed in ((whole.replace("max_attempts: 2", "max_attempts: 3"), True), (shorter, False), (whole, True), (whole.replace("mode: approval_required", "mode: read_only"), False), (whole, True)):
+        store(c, text)
+        assert (f"{first} no longer fit" in needing(t)) is listed, text
+    assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").status_code == 200 and "RP-" not in needing(t)
+    store(c, whole)
+    assert first in needing(t)
+
+
+def test_what_was_approved_stays_listed_when_its_policy_covers_it_no_more(tab, w, c):
+    c.gtm.batch(1, fails=(1,))
+    first = ran_out(c)
+    store(c, without_owner(c))
+    t = tab(c.operator)
+    t.open("overview")
+    assert first in needing(t)
+
+
+def test_a_proposal_that_nobody_approved_in_time_does_not_come_back(tab, w, c):
+    """A new version closed it a day later, or a newer plan had taken its place."""
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    c.gtm.hubspot.change("1001", "qualification_status", "open", "CRM_UI", c.gtm.now)
+    second = c.planned()
+    assert [p["status"] for p in c.ledger().plans()] == ["awaiting_approval", "invalidated"] and c.ledger().plan(int(first[3:]))["result"] == "a newer plan replaced it"
+    t = tab(c.admin)
+    t.open("overview")
+    a_day_later(w, c)
+    assert "RP-" not in needing(t) and second not in words(t.page.locator("main"))
+    assert "Open plans 0" in words(t.go("policies/" + c.policy))
+    store(c, c.gtm.path.read_text().replace("max_attempts: 2", "max_attempts: 3"))
+    assert "RP-" not in needing(t) and "expired" in words(t.go("recovery/" + second))
+    t = tab(c.approver)                                     # and there is nothing to put away
+    for status, why, hours in (("invalidated", "a newer plan replaced it", 1), ("invalidated", "its policy was changed", 25), ("invalidated", "its policy was changed", 1)):
+        w.pg.sql("update recovery_plans set status=%s, result=%s, updated_at=%s where id=%s", (status, why, (parse_ts(c.ledger().plan(int(second[3:]))["created_at"]) + timedelta(hours=hours)).isoformat(), int(second[3:])))
+        t.open("overview")
+        assert second in words(t.go("recovery/" + second)) and t.page.get_by_role("button", name="Put it away").count() == (why != "a newer plan replaced it" and hours == 1), (why, hours)
+
+
+def test_an_approver_puts_a_closed_proposal_away(tab, w, c):
+    """Somebody corrected it in another way, and no look will ever find it right."""
+    first, second = unknown_task(c)
+    store(c, c.gtm.path.read_text().replace("max_attempts: 2", "max_attempts: 3"))
+    t = tab(c.operator)
+    t.open("overview")
+    assert f"{second} no longer fit" in needing(t) and "an approver can put it away there" in needing(t) and first in needing(t)
+    assert "Only an approver of this project can put it away" in words(t.go("recovery/" + second)) and t.page.get_by_role("button", name="Put it away").count() == 0
+    t = tab(c.approver)
+    t.open("recovery/" + second)
+    t.press("Put it away")
+    said = words(t.page.get_by_role("dialog"))
+    assert "nothing of it was written" in said and "An older plan that somebody had approved, or whose end nobody knows, stays listed" in said
+    t.yes("Put it away", "the owner is set by hand")
+    expect(t.page.locator("#said")).to_contain_text(f"{second} is closed.")
+    assert "put away after it was closed: the owner is set by hand" in words(t.page.locator("main")) and t.page.get_by_role("button", name="Put it away").count() == 0
+    assert f"{first} uncertain" in needing(t) and second not in needing(t)
+    assert w.pg.sql("select who, about from audit_log where what = 'rejected'") == [(f"{c.approver.name} [p{c.approver.id}]", second)]
+    assert "Put it away" not in words(t.go("recovery/" + first))        # only a person who looked at HubSpot can end that
+
+
+@pytest.mark.parametrize("closed, button, said", [(2, "Put it away", "nothing of these 2 plans was written"), (1, "Reject", "1 plan of it that nobody approved was closed before. It is put away too")])
+def test_the_closed_proposals_of_a_batch_are_put_away_with_it(tab, w, c, closed, button, said):
+    c.gtm.batch(2, fails=(1, 2))
+    batch = c.planned()
+    w.pg.sql("update recovery_plans set status='invalidated', result='its policy was changed' where id in (select id from recovery_plans order by id limit %s)", (closed,))
+    t = tab(everybody(c))
+    t.open("recovery/" + batch)
+    t.press(button)
+    assert said in words(t.page.get_by_role("dialog"))
+    t.yes(button)
+    expect(t.page.locator("#said")).to_contain_text(f"{batch} is closed.")
+    assert w.pg.sql("select status from recovery_plans group by 1") == [("rejected",)] and "RP-" not in needing(t)
+
+
+def test_a_waiting_plan_that_a_new_version_closed_is_listed(tab, w, c):
+    """Its execution is too old for the next look, so nobody proposes it anew. A new plan takes its place, and it is back when nobody approves that one."""
+    c.gtm.batch(1, fails=(1,), started=c.gtm.now - timedelta(hours=30))
+    first = c.planned()
+    t = tab(everybody(c))
+    main = t.open("policies/" + c.policy)
+    main.get_by_label(TEXT).fill(w.pg.sql("select body from policy_versions")[0][0].replace("max_attempts: 2", "max_attempts: 3"))
+    t.press("Store it")
+    said = words(t.page.get_by_role("dialog"))
+    assert "This closes 1 open plan" in said and "what failed in the last 24 hours" in said and 'The rest stands on the overview under "Needs a person"' in said
+    t.yes("Store it")
+    expect(t.page.locator("#said")).to_contain_text("is stored")
+    w.work()
+    assert f"{first} no longer fit It was closed before it was applied" in needing(t) and "Waits for a decision Nothing waits." in words(t.page.locator("main"))
+    second = c.planned()
+    assert first not in needing(t) and second in words(t.page.locator("main"))
+    a_day_later(w, c)
+    assert first in needing(t) and second not in words(t.page.locator("main"))
+    c.approver.approve(third := c.planned())
+    assert c.apply(third)["leads"][0]["status"] == "recovered" and "RP-" not in needing(t)
+
+
+@pytest.mark.parametrize("how", ["rejected", "recovered"])
+def test_the_rest_of_a_batch_that_a_new_version_closed_is_listed(tab, w, c, how):
+    """The next look leaves an execution alone when somebody decided about one of its leads."""
+    c.gtm.batch(3, fails=(1, 2, 3))
+    batch = c.planned()
+    one, *rest = sorted(f"RP-{p['id']}" for p in c.ledger().plans())
+    if how == "rejected":
+        c.approver.call("POST", f"/v1/recovery/plans/{one}/reject", {})
+    else:
+        c.approver.approve(one)
+        assert c.apply(one)["leads"][0]["status"] == "recovered"
+    c.gtm.edit("max_attempts: 2", "max_attempts: 3")
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    w.work()
+    t = tab(c.operator)
+    t.open("overview")
+    assert f"{batch}, 2 plans no longer fit" in needing(t) and one not in needing(t)
+    assert "a person decided about it, or about one of its leads, before" in words(t.page.locator("main"))
+    c.planned()                                             # as the overview says
+    assert batch not in needing(t)
+
+
+def test_many_closed_plans_that_need_nobody_hide_none_that_does(tab, w, c):
+    """Each new version closes all that waits, so there are soon more of them than one answer holds."""
+    c.gtm.batch(1, fails=(1,))
+    first = int(c.planned()[3:])
+    w.pg.sql("update recovery_plans set status='invalidated' where id=%s", (first,))
+    copies(w, first, 230)
+    w.pg.sql("update recovery_operations set recovery_state='RECOVERED' where key like %s", ("%-%",))
+    t = tab(c.operator)
+    t.open("overview")
+    assert f"RP-{first} no longer fit" in needing(t) and "There are more" not in needing(t)
 
 
 # ------------------------------------------------------------ the text and what the server has

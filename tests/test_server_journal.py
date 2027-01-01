@@ -125,6 +125,42 @@ def test_a_refusal_notes_nothing_and_its_words_are_the_answer(where):
     assert len(j.entries(1)) == len(where.open().entries(1)) == 1
 
 
+def test_an_error_says_when_it_is_certain_that_nothing_was_noted(where, monkeypatch):
+    """Only then the worker may try the same approval again in another run."""
+    def certain(e):
+        return getattr(e.value, "nothing_noted", False)
+    j = where.open()
+    j.entries(1)
+
+    def silent(known):                                       # the worker's list of approvers does not answer
+        raise A._unusable("made up")
+    with pytest.raises(DexraflowError) as e:
+        j.add("sent", 1, silent, plan="x")
+    assert certain(e) and notes(where.open()) == []
+    monkeypatch.setattr(S, "WAIT", 0.0)
+    if isinstance(where, InAFile):
+        monkeypatch.setattr(A.os, "open", lambda *a: (_ for _ in ()).throw(OSError("made up")))
+    else:
+        where.s3.trouble = {"list": ["silent"]}
+    with pytest.raises(DexraflowError) as e:
+        j.add("sent", 1, plan="x")
+    assert certain(e)
+    monkeypatch.undo()
+    assert notes(where.open()) == []
+
+
+def test_a_note_whose_answer_was_lost_is_never_said_to_be_missing(monkeypatch):
+    where = InS3(None)
+    monkeypatch.setattr(S, "WAIT", 0.3)
+    j = where.open()
+    where.s3.before = lambda what, kw: what == "put" and where.s3.trouble.update(put=["lost after"], list=["silent"] * 99)
+    with pytest.raises(DexraflowError) as e:
+        j.add("sent", 1, plan="x")
+    assert not getattr(e.value, "nothing_noted", False) and e.value.maybe_noted
+    where.s3.trouble, where.s3.before = {}, None
+    assert notes(where.open()) == [{"what": "sent", "plan": "x"}]
+
+
 def test_several_notes_are_all_there_or_none(where):
     j = where.open()
     many = [{"what": "cancelled", "target": f"RP-{i}", "by": 'S}"am', "plans": ["x", "y"]} for i in range(100)]

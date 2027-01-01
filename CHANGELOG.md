@@ -15,6 +15,7 @@ All notable changes to this project are recorded here. The format follows
   from `dexraflow/http.py`. A proxy and certificates from the environment still count.
 - The scorecard now shows HubSpot form names for requests saved by `run` and `audit`.
   Forms with the same name include their ids. If a name cannot be read, the id is shown instead.
+- `dexraflow recovery approve --remote` signs for as long as the policy says, and not for 30 minutes at most. It looks for `~/.ssh/dexraflow_approver` first.
 - `dexraflow recovery` (experimental), after running it against a real n8n 2.50.21 for the first time:
   - an execution that is running, queued or waiting is no longer missed when looking for a newer one
   - the first round of a loop, and a failed step that was handed several items, count as a batch
@@ -53,6 +54,8 @@ All notable changes to this project are recorded here. The format follows
   - a journal and a list of approvers in S3, daily work with a copy of the audit log, commands to forget a contact and to remove a customer, and a restore after which nothing old counts
   - [the fifteen security requirements](docs/recovery/security.md), each with its tests and with what is still to show
   - [a lock on writing](docs/recovery/server.md#the-lock-on-writing): a server for customers writes to none of their services until a record says that all fifteen were shown on that very server. Finding and planning work without it. New: `DEXRAFLOW_QUALIFICATION` and `dexraflow-server qualification`
+  - [the way of a customer from the invitation to the first plan](docs/recovery/onboarding.md), and [a list of what has to be shown before a first customer](docs/recovery/release-readiness.md)
+  Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan, their policy does not cover them any more, or an approver puts them away. What nobody approved within its 24 hours ends as `expired` and does not come back.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy

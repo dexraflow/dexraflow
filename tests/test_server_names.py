@@ -167,6 +167,22 @@ def test_a_login_of_one_name_is_no_use_at_the_other(w):
 
 
 @needs_postgres
+def test_the_description_names_for_each_address_the_server_that_answers_there(w):
+    """Whoever makes a client from it asks at the address that it names. So each one is asked at the address for programs, with a login: it has to know every one of those, and none of the others."""
+    token = {"Authorization": f"Bearer {w.ready().admin.token()}"}
+    said, browsers = w.client.get("/v1/openapi.json", headers=token).json(), set()
+    for path, how in said["paths"].items():
+        for method, about in how.items():
+            r = w.client.request(method, path.replace("{", "").replace("}", ""), headers=token, json={"account": "4242"} if path.endswith("/confirm") else None, follow_redirects=False)
+            elsewhere = r.status_code == 421 or r.status_code == 403 and r.json()["reason"] == "not_from_here"
+            assert [x["url"] for x in about.get("servers", said["servers"])] == [APP if elsewhere else API], f"{method} {path}: {r.status_code} {r.text}"
+            browsers |= {path} if elsewhere else set()
+    assert browsers == {"/auth/login", "/auth/callback", "/auth/logout", "/v1/connections/hubspot/login", "/v1/connections/hubspot/pending", "/v1/connections/hubspot/confirm"}
+    one = with_console(w, APP, api_url="").app.app.openapi()       # with one address there is nothing to tell apart
+    assert "servers" not in one and not [x for how in one["paths"].values() for x in how.values() if "servers" in x]
+
+
+@needs_postgres
 def test_a_program_at_the_wrong_name_is_told_the_right_one(w, tmp_path, monkeypatch):
     monkeypatch.setenv("DEXRAFLOW_LOGIN_FILE", str(tmp_path / "me" / "login.json"))
     with pytest.raises(ApiError) as e:

@@ -27,9 +27,10 @@ from dexraflow.server import audit_copy, db, journal_s3, run  # noqa: E402
 from dexraflow.server import restore as R  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.admin import set_approver  # noqa: E402
-from dexraflow.server.approvals import Journal  # noqa: E402
+from dexraflow.server.approvals import SENT, Journal  # noqa: E402
 from dexraflow.server.restore import Guard  # noqa: E402
 from dexraflow.server.upkeep import Upkeep  # noqa: E402
+from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
 from dexraflow.util import utcnow  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
@@ -186,7 +187,8 @@ def test_what_the_journal_knows_is_repeated_and_everything_is_held(after):
     assert not rows(w, "select 1 from connections where confirmed_at is not null")
     assert rows(w, "select enabled from policy_versions where tenant=%s order by id desc limit 1", b.tenant) == [(False,)] and rows(w, "select enabled from policy_versions where tenant=%s order by id desc limit 1", a.tenant) == [(True,)]
     assert rows(w, "select id, four_eyes, paused, repairs_from is not null from tenants order by id") == [(a.tenant, False, True, True), (b.tenant, True, True, True)]
-    assert {p["status"] for c in (a, b) for p in c.ledger().plans()} == {"cancelled"}
+    assert {p["status"] for p in b.ledger().plans()} == {"cancelled"}
+    assert {f"RP-{p['id']}": p["status"] for p in a.ledger().plans()} == {e["target"]: "unresolved" for e in Journal(w.journal).entries(a.tenant) if e["what"] == SENT}        # all of them were sent after the backup
     assert rows(w, "select status from jobs where tenant=%s and id=%s", a.tenant, after.waiting) == [("cancelled",)]
     assert {s for s, in rows(w, "select status from jobs where kind='detect'")} == {"waiting"}      # somebody still looks for failures
     forgotten = next(p for p in a.ledger().plans() if p["body"]["record"]["id"] == "1003")
@@ -232,6 +234,63 @@ def test_after_a_restore_nothing_old_can_be_used_and_no_number_comes_twice(after
         with closing(w.pg.connect(a.tenant, "api")()) as mine:
             seen = {t for t, in mine.execute(f"select tenant from {table}").fetchall()}
         assert seen == {a.tenant}, table
+
+
+@needs_tools
+@pytest.mark.parametrize("before", ["it was approved", "it was made", "a worker had begun"])
+def test_what_was_sent_after_the_backup_needs_a_person(w, tmp_path, monkeypatch, before):
+    """The answer to a new task was lost after the backup. The database that was put back knows a proposal, and called it cancelled: nobody was told that there can be a task.
+    Or it knows that a worker had begun, but of no request, and said of each change that it was not attempted."""
+    w.environment(monkeypatch)
+    w.settings.journal = Journal(w.journal)
+    guarded(w)
+    c = w.ready()
+    c.gtm.batch(1, "7001", fails=(1,))
+    c.gtm.batch(1, "7002", fails=(1,), leads=[lead(2)])
+    sent, never = c.planned("7001"), c.planned("7002")
+    if before != "it was made":
+        assert c.approver.approve(sent).status_code == 200
+    assert c.approver.approve(never).status_code == 200
+    w.guard().mark()
+    begun = before == "a worker had begun"
+    if begun:
+        w.pg.sql("update recovery_plans set status='applying'")
+    back_up(w, tmp_path / "backup")
+    if begun:
+        w.pg.sql("update recovery_plans set status='approved'")
+    if before == "it was made":
+        assert c.approver.approve(sent).status_code == 200
+    c.gtm.hubspot.faults.append(Fault("POST", "objects/tasks", BEFORE))
+    assert c.apply(sent)["leads"][0]["status"] == "unresolved"
+    writes, signed = len(c.gtm.hubspot.writes), c.approver.signed(sent, c.approver.call("GET", f"/v1/recovery/plans/{sent}").json()["code"])
+    put_back(w, tmp_path / "backup")
+    said = []
+    for again in (["restored"], ["restored"], ["checked"], ["resume", str(c.tenant)]):
+        assert A.main(again, said.append) == 0
+    guarded(w)
+    get = lambda: {p["id"]: (p["status"], p["settled"]) for p in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]}      # noqa: E731
+    assert get() == {sent: ("unresolved", False), never: ("unresolved" if begun else "cancelled", False)}
+    shown = c.operator.call("GET", f"/v1/recovery/plans/{sent}").json()
+    assert "after something of it was sent. Whether it was written is not known" in shown["why"] and {a["outcome"] for a in shown["actions"]} == {"unresolved"}
+    assert not begun or {a["outcome"] for a in c.operator.call("GET", f"/v1/recovery/plans/{never}").json()["actions"]} == {"not_attempted"}      # the journal knows of no request
+    w.pg.sql("update jobs set not_before = now()")
+    w.work()                                                                                # nobody approved anything since, so nothing is written
+    for target in (sent, never):
+        assert c.approver.approve(target, signed if target == sent else None).status_code == 409 and reject(c.approver, target) == 409
+        w.pg.sql("insert into jobs (tenant, kind, request, by_whom) values (%s, 'apply', %s, 'somebody')", (c.tenant, json.dumps({"target": target})))
+    w.work()
+    assert len(c.gtm.hubspot.writes) == writes and get()[sent] == ("unresolved", False)
+    h = c.gtm.hubspot                                                                       # somebody looks into HubSpot and corrects it, and the next look finds it right
+    for name, value in (("lead_score", "51"), ("qualification_status", "qualified"), ("hubspot_owner_id", "101")):
+        h.change("1001", name, value, "CRM_UI", c.gtm.now)
+    h.add_task("1001", "Follow up with the new lead", at=c.gtm.now)
+    assert c.gtm.whole(1)
+    c.job(c.operator, "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"})
+    assert get()[sent] == ("unresolved", True)
+
+
+def reject(who, target):
+    return who.call("POST", f"/v1/recovery/plans/{target}/reject", {}).status_code
 
 
 @needs_tools
@@ -421,7 +480,9 @@ def test_nothing_is_applied_when_the_database_was_put_back_a_moment_ago(w):
     assert rows(w, "select status from jobs where kind='apply'") == [("waiting",)]
 
 
-def test_a_job_stops_when_the_server_is_held(w):
+@pytest.mark.parametrize("answers, done", [(2, 0), (3, 1)])
+def test_a_job_stops_when_the_server_is_held(w, answers, done):
+    """It is asked when the job begins, before each lead, and once more before the first change of a lead. So the third answer ends the first lead before anything is written."""
     c = w.ready()
     c.gtm.batch(4, fails=(1, 2, 3, 4), goes_on=True)
     target = c.planned()
@@ -434,11 +495,11 @@ def test_a_job_stops_when_the_server_is_held(w):
 
         def __call__(self):
             n.append(1)
-            return "held" if len(n) > 2 else ""
+            return "held" if len(n) > answers else ""
     w.setup.guard = Later()
     j = c.apply(target)
-    done = [p["status"] for p in c.ledger().plans()]
-    assert j["status"] in ("queued", "waiting") and done.count("recovered") in (1, 2) and "approved" in done, (j, done)
+    states = [p["status"] for p in c.ledger().plans()]
+    assert j["status"] in ("queued", "waiting") and sorted(states) == ["approved"] * (4 - done) + ["recovered"] * done, (j, states)
 
 
 def test_a_journal_that_does_not_answer_holds_everything_after_some_minutes(w, monkeypatch):

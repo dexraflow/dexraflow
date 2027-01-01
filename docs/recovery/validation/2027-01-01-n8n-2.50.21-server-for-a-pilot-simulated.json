@@ -1,0 +1,330 @@
+{
+ "date": "2027-01-01T10:20:45+00:00",
+ "commit": "v0.4.0-256-g37cc5a2",
+ "n8n": {
+  "real": true,
+  "version": "2.50.21"
+ },
+ "environment": "the three services simulated in the lab's process",
+ "real services": false,
+ "leads": 10,
+ "reads together": true,
+ "after a failed request the workflow": "goes on",
+ "kinds of lead": {
+  "task arrived, answer lost": 1,
+  "all refused": 2,
+  "changed by a person": 1,
+  "all arrived": 2,
+  "opted out": 1,
+  "lead refused": 1,
+  "message never arrived": 1,
+  "value not allowed": 1
+ },
+ "result": "pass",
+ "seconds until n8n was done": 1.2,
+ "found by itself": {
+  "n8n called the execution": "success",
+  "proposed": "RB-1"
+ },
+ "wrote nothing": {
+  "without an approval": "not_approved",
+  "another customer sees it": "not_found",
+  "another customer applies it": "not_found",
+  "an operator approves it": "role_missing",
+  "an approval that ran out": "expired",
+  "an approval that was taken back": "not_approved"
+ },
+ "batches": [
+  {
+   "leads": 6,
+   "ended": {
+    "failed": 1,
+    "recovered": 5
+   }
+  },
+  {
+   "leads": 1,
+   "ended": {
+    "recovered": 1
+   }
+  }
+ ],
+ "rounds": 2,
+ "found in the end": {
+  "complete": 6,
+  "conflict": 2,
+  "invalid_data": 1,
+  "unknown": 1
+ },
+ "the journal": {
+  "batch": 4,
+  "sent": 18
+ },
+ "keys or addresses in the logs": 0,
+ "seconds from the first plan to nothing left": 391.0,
+ "check without Dexraflow's code": {
+  "leads": 10,
+  "as expected": 10,
+  "wrong": [],
+  "messages that belong to no lead": 0,
+  "there": {
+   "tasks": 10,
+   "leads": 7,
+   "messages": 6,
+   "contacts": 10
+  },
+  "made twice": 0,
+  "requests of this check": {
+   "slack": 1,
+   "hubspot": 40,
+   "lemlist": 10
+  },
+  "seen": [
+   {
+    "number": 1,
+    "kind": "task arrived, answer lost",
+    "fields": "right",
+    "owner": "right",
+    "task": "workflow",
+    "lead": "workflow",
+    "message": "workflow",
+    "Dexraflow says": "complete"
+   },
+   {
+    "number": 2,
+    "kind": "all refused",
+    "fields": "right",
+    "owner": "right",
+    "task": "Dexraflow",
+    "lead": "Dexraflow",
+    "message": "Dexraflow",
+    "Dexraflow says": "complete",
+    "killed at": "task, after the answer"
+   },
+   {
+    "number": 3,
+    "kind": "changed by a person",
+    "fields": "person",
+    "owner": "right",
+    "task": "Dexraflow",
+    "lead": "nobody",
+    "message": "nobody",
+    "Dexraflow says": "conflict"
+   },
+   {
+    "number": 4,
+    "kind": "all arrived",
+    "fields": "right",
+    "owner": "right",
+    "task": "workflow",
+    "lead": "workflow",
+    "message": "workflow",
+    "Dexraflow says": "complete"
+   },
+   {
+    "number": 5,
+    "kind": "opted out",
+    "fields": "right",
+    "owner": "right",
+    "task": "Dexraflow",
+    "lead": "nobody",
+    "message": "nobody",
+    "Dexraflow says": "conflict"
+   },
+   {
+    "number": 6,
+    "kind": "lead refused",
+    "fields": "right",
+    "owner": "right",
+    "task": "workflow",
+    "lead": "Dexraflow",
+    "message": "workflow",
+    "Dexraflow says": "complete"
+   },
+   {
+    "number": 7,
+    "kind": "all refused",
+    "fields": "right",
+    "owner": "right",
+    "task": "Dexraflow",
+    "lead": "Dexraflow",
+    "message": "Dexraflow",
+    "Dexraflow says": "complete"
+   },
+   {
+    "number": 8,
+    "kind": "message never arrived",
+    "fields": "right",
+    "owner": "right",
+    "task": "workflow",
+    "lead": "workflow",
+    "message": "nobody",
+    "Dexraflow says": "unknown"
+   },
+   {
+    "number": 9,
+    "kind": "all arrived",
+    "fields": "right",
+    "owner": "right",
+    "task": "workflow",
+    "lead": "workflow",
+    "message": "workflow",
+    "Dexraflow says": "complete"
+   },
+   {
+    "number": 10,
+    "kind": "value not allowed",
+    "fields": "nobody",
+    "owner": "right",
+    "task": "Dexraflow",
+    "lead": "nobody",
+    "message": "nobody",
+    "Dexraflow says": "invalid_data"
+   }
+  ]
+ },
+ "processes killed": [
+  "task, after"
+ ],
+ "all requests of Dexraflow": {
+  "requests": {
+   "hubspot": 300,
+   "lemlist": 252,
+   "n8n": 73,
+   "slack": 27
+  },
+  "writes accepted": {
+   "update": 3,
+   "owner": 5,
+   "task": 5,
+   "lead": 3,
+   "message": 2
+  },
+  "refused for too many requests": 0,
+  "without an answer": 0
+ },
+ "repeated": {
+  "writes accepted": 18,
+  "the same kind twice for one lead": 0
+ },
+ "commands": [
+  {
+   "what": "look by itself",
+   "seconds": 1.0,
+   "requests": {
+    "hubspot": 28,
+    "lemlist": 34,
+    "n8n": 14,
+    "slack": 2
+   },
+   "writes accepted": {},
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "plan",
+   "seconds": 2.5,
+   "requests": {
+    "n8n": 9,
+    "hubspot": 27,
+    "lemlist": 34,
+    "slack": 2
+   },
+   "writes accepted": {},
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "plan",
+   "seconds": 2.5,
+   "requests": {
+    "n8n": 9,
+    "hubspot": 27,
+    "lemlist": 34,
+    "slack": 2
+   },
+   "writes accepted": {},
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "apply, until the worker was killed",
+   "seconds": 1.0,
+   "requests": {
+    "hubspot": 23,
+    "lemlist": 7,
+    "slack": 2,
+    "n8n": 9
+   },
+   "writes accepted": {
+    "update": 1,
+    "owner": 1,
+    "task": 1
+   },
+   "refused for too many requests": 0,
+   "without an answer": 0,
+   "killed": "task, after"
+  },
+  {
+   "what": "apply",
+   "seconds": 185.5,
+   "requests": {
+    "hubspot": 116,
+    "lemlist": 65,
+    "slack": 10,
+    "n8n": 9
+   },
+   "writes accepted": {
+    "owner": 4,
+    "task": 4,
+    "update": 2,
+    "lead": 2,
+    "message": 1
+   },
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "plan",
+   "seconds": 0.6,
+   "requests": {
+    "n8n": 9,
+    "hubspot": 31,
+    "lemlist": 30,
+    "slack": 2
+   },
+   "writes accepted": {},
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "apply",
+   "seconds": 2.5,
+   "requests": {
+    "hubspot": 17,
+    "lemlist": 20,
+    "slack": 5,
+    "n8n": 9
+   },
+   "writes accepted": {
+    "lead": 1,
+    "message": 1
+   },
+   "refused for too many requests": 0,
+   "without an answer": 0
+  },
+  {
+   "what": "plan",
+   "seconds": 2.5,
+   "requests": {
+    "n8n": 5,
+    "hubspot": 31,
+    "lemlist": 28,
+    "slack": 2
+   },
+   "writes accepted": {},
+   "refused for too many requests": 0,
+   "without an answer": 0
+  }
+ ]
+}

@@ -18,7 +18,7 @@ from ..util import parse_ts, utcnow
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .destinations import EXISTS, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
+from .destinations import EXISTS, NOT_SENT, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
                     OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
@@ -35,6 +35,7 @@ MAX_WAIT = 30.0
 FRESH = timedelta(seconds=10)     # a write is sent only on a look at HubSpot that is not older than this,
 LISTED = timedelta(minutes=2)     # and on a list of n8n's executions that is not older than this
 LOOKS = 3
+PATIENCE = (2.0, 4.0, 8.0, 16.0)  # seconds before it looks again when only this run may still use the approval, and something that has to be asked before a write gave no answer
 LATE = timedelta(seconds=20)      # from the beginning of that look until the request leaves: the notes in between may not take longer
 RETRY_CHAIN = 10
 NOT_OURS = "nothing shows that Dexraflow wrote it"
@@ -95,15 +96,20 @@ def to_look_at(results: list[dict]) -> str:
 
 
 class _NotNow(Exception):
-    """The last look before a write did not give a clear answer, and nothing was sent."""
+    """The last look before a write did not give a clear answer, and nothing was sent. `again`: see `NotSent`. `wait`: not before so many seconds."""
+
+    def __init__(self, why: str, again: bool = False, wait: float = 0.0):
+        super().__init__(why)
+        self.again, self.wait = again, wait
 
 
 class NotSent(DexraflowError):
-    """From whoever notes that an approval is used: it could not be noted, or (`over`) the approval was taken back in this moment."""
+    """From whoever is asked right before a write. `over`: the approval was taken back in this moment. `again`: something gave no answer, which can
+    be over in a minute, and it is certain that nothing was noted. So whoever runs this tries the plan again, as after a silence of the database."""
 
-    def __init__(self, why: str, over: bool = False):
-        super().__init__("DX502", why)
-        self.over = over
+    def __init__(self, why: str, over: bool = False, again: bool = False, reason: str = ""):
+        super().__init__("DX502", why, "Nothing was written.", "Try again.", reason)
+        self.over, self.again = over, again
 
 
 # Why something was refused, for a program. The words for a person can change, these do not.
@@ -115,6 +121,7 @@ WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE = "worker_replace
 # had ended or was interrupted before: CLOSED, PLAN_CHANGED, PURGED and NOT_WAITING. The history says so
 REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED = "worker_replaced_after_a_write", "policy_changed_while_applying", "interrupted_before"
 POLICY_ELSEWHERE, TOO_OLD = "policy_elsewhere", "too_old"
+ACCOUNT_SILENT = "account_silent"          # not a refusal: HubSpot was busy or away when it was asked whose the token is. That comes before everything else, and can be over in a minute
 REASONS = (PURGED, PLAN_CHANGED, READ_ONLY, NOT_WAITING, WRONG_CODE, PLAN_EXPIRED, DECIDED, POLICY_UNREADABLE, POLICY_CHANGED, NOT_APPROVED, CLOSED,
            OTHER_ACCOUNT, NOT_CONFIRMED, RECORD_CHANGED, WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE,
            REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED, POLICY_ELSEWHERE, TOO_OLD)
@@ -125,6 +132,14 @@ class Refused(DexraflowError):
 
     def __init__(self, what: str, fix: str = "This command wrote nothing. Run `dexraflow recovery plan` again and review the new proposal.", *, reason: str):
         super().__init__("DX303", what, "An approval covers one exact plan, for a limited time, on an unchanged record.", fix, reason)
+
+
+def not_said(e: DestinationError) -> DexraflowError:
+    """When HubSpot was asked whose the token is. A token of another account, or one that is refused, is an answer, and no silence. When there was
+    no token to ask with, whoever gives them knows why."""
+    none = getattr(e.__cause__, "__cause__", None)
+    silent = none.reason == ACCOUNT_SILENT if isinstance(none, DexraflowError) else e.kind in (RATE_LIMITED, UNAVAILABLE)
+    return DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:], None, None, ACCOUNT_SILENT if silent else "")
 
 
 class RecoveryEngine:
@@ -403,7 +418,7 @@ class RecoveryEngine:
             try:
                 self.destination.check_account()
             except DestinationError as e:
-                raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+                raise not_said(e) from e
             self._account_ok = True
 
     def _other(self, kind: str) -> OutreachDestination | MessageDestination | None:
@@ -820,7 +835,7 @@ class RecoveryEngine:
             raise Refused(f"The code given does not belong to RP-{plan_id} as it is now", "Look at it with `dexraflow recovery show` and use the code printed there.", reason=WRONG_CODE)
         now = self.clock()
         if now - parse_ts(plan["created_at"]) > timedelta(hours=L.PLAN_HOURS):
-            self._close(plan, L.EXPIRED, "nobody approved it within a day", NONE)
+            self._close(plan, L.EXPIRED, L.LAPSED, NONE)
             raise Refused(f"RP-{plan_id} is more than {L.PLAN_HOURS} hours old", reason=PLAN_EXPIRED)
         self._same_policy(plan)
         ends = now + timedelta(minutes=plan["body"]["approval_expiry_minutes"])
@@ -950,9 +965,9 @@ class RecoveryEngine:
                     elif a["kind"] == ENROLL:
                         self._outreach().check_writable(ENROLL, a["expected"]["campaign"])
                     else:
-                        self.destination.check_writable(a["kind"])
+                        self.destination.check_writable(a["kind"])          # and this may ask HubSpot the same
                 except DestinationError as e:
-                    raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+                    raise not_said(e) if a["kind"] not in HELD else DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._looked = self.clock()
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""), True)
             if self._kept is not None:
@@ -1055,8 +1070,7 @@ class RecoveryEngine:
 
     def _replaced(self, plan: dict) -> Refused:
         """Somebody else has the plan now. Did this or an earlier run send anything for it?"""
-        sent = any(x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED for a in plan["body"]["actions"] for x in self.ledger.attempts(a["key"]))
-        return Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY, reason=WORKER_REPLACED if not sent else REPLACED_LATE)
+        return Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY, reason=WORKER_REPLACED if not self.ledger.sent(plan) else REPLACED_LATE)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):
@@ -1073,6 +1087,8 @@ class RecoveryEngine:
                 spent = bool(self.spent and self.spent(plan["id"]))
                 if not any(r["wrote"] for r in results) and not spent and self.ledger.move(plan["id"], L.APPROVED, (L.APPLYING,), event="apply_stopped",
                                                                                       held=(plan["id"], token), operations=APPROVED, why=str(e)):
+                    if e.again:
+                        raise DexraflowError("DX502", f"The current state could not be confirmed: {e}", fix=STANDS, reason=NOT_CONFIRMED) from e
                     raise Refused(f"The current state could not be confirmed: {e}", STANDS, reason=NOT_CONFIRMED) from e
                 outcome, why, wrote = "failed", f"stopped before writing: {e}" + (". The approval is used up, so it takes a new plan" if spent else ""), False
             results.append({"label": a["label"], "outcome": outcome, "why": why, "wrote": wrote, **({"detail": self._said, "place": place(a["kind"])} if self._said else {})})
@@ -1106,8 +1122,11 @@ class RecoveryEngine:
 
     def _last_look(self, a: dict, plan: dict, policy: Policy, execution: Execution) -> tuple[str, str]:
         """What HubSpot shows right before a write. Waiting out a rate limit can take minutes, and a
-        person or a newer execution can change the contact in that time, so an old answer is not used."""
+        person or a newer execution can change the contact in that time, so an old answer is not used.
+        What the write itself needs to know is asked before the look. When the look made that old, there is another one."""
+        service = self._other(a["kind"]) or self.destination
         for _ in range(LOOKS):
+            self._prepare(service)
             if self.clock() - self._looked > FRESH:
                 self._looked = self.clock()
                 state, why, _ = self._newer(policy, execution)
@@ -1117,35 +1136,54 @@ class RecoveryEngine:
                     return "changed" if state == CONFLICTED else "unknown", why
             before = self._seen = self.clock()
             state, why = self._look(a, plan, policy, execution, strict=True)
-            if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED:
+            if state != "ready" or self.clock() - before <= FRESH and self.clock() - self._looked <= LISTED and not self._prepare(service):
                 return state, why
         other = f" or {place(a['kind'])}" if a["kind"] in HELD else ""
         return "unknown", f"n8n, HubSpot{other} answered too slowly to be sure that nothing changed in the meantime"
 
+    def _prepare(self, service: Destination | MessageDestination | OutreachDestination) -> bool:
+        try:
+            return service.prepare()
+        except DestinationError as e:
+            self.refused = e.kind
+            raise _NotNow(mask(str(e), emails=True)[:200], e.kind in (RATE_LIMITED, UNAVAILABLE), min(MAX_WAIT, e.wait or 0.0)) from e
+
+    def _once_more(self, e: _NotNow, plan: dict, times: int) -> None:
+        """Nothing was sent, because somebody who has to be asked first gave no answer. The next run can try again, but not when the approval is noted as used:
+        then only this one may go on with it, so it waits a while itself. It comes back when everything is to be looked at once more."""
+        if not e.again or times > len(PATIENCE) or not (self.spent and self.spent(plan["id"])):
+            raise e
+        self.sleep(max(PATIENCE[times - 1], e.wait))
+
     def _doubt_now(self, plan: dict) -> str:
-        """`_doubt` for a plan that is being applied: no answer stops it before the next write."""
+        """`_doubt` for a plan that is being applied: no answer stops it before the next write. It only reads, so after a silence it can be asked again."""
         try:
             return self._doubt(plan)
         except DexraflowError as e:
-            raise _NotNow(mask(e, emails=True)[:300]) from e
+            raise _NotNow(mask(e, emails=True)[:300], e.code == "DX502") from e
 
     def _perform(self, a: dict, plan: dict, policy: Policy, execution: Execution, token: str, was_there: bool) -> tuple[str, str, bool]:
         """One correction: (outcome, why, whether a request was sent). It comes back to the top only
-        after a request that was refused, so stopping there leaves nothing half-done."""
-        wrote = False
+        after a request that was refused, or that never left, so stopping there leaves nothing half-done."""
+        wrote, silent, unprepared = False, 0, 0             # `silent` counts whoever gave no answer: together they get the time of PATIENCE, once for each change
         while True:
-            doubt = self._doubt_now(plan)                   # it can have been withdrawn during a wait, or since the last change
-            answered = self.clock()
-            for _ in range(LOOKS):
-                state, why = self._last_look(a, plan, policy, execution)
-                if self.genuine is None or state != "ready" or doubt or self.clock() - answered <= FRESH:
-                    break
-                doubt = self._doubt_now(plan)               # or during a slow look
+            try:
+                doubt = self._doubt_now(plan)               # it can have been withdrawn during a wait, or since the last change
                 answered = self.clock()
-                if doubt or answered - self._seen <= FRESH:
-                    break
-            else:
-                raise _NotNow("the services and the check of the approval answered too slowly to be sure that nothing changed in the meantime")
+                for _ in range(LOOKS):
+                    state, why = self._last_look(a, plan, policy, execution)
+                    if self.genuine is None or state != "ready" or doubt or self.clock() - answered <= FRESH:
+                        break
+                    doubt = self._doubt_now(plan)           # or during a slow look
+                    answered = self.clock()
+                    if doubt or answered - self._seen <= FRESH:
+                        break
+                else:
+                    raise _NotNow("the services and the check of the approval answered too slowly to be sure that nothing changed in the meantime")
+            except _NotNow as e:
+                silent += 1
+                self._once_more(e, plan, silent)
+                continue
             if state == "unknown":
                 raise _NotNow(why)
             self.refused = ""                               # the service answers again: what stops this lead now is its own
@@ -1169,7 +1207,9 @@ class RecoveryEngine:
             except NotSent as e:
                 if e.over:
                     return "failed", f"stopped before writing: its approval does not count any more: {e}", wrote
-                raise _NotNow(str(e)) from e
+                silent += 1
+                self._once_more(_NotNow(str(e), e.again), plan, silent)
+                continue
             if attempt is None:
                 raise self._replaced(plan)
             self._mark(plan, token, a["key"], RECOVERING)
@@ -1177,7 +1217,9 @@ class RecoveryEngine:
                 over = self.still(plan["id"]) if self.still else ""
             except DexraflowError as e:
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why="the approval could not be checked in the last moment, so it was not sent")
-                raise _NotNow(str(e)) from e
+                silent += 1
+                self._once_more(_NotNow(str(e), e.code == "DX502"), plan, silent)       # it only reads, too
+                continue
             if over:
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=f"not sent: {over}")
                 return "failed", f"stopped before writing: its approval does not count any more: {over}", wrote
@@ -1186,7 +1228,7 @@ class RecoveryEngine:
                 late = "too much time went by between the last look and the request, so it was not sent"
                 self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=late)
                 raise _NotNow(late)
-            wrote, reference = True, ""
+            before, wrote, reference = wrote, True, ""      # nothing is asked and nothing waits from here on until the request leaves
             try:
                 if a["kind"] == TASK:
                     body = "\n\n".join(x for x in (a["expected"]["body"], marker(a["key"])) if x)
@@ -1200,6 +1242,12 @@ class RecoveryEngine:
                     self.destination.set_fields(plan["body"]["record"]["id"], {x["field"]: x["after"] for x in a["changes"]})
             except DestinationError as e:
                 said, self._said = mask(str(e), emails=True)[:200], e.detail       # the detail is shown, never stored
+                if e.kind == NOT_SENT:                  # something would have had to be asked first. It looks again, and that asks
+                    self.ledger.finish_attempt(attempt, L.NOT_APPLIED, L.NEVER_LEFT, why=said)
+                    wrote, unprepared = before, unprepared + 1
+                    if unprepared >= LOOKS:
+                        raise _NotNow(said) from e
+                    continue
                 self.refused = e.kind
                 if e.ambiguous:
                     self.ledger.finish_attempt(attempt, L.UNCERTAIN, why=said)

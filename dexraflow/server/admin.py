@@ -259,6 +259,8 @@ class Admin:
     def listed(self, file: Path | S3File, tenant: int, person: int, key: str | None) -> None:
         """The worker's own list, with a line in the audit log. When the list cannot be changed there is no such line."""
         self._read(tenant)
+        if key is None and not self._do("select 1 from tenants where id=%s", (tenant,)):         # deleted, and their audit log too. Their approvers have to come off the list all the same
+            return set_approver(file, tenant, person, None, self._journal, self.who)
         with self._begin() as q:
             try:
                 self._audit(q, tenant, "approver_listed" if key else "approver_unlisted", f"p{person}{' ' + shown(key) if key else ''}")

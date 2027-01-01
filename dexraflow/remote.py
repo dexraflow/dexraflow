@@ -136,10 +136,10 @@ def logout(out: Out = print) -> int:
 def _signing_key(given: str) -> Path:
     if given:
         return Path(given).expanduser()
-    for name in ("id_ed25519", "id_ed25519_sk", "id_ecdsa"):
+    for name in ("dexraflow_approver", "id_ed25519", "id_ed25519_sk", "id_ecdsa"):         # the first is the one that docs/recovery/onboarding.md makes, for this only
         if (found := Path.home() / ".ssh" / name).exists():
             return found
-    raise DexraflowError("DX102", "No SSH key was found to sign with", fix="Name it: --signing-key ~/.ssh/id_ed25519")
+    raise DexraflowError("DX102", "No SSH key was found to sign with", fix="Name it: --signing-key ~/.ssh/dexraflow_approver")
 
 
 def _said(x: Any, most: int = 200) -> Any:
@@ -214,7 +214,7 @@ def _looked_at(client: Dexraflow, target: str) -> tuple[list[str], list[dict], s
     return lines, waiting, code
 
 
-def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask: Ask = input, client: Dexraflow | None = None, now: Callable[[], datetime] = utcnow) -> int:
+def approve(target: str, key: str = "", minutes: int | None = None, out: Out = print, ask: Ask = input, client: Dexraflow | None = None, now: Callable[[], datetime] = utcnow) -> int:
     if ask is input and not sys.stdin.isatty():
         raise DexraflowError("DX303", "An approval needs a person who has seen the plan", "This is not an interactive terminal.")
     if not client:
@@ -243,13 +243,22 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
     if any(p["body"]["policy"].get("mode", "approval_required") != "approval_required" for p in waiting):       # an older plan does not say it
         raise DexraflowError("DX303", f"{target} cannot be approved: its policy only looks (read_only)", "Nothing was signed.", fix="Have an admin set `mode: approval_required` in the policy. Then ask for a new plan.", reason="policy_read_only")
-    minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))
+    file = _signing_key(key)
+    named = spelled(str(file))                  # a file name can hold commands to the terminal, or bytes that are no text
+    out(f"  with the key {named}")              # somebody can have several, and only one of them is registered at this server
+    minutes = max(1, min([p["body"]["approval_expiry_minutes"] for p in waiting] + ([] if minutes is None else [minutes])))          # what the policy says, or less
     out("")
     if ask(f"Approve exactly this, as {called}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
         out("Not approved. Nothing changed.")
         return 1
     signed = approval.statement(*where, customer, target, code, str(me["person"]), now(), minutes)
-    refused = _said(client.recovery.approve(target, signed, approval.sign(signed, _signing_key(key))).get("refused") or [])       # of a batch, one plan can be too old or changed, and the others not
+    try:
+        answer = client.recovery.approve(target, signed, approval.sign(signed, file))
+    except DexraflowError as e:
+        if e.reason == "wrong_signature":
+            e.fix = f"It was signed with {named}. Name another key with --signing-key FILE, or ask an admin which one is registered."
+        raise
+    refused = _said(answer.get("refused") or [])       # of a batch, one plan can be too old or changed, and the others not
     left = len(waiting) - len(refused)
     if refused:
         out(ui.verdict(f"{target}: {ui.plural(left, 'plan')} approved by {text(me['name'])}{f' for {minutes} minutes' if left else ''}.", ui.WARN))

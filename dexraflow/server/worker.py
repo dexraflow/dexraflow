@@ -2,7 +2,7 @@
 
 It holds no rules of its own about what is safe to write: those are in `dexraflow/recovery/`. What it adds is what a server needs:
 the lease of the job, its own check of the approval, the note outside of the database before a request goes out, and an end between
-two leads when somebody asked for it or whoever started the job was turned off.
+two leads, or before the first change of one, when somebody asked for it or whoever started the job was turned off.
 """
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ import psycopg2
 from .. import http
 from ..errors import CATALOG, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
-from ..recovery.engine import NotSent, RecoveryEngine
+from ..recovery.destinations import DestinationError
+from ..recovery.engine import ACCOUNT_SILENT, NotSent, RecoveryEngine, not_said
 from ..recovery.model import COMPLETE
 from ..recovery.service import APPLY as WRITE
 from ..recovery.service import LOOK, STORED, RecoveryService, as_json, batch_id, name, plan_id, within
@@ -46,6 +47,7 @@ MOST_DEATHS = {APPLY: 25, CLOSE: 25}     # one after the other. A job whose work
 MOST_DEATHS_LOOKING = 5                  # for what only reads: what kills the worker is then probably in what it reads
 AT_MOST = 5 * 60                         # seconds for a look, so that one slow n8n does not hold the worker for the others
 SLOWER = 4                               # after a look that took too long the next one waits so many times longer
+MOST_SLOW = 30 * 60                     # seconds after the last step of a job that writes, for which questions and waits count as a sign of life. A service that gives one more page for ever is no work
 ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
@@ -54,7 +56,7 @@ HELD = "nothing is done on this server until its operator looked at it"
 LATER = (ENDING, PAUSE, CHANGED, SILENT, GONE, HELD)         # the job is given back, and goes on with what counts then
 LOCKED = f"{qualification.NOT_YET[0].lower()}{qualification.NOT_YET[1:]}"          # what is approved stays so until its approval ends. The job is over: nobody knows when this changes
 MOST_AHEAD = 30                          # seconds between the clocks of this computer and the database
-MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer. Then it ends, except the look for failures
+MOST_SILENT = 30                         # so often in a row a job is given back because the database did not answer, or HubSpot not whose a token is. Then it ends, except the look for failures
 STAND_BACK = 60                          # seconds for which a customer whose job could not be done lets the others go first
 MOST_BAD = 3                             # leads in a row that failed, were interrupted, or whose end the database did not take, over all runs of a job. Then no further one is begun
 MOST_LOOKS = 5                           # at what an interrupted write did, before a person has to
@@ -138,6 +140,7 @@ class Run:
         self.tokens: Tokens | None = None       # the login at HubSpot, when the connection has one
         self.progress = False                   # did this run bring a lead to its end?
         self._until, self._asked, self._asking = time.monotonic() + AT_MOST, time.monotonic(), threading.Lock()
+        self._step = time.monotonic()
 
     def connect(self) -> Connection:
         return Connection(self.setup.dsn, self.tenant, self.setup.schema)
@@ -157,12 +160,25 @@ class Run:
 
     def may_write(self) -> None:
         if why := self.locked():
-            raise DexraflowError("DX502", why[0].upper() + why[1:], "Nothing was written.", "Try again.", reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
+            raise NotSent(why[0].upper() + why[1:], again=True, reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
+
+    def step(self) -> None:
+        """The job came to its next lead, or to the next change of one."""
+        self._step = time.monotonic()
+        self.setup.beat()
+
+    def goes_on(self) -> None:
+        """A question or a wait: a sign of life too, but not for ever."""
+        if time.monotonic() - self._step < MOST_SLOW:
+            self.setup.beat()
 
     def before_sending(self, plan: int) -> None:
-        self.setup.beat()
+        self.step()
         if why := self.locked():                # before the approval is noted as used: it stays good
-            raise NotSent(why)
+            raise NotSent(why, again=why == qualification.UNREADABLE)
+        # A lead can wait for minutes until its first change. Once something of it was written, it is done to its end.
+        if not self.ledger.sent(self.ledger.plan(plan)) and (why := self.stop(begun=True)):
+            raise NotSent(why, again=why == SILENT or not self.approvals.spent(plan))       # what is put back gets its end from `stop`, like any other
         self.approvals.used(plan)
 
     def still(self, plan: int) -> str:
@@ -219,7 +235,12 @@ class Run:
         return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine}
+        sleep = self.setup.engine.get("sleep", time.sleep)
+
+        def wait(seconds: float) -> None:       # between two tries of a question that got no answer, for example
+            self.goes_on()
+            sleep(seconds)
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine, "sleep": wait}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
@@ -235,39 +256,47 @@ class Run:
         for service, c in rows.items():
             if not c.confirmed:                 # before anything else is done with it
                 part, check = OPENS[service]
-                getattr(found[part], check)()
+                try:
+                    getattr(found[part], check)()
+                except DestinationError as e:
+                    if service != "hubspot":
+                        raise
+                    raise not_said(e) from e
                 if not self.store.confirm(service, c.at):
                     raise Interrupted(CHANGED)
-        if use == WRITE and self.reach != self.store.reach():       # a single plan is not asked again before its first change
+        if use == WRITE and self.reach != self.store.reach():       # so that nothing is read with what was opened for another account
             raise Interrupted(CHANGED)
         return RecoveryEngine(found["source"], found["destination"], self.ledger, channel=found.get("channel"), outreach=found.get("outreach"), **common)
 
-    def stop(self) -> str:
-        """Asked before each lead. It asks the database, so that a stop counts at once."""
-        self.setup.beat()
+    def stop(self, begun: bool = False) -> str:
+        """Asked before each lead, and once more before its first change (`begun`). It asks the database, so that a stop counts at once."""
+        self.step()
         answered = self.lease.renew() or self.lease.renew()        # the second time over a new connection
         if why := self.lease.stop():
             return why
         if not answered:
             return SILENT
         try:
-            return self.why_not()
+            return self.unwanted() if begun else self.why_not()
         except (psycopg2.Error, DexraflowError) as e:
             if isinstance(e, DexraflowError) and e.code != "DX502":
                 raise
             return SILENT
 
     def why_not(self) -> str:
+        """Why no further lead is begun. That the worker is restarted, or that the record of the lock cannot be read, is nobody's wish, so it ends no lead that was begun."""
         if self.setup.ending.is_set():
             return ENDING
+        return self.unwanted() or (self.locked() if self.job["kind"] == APPLY else "")          # no other job writes
+
+    def unwanted(self) -> str:
+        """Did somebody want an end?"""
         if self.setup.guard and self.setup.guard():
             return HELD
         if self.store.paused():
             return PAUSE
         if self.reach is not None and self.reach != self.store.reach():
             return CHANGED
-        if self.job["kind"] == APPLY and (why := self.locked()):        # no other job writes
-            return why
         if self.job["kind"] == DETECT and not self.current():
             return "the policy was changed or switched off"
         return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"], NEEDS.get(self.job["kind"], "")) else "whoever started it was turned off, or lost the role for it"
@@ -294,9 +323,9 @@ class Run:
 
     # ------------------------------------------------------------ what a job does: (status, result, seconds until it goes on or None)
     def go(self) -> tuple[str, dict, float | None]:
-        if self.job["kind"] in (APPLY, CLOSE):
-            return self._go()
-        before = http.limits.set(http.Limits(self.may_ask))
+        # Each question and each round of a wait gives the sign of life: a busy service can hold one lead for longer than `health.SILENT`. Nothing gives it while an answer does not come, so who hangs is silent.
+        writes = self.job["kind"] in (APPLY, CLOSE)
+        before = http.limits.set(http.Limits(self.goes_on if writes else self.may_ask, self.goes_on))
         try:
             out = self._go()
             if self.over is not None:           # it was swallowed on the way, so what was found is not the whole
@@ -320,6 +349,17 @@ class Run:
         if n > MOST_SILENT and self.job["kind"] != DETECT:
             return FAILED, {"why": why, "code": "DX502", "fix": "Look into the log of the worker, then ask again."}, None
         return FINISHED, {**result, "silent": n, "problem": why, "code": "DX502", "before": {k: result[k] for k in ("problem", "code") if k in result}}, STAND_BACK if n > 1 else 0
+
+    def plans(self) -> list[int]:
+        target = self.job["request"]["target"]
+        return self.ledger.batch(rb)["plans"] if (rb := batch_id(target)) is not None else [plan_id(target)]
+
+    def passes(self, said: dict) -> bool:
+        """Is what ended this run only a silence, so that the job goes on later? That of the database is. That of HubSpot, when it was asked whose the token is, while a
+        plan of the job has an approval that still lasts: the question comes before the first change, so nothing of that plan was written. Waiting does not make the approval last longer."""
+        if said.get("code") == "DX502":
+            return True
+        return said.get("reason") == ACCOUNT_SILENT and any(p["status"] == L.APPROVED and (ends := RecoveryEngine._ends(p)) and self.setup.clock() < ends for p in map(self.ledger.plan, self.plans()))
 
     def told(self, row: dict) -> None:
         self.progress = self.progress or row["status"] not in (L.APPROVED, L.APPLYING)       # each lead ends once, so this cannot go on for ever
@@ -357,6 +397,7 @@ class Run:
         rb, closed, problems = batch_id(target), [], []
         for n in self.ledger.batch(rb)["plans"] if rb is not None else [plan_id(target)]:
             if self.ledger.plan(n)["status"] == L.APPLYING:
+                self.step()
                 try:
                     self.service.close(f"RP-{n}", by, why, cancel=True)
                     closed.append(f"RP-{n}")
@@ -381,13 +422,11 @@ class Run:
             return _forgotten(self.store, service, said)
         if self.job["kind"] == DETECT:
             return FINISHED, {"problem": said["why"], "code": said["code"], "confirmed": (self.job["result"] or {}).get("confirmed", [])}, self.every()
-        if self.job["kind"] == APPLY and said["code"] == "DX502":       # the approved leads are still to be done, and an interrupted one is only read then
+        if self.job["kind"] == APPLY and self.passes(said):       # the approved leads are still to be done, and an interrupted one is only read then
             return self.later(said["why"], self.job["result"] or {"target": self.job["request"]["target"]})
         if self.job["kind"] == APPLY and (looks := int((self.job["result"] or {}).get("looks", 0))) < MOST_LOOKS:
-            target = self.job["request"]["target"]
-            ids = self.ledger.batch(rb)["plans"] if (rb := batch_id(target)) is not None else [plan_id(target)]
-            if any(self.ledger.plan(n)["status"] == L.APPLYING for n in ids):
-                return FINISHED, {"target": target, "stopped": said["why"], "problems": [], "looks": looks + 1}, 300
+            if any(self.ledger.plan(n)["status"] == L.APPLYING for n in self.plans()):
+                return FINISHED, {"target": self.job["request"]["target"], "stopped": said["why"], "problems": [], "looks": looks + 1}, 300
         return FAILED, said, None
 
     def detect(self, r: dict) -> tuple[str, dict, float | None]:
@@ -424,8 +463,7 @@ class Run:
         return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]
 
     def apply(self, target: str, by: str) -> tuple[str, dict, float | None]:
-        rb, looks = batch_id(target), int((self.job["result"] or {}).get("looks", 0))
-        ids = self.ledger.batch(rb)["plans"] if rb is not None else [plan_id(target)]
+        rb, looks, ids = batch_id(target), int((self.job["result"] or {}).get("looks", 0)), self.plans()
         stopped, problems, silent = self.stop(), [], False
         if self.lease.lost:
             raise LeaseLost()
@@ -446,10 +484,10 @@ class Run:
         elif rb is not None:
             out = self.service.apply_batch(rb, by=by, stop=self.stop, tell=self.told)
             stopped, problems = out["stopped"], [{"plan": f"RP-{x['plan']}", "why": x["why"], "reason": x["reason"]} for x in out["rows"] if x.get("reason")]
-            silent = any(x.get("code") == "DX502" for x in out["rows"])
+            silent = any(map(self.passes, out["rows"]))
         else:
             problems = self._one(ids[0], by)
-            silent = any(x["code"] == "DX502" for x in problems)
+            silent = any(map(self.passes, problems))
             stopped = problems[0]["why"] if silent else ""
         if self.lease.lost:
             raise LeaseLost()

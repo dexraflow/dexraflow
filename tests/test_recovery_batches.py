@@ -173,6 +173,7 @@ def test_a_policy_for_one_lead_still_leaves_a_batch_to_a_person(w):
     w.batch(4)
     (r,) = w.survey()
     assert "handled several items" in r.findings[0].reason and not any(f.recoverable for f in r.findings)
+    assert "max_batch_size: 1" in r.findings[0].reason                                          # which line of the policy to change
 
 
 def test_one_lead_under_a_policy_for_batches_keeps_the_key_it_always_had(w):

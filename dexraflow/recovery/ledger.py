@@ -36,6 +36,7 @@ OPEN = (WAITING, APPROVED)
 CLAIM_HOURS = 2
 SELF = uuid.uuid4().hex          # this process: a container that starts again has the host name and the process id of the one before
 PLAN_HOURS = 24                # a proposal nobody approved goes stale
+LAPSED, REPLACED = "nobody approved it within a day", "a newer plan replaced it"
 SCHEMA = 1
 BUSY = "Check DEXRAFLOW_DB, and close what else uses it. If this was `apply`, something may have been written: run the same `apply` again. It looks first, and only reads what was sent."
 
@@ -282,8 +283,8 @@ class Ledger:
                 if looked_at and looked_at < parse_ts(made) <= self._clock():
                     raise DexraflowError("DX503", f"RP-{pid} was made in the meantime", fix="Look at that one.")
                 c.execute("update recovery_plans set status=?, updated_at=?, result=? where id=?",
-                          (INVALIDATED, self._now(), "a newer plan replaced it", pid))
-                self._event(c, "plan_invalidated", pid, why="a newer plan replaced it")
+                          (INVALIDATED, self._now(), REPLACED, pid))
+                self._event(c, "plan_invalidated", pid, why=REPLACED)
                 replaced.append(pid)
                 self._reset(c, data)
             pid = max(1000, c.execute("select coalesce(max(id), 0) from recovery_plans").fetchone()[0]) + 1
@@ -448,6 +449,10 @@ class Ledger:
     def attempts(self, op_key: str) -> list[dict]:
         return [dict(zip(("id", "plan", "action", "started_at", "finished_at", "result", "reference"), r)) for r in self._read(
             "select id, plan_id, action, started_at, finished_at, result, reference from recovery_attempts where op_key=? order by id", (op_key,))]
+
+    def sent(self, plan: dict) -> bool:
+        """Did, or can, any request for this plan have changed something?"""
+        return any(x["plan"] == plan["id"] and x["result"] != NOT_APPLIED for a in plan["body"]["actions"] for x in self.attempts(a["key"]))
 
     @staticmethod
     def used_up(attempts: list[dict]) -> int:

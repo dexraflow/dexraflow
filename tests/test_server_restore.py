@@ -237,9 +237,10 @@ def test_after_a_restore_nothing_old_can_be_used_and_no_number_comes_twice(after
 
 
 @needs_tools
-@pytest.mark.parametrize("before", ["it was approved", "it was made"])
+@pytest.mark.parametrize("before", ["it was approved", "it was made", "a worker had begun"])
 def test_what_was_sent_after_the_backup_needs_a_person(w, tmp_path, monkeypatch, before):
-    """The answer to a new task was lost after the backup. The database that was put back knows a proposal, and called it cancelled: nobody was told that there can be a task."""
+    """The answer to a new task was lost after the backup. The database that was put back knows a proposal, and called it cancelled: nobody was told that there can be a task.
+    Or it knows that a worker had begun, but of no request, and said of each change that it was not attempted."""
     w.environment(monkeypatch)
     w.settings.journal = Journal(w.journal)
     guarded(w)
@@ -247,11 +248,16 @@ def test_what_was_sent_after_the_backup_needs_a_person(w, tmp_path, monkeypatch,
     c.gtm.batch(1, "7001", fails=(1,))
     c.gtm.batch(1, "7002", fails=(1,), leads=[lead(2)])
     sent, never = c.planned("7001"), c.planned("7002")
-    if before == "it was approved":
+    if before != "it was made":
         assert c.approver.approve(sent).status_code == 200
     assert c.approver.approve(never).status_code == 200
     w.guard().mark()
+    begun = before == "a worker had begun"
+    if begun:
+        w.pg.sql("update recovery_plans set status='applying'")
     back_up(w, tmp_path / "backup")
+    if begun:
+        w.pg.sql("update recovery_plans set status='approved'")
     if before == "it was made":
         assert c.approver.approve(sent).status_code == 200
     c.gtm.hubspot.faults.append(Fault("POST", "objects/tasks", BEFORE))
@@ -263,9 +269,10 @@ def test_what_was_sent_after_the_backup_needs_a_person(w, tmp_path, monkeypatch,
         assert A.main(again, said.append) == 0
     guarded(w)
     get = lambda: {p["id"]: (p["status"], p["settled"]) for p in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]}      # noqa: E731
-    assert get() == {sent: ("unresolved", False), never: ("cancelled", False)}
+    assert get() == {sent: ("unresolved", False), never: ("unresolved" if begun else "cancelled", False)}
     shown = c.operator.call("GET", f"/v1/recovery/plans/{sent}").json()
     assert "after something of it was sent. Whether it was written is not known" in shown["why"] and {a["outcome"] for a in shown["actions"]} == {"unresolved"}
+    assert not begun or {a["outcome"] for a in c.operator.call("GET", f"/v1/recovery/plans/{never}").json()["actions"]} == {"not_attempted"}      # the journal knows of no request
     w.pg.sql("update jobs set not_before = now()")
     w.work()                                                                                # nobody approved anything since, so nothing is written
     for target in (sent, never):

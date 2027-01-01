@@ -14,6 +14,9 @@ from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED
 from ..recovery.service import Planned, text
 from ..util import parse_ts
 
+SWITCHED_OFF, EARLIER_STATE, NOBODY = "its policy was switched off", "the database was put back to an earlier state", "nobody looked at it for "
+WITHOUT_A_WORD = (SWITCHED_OFF, EARLIER_STATE, NOBODY)       # how the reason of a cancelled plan begins that nobody decided about
+
 
 def ends_at(engine: RecoveryEngine, status: str, created_at: str, approval: dict | None = None) -> dict[str, Any]:
     """Until when a plan that waits can be approved, or an approved one be applied. The ledger only closes it when somebody tries, so its status alone
@@ -33,33 +36,44 @@ def stand(engine: RecoveryEngine, p: dict) -> dict:
 
 
 def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: list[dict]) -> set[int]:
-    """Which of these plans that ended without success need nobody any more. For each lead the newest plan says how it stands, so an older one is not listed,
-    but for a change that no newer one speaks for: a plan holds only what could be corrected when it was made. What could not be read just then, was tried too
-    often, or belongs to another policy is not in it, and nobody would hear of that when the newer one ends well.
-    A proposal that nobody approved in time, or that can never be approved, says nothing about its lead."""
-    ended = {p["id"]: p["body"] for p in plans if stand(engine, p)["status"] in (L.FAILED, L.UNRESOLVED, L.EXPIRED, L.INVALIDATED)}
-    asked = {n: b for n, b in ended.items() if not b.get("purged")}         # of the others nobody can see any more what they were about
+    """Which of these plans that ended without success need nobody any more. A lead that a person has to look at must never be missing on the overview, while one that is there twice does
+    little harm. So a plan is settled only when each of its own changes is right by now, or a newer plan speaks for that very change:
+
+    - It holds the change too. Then it says how that stands now: it waits, was done or refused, or needs a person itself and is listed in place of the older one.
+    - It came to its own end, or still can, and names the change under "Not fixed by this plan" as in conflict, which is how the last look found it.
+
+    A proposal that lapsed or can never be approved, and a plan that was closed without a word about its lead, say nothing.
+    Whether something uncertain was written, only a person can say: for that a newer plan counts once somebody approved or refused it."""
+    ended = {p["id"]: p for p in plans if stand(engine, p)["status"] in (L.FAILED, L.UNRESOLVED, L.EXPIRED, L.INVALIDATED)}
+    asked = {n: p for n, p in ended.items() if not p["body"].get("purged")}         # of the others nobody can see any more what they were about
     if not asked:
         return set(ended)
     found = {key: (recovery == RECOVERED or seen == COMPLETE, seen == CONFLICTED, execution) for key, recovery, seen, execution in rows(
-        "select key, recovery_state, verification_state, (data::json->'execution_id')::text from recovery_operations where key = any(?)", (sorted({a["key"] for b in asked.values() for a in b["actions"]}),))}
+        "select key, recovery_state, verification_state, (data::json->'execution_id')::text from recovery_operations where key = any(?)", (sorted({a["key"] for p in asked.values() for a in p["body"]["actions"]}),))}
     # A retry by n8n is another execution with the same operations. Compared as the JSON spells them: to spell them out, PostgreSQL would have to accept every character.
-    executions = {json.dumps(b["workflow"]["execution_id"]) for b in asked.values()} | {x[2] for x in found.values() if x[2]}
+    executions = {json.dumps(p["body"]["workflow"]["execution_id"]) for p in asked.values()} | {x[2] for x in found.values() if x[2]}
     speaks: dict[Any, int] = {}                 # for what -> the newest plan that does. The rows come in the order of their numbers
-    for n, status, made, data, given in rows("select id, status, created_at, data, approval from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
-        b = json.loads(data)
-        if given or stand(engine, {"status": status, "created_at": made, "approval": None})["status"] not in (L.EXPIRED, L.INVALIDATED) and (status != L.WAITING or b["policy"].get("mode") != "read_only"):
-            speaks.update(dict.fromkeys([x for a in b["actions"] for x in _names(b, a)] + [(_lead(b), "changed")] + [(_lead(b), "no")] * (status in (L.REJECTED, L.CANCELLED)), n))
+    decided: dict[Any, int] = {}                # the same, of those that a person approved or refused
+    for n, status, made, data, given, why in rows("select id, status, created_at, data, approval, result from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
+        b, given = json.loads(data), json.loads(given) if given else None
+        now = stand(engine, {"status": status, "created_at": made, "approval": given})["status"]
+        if now == L.EXPIRED and not given or now == L.WAITING and b["policy"].get("mode") == "read_only" or now == L.CANCELLED and (why or "").startswith(WITHOUT_A_WORD):
+            continue
+        about = [x for a in b["actions"] for x in _names(b, a)]
+        if now not in (L.REJECTED, L.CANCELLED, L.EXPIRED, L.INVALIDATED):
+            about += [(_lead(b), r["label"]) for r in b.get("remaining", []) if r.get("state") == CONFLICTED]
+        for said in (speaks, decided) if given or now in (L.REJECTED, L.CANCELLED) else (speaks,):
+            said.update(dict.fromkeys(about, n))
 
-    def over(n: int, b: dict, a: dict) -> bool:
-        """It is right by now, or a newer plan has it too. Or that plan was refused by a person, which decides about the lead, or says itself that somebody changed this meanwhile."""
-        right, changed, _ = found.get(a["key"], (False, False, None))
-        return right or any(speaks.get(x, 0) > n for x in [*_names(b, a), (_lead(b), "no")] + [(_lead(b), "changed")] * changed)
-    return ended.keys() - {n for n, b in asked.items() if not all(over(n, b, a) for a in b["actions"])}
+    def over(p: dict, a: dict) -> bool:
+        b, (right, conflict, _) = p["body"], found.get(a["key"], (False, False, None))
+        said = decided if p["status"] == L.UNRESOLVED else speaks
+        return right or any(said.get(x, 0) > p["id"] for x in _names(b, a) + [(_lead(b), a["label"])] * conflict)
+    return ended.keys() - {n for n, p in asked.items() if not all(over(p, a) for a in p["body"]["actions"])}
 
 
 def _lead(b: dict) -> tuple[str, ...]:
-    """As far as one policy goes: another one for the same workflow is about other changes."""
+    """As far as one policy goes: another one for the same workflow can call its own change the same."""
     return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["policy"]["name"]
 
 

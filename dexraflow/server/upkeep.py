@@ -21,6 +21,7 @@ from .db import Connection, _name, open_to
 from .jobs import CLOSE, FINISHED, Jobs, Lease, me
 from .ledger import PostgresLedger
 from .store import Store
+from .views import NOBODY
 from .worker import purge
 
 KEEP_DAYS, INTERRUPTED_DAYS = 90, 30     # for so long the values of what ended stay, and an interrupted plan waits for a person
@@ -80,7 +81,7 @@ class Upkeep:
     def daily(self, keep: int = KEEP_DAYS, interrupted: int = INTERRUPTED_DAYS) -> dict[str, Any]:
         """An interrupted plan keeps the values of a lead until somebody decides about it. When nobody does, that must not be for ever."""
         old = self.clock() - timedelta(days=within("days", interrupted))
-        done, left = self.close_plans([p for p in self.ledger.plans() if p["status"] == L.APPLYING and parse_ts(p["updated_at"]) < old], f"nobody looked at it for {interrupted} days. Whether it was written is not known")
+        done, left = self.close_plans([p for p in self.ledger.plans() if p["status"] == L.APPLYING and parse_ts(p["updated_at"]) < old], f"{NOBODY}{interrupted} days. Whether it was written is not known")
         removed = self._purge(keep)
         if done or removed:
             self.store.note(self.who, "daily", f"{done} interrupted plans closed, the values of {removed} records removed")

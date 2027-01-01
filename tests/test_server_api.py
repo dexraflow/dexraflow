@@ -9,10 +9,11 @@ pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
-from server_world import ServerWorld  # noqa: E402
+from server_world import Person, ServerWorld  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
+from dexraflow.server.store import Store  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 
@@ -340,6 +341,78 @@ def test_the_look_proposes_anew_what_only_waited_when_the_policy_was_changed(w):
     listed = {x["id"]: x["settled"] for x in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]}
     assert listed[plans["7003"]] is False                    # it was approved, and nothing was done for that lead: the overview still names it
     assert c.approver.approve(f"RP-{new[0]['id']}").status_code == 200 and c.apply(f"RP-{new[0]['id']}")["leads"][0]["status"] == "recovered"      # the notes about the old plan do not reach it
+
+
+def waits(c):
+    return [f"RP-{p['id']}" for p in c.ledger().plans() if p["status"] == "awaiting_approval"]
+
+
+def test_going_back_to_the_old_text_closes_what_was_cancelled_already(w, fails):
+    """The cancellation was noted, and then the database failed. Otherwise somebody approves a plan that can never be applied."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    fails("update recovery_plans set status")
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 503 and waits(c) == [first]
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201 and waits(c) == []
+    w.work()
+    (second,) = waits(c)
+    assert c.approver.approve(second).status_code == 200 and c.apply(second)["leads"][0]["status"] == "recovered"
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201 and len(cancellations(c)) == 1
+
+
+@pytest.mark.parametrize("when", ["before it closes anything", "after it saw which version counts"])
+@pytest.mark.parametrize("slow", ["store", "switch off"])
+def test_the_slower_of_two_leaves_the_plans_of_the_newer_version_alone(w, monkeypatch, when, slow):
+    """A colleague stores another version while the first request is on its way, and a plan of that one is approved by then."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    first, again = c.planned(), []
+
+    def colleague():
+        again.append(1)
+        assert c.admin.call("POST", "/v1/policies", {"text": other(c, 3)}).status_code == 201
+        w.pg.sql("update jobs set not_before = clock_timestamp()")
+        w.work()
+        (new,) = waits(c)
+        assert c.approver.approve(new).status_code == 200
+        again.append(new)
+    if when == "after it saw which version counts":
+        name, of = "entries", w.settings.journal                 # what is read right after it
+    else:
+        name, of = "add_policy" if slow == "store" else "disable_policy", Store
+    real = getattr(of, name)
+
+    def held(*a, **k):
+        out = real(*a, **k)
+        if not again:
+            colleague()
+        return out
+    monkeypatch.setattr(of, name, held)
+    r = c.admin.call("POST", "/v1/policies", {"text": other(c, 2)}) if slow == "store" else c.admin.call("POST", f"/v1/policies/{c.policy}/disable")
+    assert r.status_code in (200, 201), r.text
+    assert [f"RP-{p['id']}" for p in c.approvals()] == [again[1]] and {t for t, _ in cancellations(c)} == {first}
+    assert c.apply(again[1])["leads"][0]["status"] == "recovered"
+
+
+def test_whoever_asked_for_a_closed_plan_cannot_approve_the_one_that_takes_its_place(w):
+    """Otherwise a new version of the policy, with any other words, would let them approve what they asked for."""
+    c = w.ready()
+    w.work()
+    w.admin.four_eyes(c.tenant, True)
+    both, second = (Person(w, c.tenant, name, ("viewer", "operator", "approver")) for name in ("Bo Both", "Pat Pretend"))
+    c.gtm.batch(1, fails=(1,))
+    ask = lambda who: c.job(who, "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"})["result"]["approve_with"]      # noqa: E731
+    assert both.approve(ask(both)).json()["reason"] == "own_plan"
+    for n in (1, 2):                                        # also when that one is closed again
+        assert c.admin.call("POST", "/v1/policies", {"text": other(c, n)}).status_code == 201
+        w.work()
+        (new,) = waits(c)
+        assert both.approve(new).json()["reason"] == "own_plan"
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c, 3)}).status_code == 201
+    w.pg.sql("update jobs set not_before = clock_timestamp() + interval '1 hour' where kind = 'detect'")       # this time a person is faster than the look
+    new = ask(second)                                       # now it is this person's, and nobody is left out for good
+    assert second.approve(new).json()["reason"] == "own_plan" and both.approve(new).status_code == 200
 
 
 def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):

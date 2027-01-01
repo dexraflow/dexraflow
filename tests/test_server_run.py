@@ -198,6 +198,8 @@ class Live:
     def __init__(self, app, kw):
         import uvicorn
         self.socket = socket.create_server(("127.0.0.1", 0), backlog=1000)
+        # Within one computer Linux takes megabytes of an answer that nobody reads, and then it is out. Over a real network it takes as little as this
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
         self.port, self.server, self.held = self.socket.getsockname()[1], uvicorn.Server(uvicorn.Config(app, **{**kw, "port": 0})), []
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
         self.thread.start()

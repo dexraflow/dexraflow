@@ -65,7 +65,7 @@ def test_a_lead_is_listed_by_what_was_said_of_it_last(many, hows, right, changed
     made = {(n, how, ops): plan(n, how, ops) for n in range(1, many + 1) for how in hows for ops in ("a", "b", "ab")}
     n = 0
     for row in itertools.product(itertools.product(hows, ("a", "b", "ab")), repeat=many):
-        assert needs([made[i, *x] for i, x in enumerate(row, 1)], right, changed) == spoke_last(row, right, changed), row
+        assert needs([made[(i, *x)] for i, x in enumerate(row, 1)], right, changed) == spoke_last(row, right, changed), row
         n += 1
     assert n == (3 * len(hows)) ** many
 

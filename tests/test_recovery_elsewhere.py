@@ -338,6 +338,41 @@ def test_another_write_is_named_and_holds_nothing_back(tmp_path, deal):
     assert repaired(w)[2] == 1
 
 
+def as_written_before(w, monkeypatch, make=lambda w: w.planned()):
+    """A plan of the version before, which said nothing of a failed step that the policy does not cover."""
+    real = type(w.ledger).add_plan
+
+    def add(self, body, **kw):
+        actions = [{**a, "evidence": [x for x in a["evidence"] if not x.startswith(f"please check: '{DEAL}' comes before")]} for a in body["actions"]]
+        return real(self, {**{k: v for k, v in body.items() if k != "failed_elsewhere"}, "actions": actions}, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(type(w.ledger), "add_plan", add)
+        return make(w)
+
+
+def test_an_approval_from_before_the_update_is_kept_and_the_step_is_named_beside_it(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    plan, _, new = w.engine(writes=False).plan(w.policy, "7001")
+    assert (plan["id"], plan["status"], new, "failed_elsewhere" in plan["body"]) == (old["id"], L.APPROVED, False, False)
+    assert f"n8n step {DEAL}: failed, and the policy does not cover it" in on(w, "plan")[1]
+    assert w.engine().apply(old["id"])["status"] == L.DONE and len(w.slack.writes) == 1
+
+
+def test_a_plan_from_before_the_update_that_nobody_approved_is_made_again_with_the_step_in_it(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
+    old = as_written_before(w, monkeypatch)
+    plan = w.planned()
+    assert plan["id"] != old["id"] and plan["body"]["failed_elsewhere"][0]["step"] == DEAL and w.ledger.plan(old["id"])["status"] == L.INVALIDATED
+
+
+def test_an_approval_from_before_the_update_does_not_stand_for_other_changes(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    w.edit("text: New deal", "text: Another deal")
+    assert w.planned()["id"] != old["id"] and w.ledger.plan(old["id"])["status"] == L.INVALIDATED
+
+
 def test_what_a_step_leads_to_only_after_its_error_does_not_wait_for_it(tmp_path):
     f = Flow(("Webhook", "webhook"), (DEAL, "hubspot"), (TELL, "slack"), ("Warn", "slack"), Create_a_deal={"parameters": {"resource": "deal"}, "onError": "continueErrorOutput"})
     f.link("Webhook", DEAL, TELL).link(DEAL, "Warn", output=1).ran("Webhook", [{}])

@@ -13,7 +13,9 @@ psycopg2 = pytest.importorskip("psycopg2")
 
 import pg_server  # noqa: E402
 from batch_world import STEPS, BatchWorld  # noqa: E402
+from n8n_flow import ON  # noqa: E402
 from recovery_world import World  # noqa: E402
+from test_recovery_elsewhere import as_written_before  # noqa: E402
 
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.recovery import ledger as L  # noqa: E402
@@ -450,6 +452,16 @@ def test_the_same_proposal_made_by_many_at_once_is_one_plan(s, a, tmp_path):
     ledgers = [worker(s, a, lambda: w.now) for _ in range(8)]
     made = together(8, lambda i: w.engine(writes=False, ledger=ledgers[i]).plan(w.policy, "7001"))
     assert {x[0]["id"] for x in made} == {1001} and sum(x[2] for x in made) == 1 and len(w.ledger.plans()) == 1
+
+
+def test_an_approval_from_before_the_update_is_kept_in_postgres_too(s, a, tmp_path, monkeypatch):
+    w = in_postgres(s, a, World(tmp_path))
+    w.ran()
+    w.n8n.executions["7001"]["data"]["resultData"]["runData"]["Enrich"] = [{"startTime": 1, "executionTime": 1, "executionStatus": "error", "error": {"message": "No such company", "httpCode": "404"}}]
+    w.n8n.executions["7001"]["workflowData"]["nodes"][1]["onError"] = ON
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    plan, result, new = w.engine(writes=False).plan(w.policy, "7001")
+    assert result.failed_elsewhere and (plan["id"], plan["status"], new) == (old["id"], L.APPROVED, False)
 
 
 def test_many_different_plans_at_once_get_numbers_without_gaps(s, a, tmp_path):

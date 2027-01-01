@@ -27,7 +27,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, NOT_DUE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
+from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, NOT_DUE, RECOVERED, REPORTED_SUCCESS, TASK, UNCOVERED, Finding, digest, target_of, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -63,6 +63,12 @@ def _writes(body: dict) -> list:
     return [{k: v for k, v in body["policy"].items() if k != "path"}, {k: v for k, v in body["workflow"].items() if k != "status"}, body["record"], body["preconditions"], body.get("channel"), body.get("outreach"),
             [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]],
             [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])], [a.get("only_when") for a in body["actions"]], body.get("not_due")]
+
+
+def _before(body: dict) -> dict:
+    """`body` as an older version wrote it: without the failed steps that the policy does not cover. It writes the same."""
+    return {**{k: v for k, v in body.items() if k != "failed_elsewhere"},
+            "actions": [{**a, "evidence": [x for x in a["evidence"] if not x.endswith(UNCOVERED)]} for a in body["actions"]]}
 
 
 @dataclass
@@ -265,7 +271,7 @@ class Ledger:
         after that moment. An open plan that would write the same stays as it is, also when it is explained in other words."""
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
-        same, keys = digest(proposal), {a["key"] for a in body["actions"]}
+        same, before, keys = digest(proposal), digest(_before(proposal)), {a["key"] for a in body["actions"]}
         about = " or ".join(["instr(data, ?) > 0"] * len(keys))          # found by the database: a batch has many open plans
         replaced: list[int] = []
         with self._tx() as c:
@@ -286,7 +292,7 @@ class Ledger:
                 except (TypeError, KeyError, ValueError, OverflowError, OSError):
                     until = None                    # an approval that cannot be read counts for nothing
                 old = json.loads(data)
-                if until and self._clock() < until and (same_as == same or looked_at and _writes(old) == _writes(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
+                if until and self._clock() < until and (same_as == same or status == APPROVED and same_as == before or looked_at and _writes(old) == _writes(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
                     return self.plan(pid), False
                 if looked_at and looked_at < parse_ts(made) <= self._clock():
                     raise DexraflowError("DX503", f"RP-{pid} was made in the meantime", fix="Look at that one.")

@@ -16,7 +16,7 @@ from typing import Any
 from ..errors import mask
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE,
+from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNCOVERED, UNKNOWN, UPDATE,
                     Change, Execution, FieldState, Finding, Message, Snapshot, Step, Task, at_path, operation_key, place)
 from .policy import Condition, OnlyWhen, Policy, Ref, ValueProblem, checked, normalize, same
 
@@ -556,7 +556,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             if kind in CREATES and any(e.on_error for e in (execution, *execution.earlier)):
                 f.evidence.append("please check: n8n started this workflow's error workflow after the failure, and Dexraflow does not see what that did")
             if kind in HELD and (other := before(kind, False)):
-                f.evidence.append(f"please check: {_or(other)} comes before it and failed, did not run, or is not known to have worked, and the policy does not cover that")
+                f.evidence.append(f"please check: {_or(other)} comes before it and failed, did not run, or is not known to have worked{UNCOVERED}")
             if handled and not sure:
                 f.evidence.append(f"please check: the workflow has another way after a failure, and went there, or may have: {', '.join(repr(n) for n, _ in handled[:3])}")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom

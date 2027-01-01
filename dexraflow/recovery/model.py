@@ -40,6 +40,9 @@ LOOK_AT = {"HubSpot": "the contact in HubSpot", "lemlist": "the campaign in leml
 GIVEN, AWAY, PASSES, OPEN, SHARED = "given", "away", "passes", "open", "shared"
 
 
+UNCOVERED = ", and the policy does not cover that"            # the end of the line about such a step in a plan
+
+
 def place(kind: str) -> str:
     return PLACE.get(kind, "HubSpot")
 

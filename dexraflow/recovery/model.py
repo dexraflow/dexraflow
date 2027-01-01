@@ -147,6 +147,7 @@ class Execution:
     makes: dict[str, frozenset[str]] = field(default_factory=dict)                   # step -> which of CREATES it can make
     instead: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)      # step -> the steps that the workflow goes to only after a failure there or before it -> what each can have made instead
     beside: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)       # step -> other steps that ran, are not known to be another way for it, and may be -> what each can have made
+    before: dict[str, dict[str, bool]] = field(default_factory=dict)                 # step -> the steps before it that write -> is it a record of a CRM?
     on_error: bool = False               # it failed, and the tool then started another workflow, whose record is not read
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items

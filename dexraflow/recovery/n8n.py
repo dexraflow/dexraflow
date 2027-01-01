@@ -47,6 +47,12 @@ _WRITERS = {"hubspot": True, "salesforce": True, "pipedrive": True, "zohoCrm": T
 _WRITES = re.compile(r"^(create|update|upsert|append|add|insert|post|send|reply)", re.I)
 # What the HubSpot node does when its operation is left out: for these records this, for every other one it creates. Read in n8n's source, 2027-01-01.
 _HUBSPOT = {"contact": "upsert", "form": "getFields", "contactList": "add"}
+# CRMs, by n8n's node and by the address of a request, and what only looks something up there.
+_CRM = ("hubspot", "salesforce", "pipedrive", "zohoCrm", "copper", "freshworksCrm", "keap", "salesmate", "microsoftDynamicsCrm", "highLevel")
+_CRM_AT = ("hubapi.com", "hubspot.com", "hsforms.com", "salesforce.com", "force.com", "pipedrive.com", "zohoapis.com", "zohoapis.eu", "zohoapis.in", "zohoapis.com.au", "zohoapis.jp",
+           "dynamics.com", "copper.com", "myfreshworks.com", "infusionsoft.com", "leadconnectorhq.com", "attio.com", "close.com")
+_READS = re.compile(r"^(get|search|list|read|query|lookup|find|count|download|export)", re.I)
+_LOOKS_UP = re.compile(r"/(search|batch/read|query|coql|oauth2?|token|parameterizedSearch)\b", re.I)
 _ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a person decides whether it goes on
 _UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 _SHORT_WAIT = 3600
@@ -127,6 +133,35 @@ def _does(node: dict) -> tuple[str, str]:
         what = what or ("deal" if node.get("typeVersion") == 1 else "contact")
         how = how or _HUBSPOT.get(what, "create")
     return what, how
+
+
+def _address(node: dict) -> tuple[str, str] | None:
+    """(host, path) of a request. Each expression in the path is one sign, and what is behind the path is left out. None: the host cannot be read."""
+    url = re.match(r"=?\s*https?://([^/{}\s?#]+)([/?#].*|$)", str(_parameters(node).get("url") or ""), re.I | re.S)
+    if not url:
+        return None
+    return url[1].rpartition("@")[2].partition(":")[0].lower(), re.split(r"[?#]", re.sub(r"\{\{.*?\}\}", "\0", url[2], flags=re.S))[0]
+
+
+def _at(host: str, names: Iterable[str]) -> bool:
+    return any(host == x or host.endswith("." + x) for x in names)
+
+
+def _writes(node: dict) -> bool | None:
+    """Can this node write? True: a record of a CRM. False: something else, or nobody can tell what. None: it only reads, or hands on, as far as can be seen."""
+    kind, (what, how) = _kind(node), _does(node)
+    if kind == "httpRequest":
+        at = _address(node)
+        if _fetches(node) or at and _LOOKS_UP.search(at[1]):
+            return None
+        return bool(at and _at(at[0], _CRM_AT) and "graphql" not in at[1].lower())
+    if kind in _CRM:
+        return None if _READS.match(how) or what == "search" else True
+    if kind in ("executeWorkflow", "executeCommand", "ssh", "emailSend"):
+        return False
+    if kind in _HANDS_ON:
+        return None
+    return False if (_WRITES.match(how) or how == "executeQuery" if how else _WRITERS.get(kind)) or _makes(node) else None
 
 
 def _starts(node: dict) -> bool:
@@ -240,13 +275,12 @@ def _makes(node: dict) -> frozenset[str]:
     if kind == "httpRequest":
         if _fetches(node):
             return frozenset()
-        url = re.match(r"=?\s*https?://([^/{}\s?#]+)([/?#].*|$)", str(p.get("url") or ""), re.I | re.S)
-        if not url:
+        at = _address(node)
+        if not at:
             return every
-        name, path = url[1].rpartition("@")[2].partition(":")[0].lower(), url[2]
-        plain = re.split(r"[?#]", re.sub(r"\{\{.*?\}\}", "\0", path, flags=re.S))[0]      # without what is behind it, and each expression as one sign
+        name, plain = at
         any_ = "\0" in plain or "{{" in plain
-        return frozenset(made for made, of, words in _MADE_AT if (name == of or name.endswith("." + of)) and (re.search(words, plain, re.I) or any_ and not _NO_TASK.fullmatch(plain)))
+        return frozenset(made for made, of, words in _MADE_AT if _at(name, (of,)) and (re.search(words, plain, re.I) or any_ and not _NO_TASK.fullmatch(plain)))
     if kind in ("executeWorkflow", "executeCommand", "ssh"):
         return every
     own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
@@ -264,6 +298,25 @@ def _error_way(node: dict, ways: list[list[str]]) -> int | None:
 def _chooses(node: dict, ways: list[list[str]]) -> bool:
     """Does it hand an item on over one of its outputs only? `ways` without that for errors."""
     return _kind(node) in ("if", "switch", "filter") or sum(bool(w) for w in ways) > 1 and _kind(node) != "splitInBatches"
+
+
+def _before(nodes: dict[str, dict], links: dict[str, list[list[str]]]) -> dict[str, dict[str, bool]]:
+    """See `Execution.before`. What a step leads to only over its own output for errors is there because it failed, so the step does not stand before that."""
+    out: dict[str, dict[str, bool]] = {}
+    for name, node in nodes.items():
+        crm = _writes(node)
+        if crm is None:
+            continue
+        ways = links.get(name, [])
+        bad, known = _error_way(node, ways), dict(links)
+        for loop in [n for n, x in nodes.items() if _kind(x) == "splitInBatches"]:          # inside a round, what follows is the rest of the round and the end of the loop, not the next round
+            rounds = 1 if (nodes[loop].get("typeVersion") or 3) >= 3 else 0
+            outs = links.get(loop, [])
+            if name in _behind({**links, loop: []}, outs[rounds] if len(outs) > rounds else []):
+                known[loop] = [x for i, x in enumerate(outs) if i != rounds]
+        for after in _behind(known, [x for i, way in enumerate(ways) if i != bad for x in way]) - {name}:
+            out.setdefault(after, {})[name] = crm
+    return out
 
 
 def _always(nodes: dict[str, dict], normal: dict[str, list[list[str]]], quiet: Collection[str] = ()) -> dict[str, set[str]]:
@@ -635,6 +688,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
+        ex.before = _before({str(n.get("name")): n for n in nodes}, _links(workflow))
         ex.on_error = status in ("error", "crashed") and bool(settings.get("errorWorkflow"))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True

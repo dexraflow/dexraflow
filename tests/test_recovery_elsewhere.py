@@ -1,5 +1,6 @@
 """Steps that the policy does not cover: what failed there is said, and nobody is told about a record that was never written."""
 import json
+from datetime import timedelta
 
 import pytest
 from batch_world import STEPS, BatchWorld, Flow
@@ -7,14 +8,17 @@ from n8n_flow import ON
 from recovery_world import ERROR_429, NODES, T0, World
 from test_recovery_batches import run
 
-from dexraflow.recovery import classify
+from dexraflow.recovery import classify, reconcile
+from dexraflow.recovery import ledger as L
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
+from dexraflow.recovery.engine import Refused
+from dexraflow.recovery.model import ENROLL, INCOMPLETE, MESSAGE, UNKNOWN, UPDATE
 from dexraflow.recovery.n8n import _makes, normalize
 from dexraflow.recovery.policy import PolicyError
 
 HUBSPOT = {"authentication": "appToken"}
-SHEET = "Log to sheet"
+SHEET, MINUTE = "Log to sheet", timedelta(minutes=1)
 FULL = {"message": "The sheet has no more rows, says ada@example.com", "httpCode": "400"}
 
 
@@ -196,3 +200,179 @@ def test_two_policies_in_one_command_are_refused(tmp_path, capsys):
     with pytest.raises(SystemExit):
         on(w, "inspect", "--policy", w.path)
     assert "--policy can be given once" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- nobody is told about a record that was not written
+CHANNEL = "C0123456789"
+SAVE, DEAL, TELL = "Save the contact", "Create a deal", "Announce the deal"
+LIMIT = {"message": "The service is receiving too many requests from you", "httpCode": "429"}
+NOT_IN = {"message": 'Slack error response: "not_in_channel"'}
+
+
+def rules(w, about="lead.deal", more=""):
+    """The policy covers the contact and the message, and says nothing of the deal."""
+    w.path.write_text(f"""policy: new_deal
+version: 1
+mode: approval_required
+workflow: {{connector: n8n, id: lead_qualification{more}}}
+sources: {{lead: Prepare}}
+subject: {{key: email, from: lead.email, correlation: lead.email}}
+outcome:
+  destination: hubspot
+  object: contact
+  step: {SAVE}
+  required_fields:
+    qualification_status: {{expected_from: lead.status}}
+  message: {{destination: slack, step: {TELL}, channel: {CHANNEL}, text: New deal, about: {about}}}
+recovery: {{allowed_actions: [update_contact_properties, send_channel_message], allowed_fields: [qualification_status], max_attempts: 2, max_batch_size: 1,
+  approval_expiry_minutes: 60, settle_minutes: 5, on_conflict: escalate, on_unknown: abstain, verification_required: true}}
+""")
+    return w
+
+
+def inquiry(tmp_path, ran, direct=False, other_way=False, known=True, company="Acme", email="ada@example.com", eid="7001", w=None, deal=None, **settings):
+    """An inquiry becomes a contact, a deal and a message. `ran`: the steps after the first two, each with its error or None. `direct`: nothing looks for an older deal."""
+    first = w is None
+    w = w or rules(World(tmp_path))
+    find, ask = ("Find the deal", "hubspot"), ("No deal yet?", "if")
+    f = Flow(("Webhook", "webhook"), ("Prepare", "code"), (SAVE, "hubspot"), *(() if direct else (find, ask)), (DEAL, (deal or {}).pop("kind", "hubspot")), (TELL, "slack"),
+             Save_the_contact={"typeVersion": 2.1, "parameters": HUBSPOT}, Find_the_deal={"parameters": {**HUBSPOT, "resource": "deal", "operation": "search"}},
+             Create_a_deal={"typeVersion": 2.1, "parameters": {**HUBSPOT, "resource": "deal"}, **(deal or {})}, **settings)
+    f.link("Webhook", "Prepare", SAVE, *(() if direct else (find[0], ask[0])), DEAL, TELL)
+    if other_way:
+        f.link(ask[0], TELL, output=1)
+    lead = {"email": email, "status": "qualified", "deal": f"{company} - inquiry"}
+    f.ran("Webhook", [lead]).ran("Prepare", [lead], "Webhook")
+    before = "Prepare"
+    for name, error in ran:
+        if error:
+            f.fails(name, before, 0, error=error, output=int(other_way and name == TELL))
+        else:
+            f.ran(name, [{"vid": 555, "dealId": 5001}], before, on=int(other_way and name == ask[0]))
+        before = name
+    if first:
+        del w.hubspot.contacts["555"]
+    if known:
+        w.hubspot.add_contact("555" if first else eid, T0 - MINUTE, email=email, **({"qualification_status": "qualified"} if (SAVE, None) in ran else {}))
+    w.n8n.executions[eid] = f.raw(eid)
+    return w
+
+
+def repaired(w, eid="7001"):
+    """Everything that is proposed is approved and done. What was written to HubSpot and to Slack."""
+    plan, result, _ = w.engine(writes=False).plan(w.policy, eid)
+    if plan:
+        w.engine(writes=False).approve(plan["id"], "Sam Sample", plan["digest"][:12])
+        w.engine().apply(plan["id"])
+    return result.findings[-1], len(w.hubspot.writes), len(w.slack.writes)
+
+
+FOUND = [(SAVE, None), ("Find the deal", None), ("No deal yet?", None)]
+
+
+def test_a_refused_deal_is_not_announced(tmp_path):
+    w = inquiry(tmp_path, [*FOUND, (DEAL, FULL)])
+    f, crm, slack = repaired(w)
+    assert (f.kind, f.verification, f.held, f.human_required, crm, slack) == (MESSAGE, UNKNOWN, True, True, 0, 0)
+    assert f.reason.startswith(f"nobody is told yet, because the step '{DEAL}' before it failed, and the policy does not cover it.") and "workflow.accept_failures_of" in f.reason
+    code, said = on(w, "plan")
+    assert code == EXIT_UNSURE and f"n8n step {DEAL}: failed" in said and "nobody is told yet" in said, said
+
+
+def test_a_deal_that_never_ran_because_the_contact_was_refused_is_not_announced(tmp_path):
+    w = inquiry(tmp_path, [(SAVE, LIMIT)], direct=True)
+    f, crm, slack = repaired(w)
+    assert (f.held, slack) == (True, 0) and f"the step '{DEAL}' before it never ran" in f.reason
+    assert crm == 1 and w.hubspot.value("555", "qualification_status") == "qualified"              # the contact is put right all the same
+
+
+def test_a_deal_that_the_workflow_did_not_want_holds_nothing_back(tmp_path):
+    w = inquiry(tmp_path, [*FOUND, (TELL, NOT_IN)], other_way=True)
+    f, crm, slack = repaired(w)
+    assert (f.verification, crm, slack) == (INCOMPLETE, 0, 1)
+
+
+def test_a_deal_that_was_made_is_announced(tmp_path):
+    f, crm, slack = repaired(inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)]))
+    assert (f.verification, crm, slack) == (INCOMPLETE, 0, 1)
+
+
+def test_a_team_that_does_not_care_about_the_deal_says_so(tmp_path):
+    w = rules(inquiry(tmp_path, [*FOUND, (DEAL, FULL)]), more=f", accept_failures_of: [{DEAL}]")
+    assert repaired(w)[2] == 1
+
+
+def test_a_plan_approved_before_waits_as_a_whole(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [(SAVE, LIMIT)], direct=True)
+    with monkeypatch.context() as m:
+        m.setattr(reconcile, "_not_done", lambda *a: False)                       # as the version before read it
+        plan = w.approved()
+    assert [a["kind"] for a in plan["body"]["actions"]] == [UPDATE, MESSAGE]
+    with pytest.raises(Refused, match="nobody is told yet"):
+        w.engine().apply(plan["id"])
+    assert (w.ledger.plan(plan["id"])["status"], w.hubspot.writes, w.slack.writes) == (L.APPROVED, [], [])
+
+
+REQUEST = {"kind": "httpRequest"}
+
+
+@pytest.mark.parametrize("deal, held", [
+    ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals"}}, True),
+    ({**REQUEST, "parameters": {"method": "POST", "url": "https://acme.pipedrive.com/api/v2/deals"}}, True),
+    ({"kind": "pipedrive", "parameters": {"resource": "deal", "operation": "create"}}, True), ({"kind": "salesforce", "parameters": {}}, True),
+    ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals/search"}}, False),
+    ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals/batch/read"}}, False),
+    ({**REQUEST, "parameters": {"method": "GET", "url": "https://api.hubapi.com/crm/v3/objects/deals"}}, False),
+    ({"kind": "pipedrive", "parameters": {"resource": "deal", "operation": "getAll"}}, False)])
+def test_what_counts_as_a_write_to_a_crm(tmp_path, deal, held):
+    f, _, slack = repaired(inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal=dict(deal)))
+    assert f.held == held and not (held and slack) and not any("comes before it and failed" in x for x in f.evidence), f.reason
+
+
+@pytest.mark.parametrize("deal", [{"kind": "googleSheets", "parameters": {"operation": "append"}}, {"kind": "gmail", "parameters": {"operation": "send"}},
+                                  {**REQUEST, "parameters": {"method": "POST", "url": "https://crm.example.com/deals"}}, {**REQUEST, "parameters": {"method": "POST", "url": "={{ $json.url }}"}}])
+def test_another_write_is_named_and_holds_nothing_back(tmp_path, deal):
+    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal=dict(deal))
+    plan = w.planned()
+    assert any(x.startswith(f"please check: '{DEAL}' comes before it and failed") for x in plan["body"]["actions"][0]["evidence"])
+    assert repaired(w)[2] == 1
+
+
+def test_what_a_step_leads_to_only_after_its_error_does_not_wait_for_it(tmp_path):
+    f = Flow(("Webhook", "webhook"), (DEAL, "hubspot"), (TELL, "slack"), ("Warn", "slack"), Create_a_deal={"parameters": {"resource": "deal"}, "onError": "continueErrorOutput"})
+    f.link("Webhook", DEAL, TELL).link(DEAL, "Warn", output=1).ran("Webhook", [{}])
+    e = normalize(f.raw(), "n8n.example.com")
+    assert e.before == {TELL: {DEAL: True}}
+
+
+@pytest.mark.parametrize("version, rounds", [(3, 1), (2, 0)])
+def test_in_a_loop_only_the_rest_of_the_round_waits(version, rounds):
+    """The deal of this round stands before what comes after it and after the loop, not before the message at the start of the next round."""
+    f = Flow(("Webhook", "webhook"), ("Loop", "splitInBatches"), ("Early", "slack"), (DEAL, "hubspot"), (TELL, "slack"), ("At the end", "slack"), Loop={"typeVersion": version}, Create_a_deal={"parameters": {"resource": "deal"}})
+    f.link("Webhook", "Loop").link("Loop", "Early", output=rounds).link("Early", DEAL, TELL, "Loop").link("Loop", "At the end", output=1 - rounds).ran("Webhook", [{}])
+    before = normalize(f.raw(), "n8n.example.com").before
+    assert all(DEAL in before[x] for x in (TELL, "At the end")) and DEAL not in before.get("Early", {})
+
+
+def test_a_lead_is_not_added_to_a_campaign_when_its_deal_failed(tmp_path):
+    w = World(tmp_path, "lemlist-enrollment.yaml")
+    add = "Add to campaign"
+    e = w.ran(nodes=[*NODES[:5], DEAL, add])                                     # the update was refused, so neither of the two behind it ran
+    assert [a["kind"] for a in w.planned()["body"]["actions"]] == [UPDATE, ENROLL]
+    next(n for n in e["workflowData"]["nodes"] if n["name"] == DEAL).update(type="n8n-nodes-base.hubspot", parameters={"resource": "deal"})
+    f = w.look()[-1]
+    assert (f.kind, f.held, f.recoverable) == (ENROLL, True, False) and f"the lead is not added yet, because the step '{DEAL}' before it never ran" in f.reason
+
+
+def test_in_a_batch_only_the_lead_whose_deal_failed_waits(tmp_path):
+    w = rules(World(tmp_path))
+    w.edit("max_batch_size: 1", "max_batch_size: 10")
+    leads = [{"email": f"lead{i}@example.com", "status": "qualified", "deal": f"lead{i}@example.com"} for i in (1, 2, 3)]
+    f = Flow(("Webhook", "webhook"), ("Prepare", "splitOut"), (SAVE, "hubspot"), (DEAL, "hubspot"), (TELL, "slack"), Save_the_contact={"parameters": HUBSPOT},
+             Create_a_deal={"parameters": {**HUBSPOT, "resource": "deal"}, "onError": ON}, Announce_the_deal={"onError": ON})
+    f.link("Webhook", "Prepare", SAVE, DEAL, TELL).ran("Webhook", [{"leads": leads}]).ran("Prepare", leads, "Webhook", pairs=[{"item": 0}] * 3).ran(SAVE, [{"vid": 1000 + i} for i in (1, 2, 3)], "Prepare")
+    f.ran(DEAL, [{"dealId": 1}, {"error": FULL}, {"dealId": 3}], SAVE).ran(TELL, [{"error": NOT_IN}] * 3, DEAL).into(w, 3)
+    for i in (1, 2, 3):
+        w.hubspot.change(str(1000 + i), "qualification_status", "qualified", "INTEGRATION", T0 + MINUTE)
+    found = w.engine(writes=False).survey(w.policy, "7001")
+    assert [(r.findings[-1].held, r.findings[-1].recoverable) for r in found] == [(False, True), (True, False), (False, True)], [r.findings[-1].reason for r in found]

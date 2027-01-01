@@ -46,6 +46,8 @@ All notable changes to this project are recorded here. The format follows
   - n8n's sentence for HTTP 429 is understood for HubSpot without the number, so the cause is "Rate limiting" and a missing task can be proposed
   - "None." is not printed any more where Dexraflow has nothing to propose. The model, memory and output parser of an AI agent are no longer named as steps that can have done the work
   - two `--policy` options in one command are refused. Before, the first one was left out without a word
+  - a Slack message or a lemlist enrollment waits for a person when a step before it that writes to a CRM, and that the policy does not cover, failed, is not known to have worked, or was due
+    and never ran. Before, "New deal" could be sent about a deal that was never made. **A plan approved before that is now held waits as a whole, its repair of the contact too**
   - a step that did not run is not said to have failed to finish: the workflow may have gone another way
 
 ### Added

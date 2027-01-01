@@ -49,8 +49,8 @@ tried):
 | Set contact properties | HubSpot shows them missing and unchanged since the execution started | Conflict or unknown |
 | Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
 | Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
-| Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and the contact is right or put right first | Left to a person |
-| Send a Slack message | n8n provably did not send it, the channel has no such message, and the contact is right or put right first | Left to a person |
+| Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and no write to a CRM before it is open, and the contact is right or put right first | Left to a person |
+| Send a Slack message | n8n provably did not send it, the channel has no such message, no write to a CRM before it is open, and the contact is right or put right first | Left to a person |
 
 A failed sub-workflow or script counts as a lost answer, because it may have done part of its work:
 properties, the owner and a lemlist enrollment can be proposed after the settle time, a task or a message never.

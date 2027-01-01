@@ -186,6 +186,7 @@ that one person, after the same approval.
 | The campaign has ended, is archived or has errors, or the key sees no campaign with this id | Not proposed |
 | lemlist refused n8n's request because of the address or the campaign | Not proposed. When it refuses Dexraflow's own request, you can plan and approve it again, up to `max_attempts` |
 | lemlist cannot be read completely | Nothing is proposed for the lead. The contact can still be repaired |
+| A step before it that writes to a CRM failed, and the policy does not cover it | The lead waits: [why](#nobody-is-told-about-a-record-that-was-not-written) |
 | The contact cannot be repaired | The lead waits: nobody is written to on wrong data |
 | The execution is more than 30 days old | Not proposed |
 
@@ -257,6 +258,7 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 | Not there, and the step timed out, or Slack's answer leaves it open | A person has to look. It is never proposed |
 | n8n says it was sent, and it is not there | A person has to look. Someone may have deleted it |
 | The channel cannot be read completely | Nothing is proposed for the message. The contact can still be repaired |
+| A step before it that writes to a CRM failed, and the policy does not cover it | The message waits: [nobody is told about a record that was not written](#nobody-is-told-about-a-record-that-was-not-written) |
 | The contact cannot be repaired | The message waits: nobody is told about a record that is wrong |
 | The execution is more than 30 days old | Not proposed |
 
@@ -336,6 +338,23 @@ workflow:
 ```
 
 This holds for every run. A step that `outcome` describes cannot be in the list.
+
+### Nobody is told about a record that was not written
+
+"New deal" in Slack is wrong when the deal was never made. So a Slack message or a lemlist enrollment **waits for a person** when a step before it in the workflow writes to a CRM, the policy does not cover that step, and it
+
+- failed, or
+- may have worked or not, and n8n does not say which, or
+- was due and never ran, because something before it failed.
+
+What counts as a CRM: n8n's nodes for HubSpot, Salesforce, Pipedrive, Zoho CRM, Copper, Freshworks CRM, Keap, Salesmate, Microsoft Dynamics and HighLevel, and a request to one of them, to Attio or to Close. A read or a search does not count.
+A GraphQL request, a request whose server is an expression, a script and a sub-workflow cannot be read, so they are only named with "please check".
+A step behind a branch that was not taken does not count either.
+
+- **Another step that writes**, such as a sheet, a database or a request to another address, holds nothing back. The plan names it with "please check".
+- The contact is still repaired when nothing else is wrong. Only the message or the enrollment is left out of the plan.
+- **A plan that you approved before this version and that is now held waits as a whole.** Nothing of it is written, also not its repair of the contact. It stays approved until it runs out. Plan again to have the contact repaired.
+- Look at the record first. If the step does not matter for the message, name it in `accept_failures_of`.
 
 ## Several leads in one execution
 

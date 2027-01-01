@@ -42,6 +42,7 @@ class Reconciliation:
     object_id: str | None = None
     owner_id: str | None = None                               # who has the contact now
     subject_problem: str = ""
+    unwritten: dict[str, str] = field(default_factory=dict)   # kind -> a write to a CRM before it that is not done and that no rule covers
     not_covered: list[str] = field(default_factory=list)      # steps that did not run, or not to their end, and no rule covers
     failed_elsewhere: list[dict[str, str]] = field(default_factory=list)            # those of them that failed: {step, error}. Without what the policy accepts
 
@@ -174,6 +175,14 @@ def _says(step: Step) -> str:
     return (e.message + (f" (HTTP {e.http_status})" if e.http_status else "")) if e else "n8n does not say why"
 
 
+def _not_done(execution: Execution, name: str) -> bool:
+    """It failed, nobody knows whether it worked, or it was wanted and never ran. Not when the workflow may have left it out on purpose."""
+    if name in execution.steps:
+        return execution.step(name).state in (FAILED, UNKNOWN)
+    every = execution.whole if name in execution.once and execution.whole else execution           # for all leads together
+    return name in every.due or name in every.likely
+
+
 def _failed(execution: Execution, name: str) -> str:
     """n8n's error of a step that failed, "" when it did not. Of a batch n8n can know only that it failed, and not for which lead."""
     if execution.retry_success_id not in (None, execution.id):           # n8n's own retry finished it
@@ -194,6 +203,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
     covered = {policy.step_for(k) for k in policy.kinds()}
     out.not_covered = [n for n in execution.known_steps if n not in covered and execution.step(n).state != REPORTED_SUCCESS] if execution.readable else []
     out.failed_elsewhere = [{"step": n, "error": why} for n in out.not_covered if n not in policy.accept_failures_of and (why := _failed(execution, n))]
+
+    def before(kind: str, crm: bool) -> list[str]:
+        return [n for n, x in execution.before.get(policy.step_for(kind), {}).items() if x == crm and n not in covered and n not in policy.accept_failures_of and _not_done(execution, n)]
+
+    for kind in HELD:
+        for n in before(kind, True)[:1] if kind in kinds else []:
+            out.unwritten[kind] = f"the step {n!r} before it " + {FAILED: "failed", NOT_EXECUTED: "never ran"}.get(execution.step(n).state, "may not have worked")
 
     def finding(kind: str, state: str, why: str, cls: str = "", **kw) -> Finding:
         step = execution.step(policy.step_for(kind))
@@ -303,6 +319,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.evidence.append(f"please check: {_or(beside)} ran for this lead too, and can have done the same in another way")
             if kind in CREATES and any(e.on_error for e in (execution, *execution.earlier)):
                 f.evidence.append("please check: n8n started this workflow's error workflow after the failure, and Dexraflow does not see what that did")
+            if kind in HELD and (other := before(kind, False)):
+                f.evidence.append(f"please check: {_or(other)} comes before it and failed, did not run, or is not known to have worked, and the policy does not cover that")
             if handled and not sure:
                 f.evidence.append(f"please check: the workflow has another way after a failure, and went there, or may have: {', '.join(repr(n) for n, _ in handled[:3])}")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
@@ -384,8 +402,11 @@ def hold(out: Reconciliation) -> None:
     """The lead is written to, and people are told, only when everything before that is right, or the same plan puts it right first."""
     for i, f in enumerate(out.findings):
         other = next((x for x in out.findings[:i] if x.verification != COMPLETE and not x.recoverable), None)
-        if f.kind in HELD and f.recoverable and other:
-            not_yet = "nobody is told yet" if f.kind == MESSAGE else "the lead is not added yet"
+        not_yet = "nobody is told yet" if f.kind == MESSAGE else "the lead is not added yet"
+        if f.kind in HELD and f.recoverable and (why := out.unwritten.get(f.kind)):
+            f.verification, f.reason, f.failure_class = UNKNOWN, f"{not_yet}, because {why}, and the policy does not cover it. Look at it first. If it does not matter, name it in `workflow.accept_failures_of`", c.UNSUPPORTED
+            f.recoverable, f.human_required, f.changes, f.held = False, True, [], True
+        elif f.kind in HELD and f.recoverable and other:
             f.verification, f.reason, f.failure_class = UNKNOWN, f"{not_yet}, because this is not settled: {other.label}. {other.reason}", other.failure_class
             f.recoverable, f.human_required, f.changes, f.wait_until, f.held = False, other.human_required, [], other.wait_until, True
 

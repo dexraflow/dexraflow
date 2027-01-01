@@ -421,7 +421,9 @@ def test_nothing_is_applied_when_the_database_was_put_back_a_moment_ago(w):
     assert rows(w, "select status from jobs where kind='apply'") == [("waiting",)]
 
 
-def test_a_job_stops_when_the_server_is_held(w):
+@pytest.mark.parametrize("answers, done", [(2, 0), (3, 1)])
+def test_a_job_stops_when_the_server_is_held(w, answers, done):
+    """It is asked when the job begins, before each lead, and once more before the first change of a lead. So the third answer ends the first lead before anything is written."""
     c = w.ready()
     c.gtm.batch(4, fails=(1, 2, 3, 4), goes_on=True)
     target = c.planned()
@@ -434,11 +436,11 @@ def test_a_job_stops_when_the_server_is_held(w):
 
         def __call__(self):
             n.append(1)
-            return "held" if len(n) > 2 else ""
+            return "held" if len(n) > answers else ""
     w.setup.guard = Later()
     j = c.apply(target)
-    done = [p["status"] for p in c.ledger().plans()]
-    assert j["status"] in ("queued", "waiting") and done.count("recovered") in (1, 2) and "approved" in done, (j, done)
+    states = [p["status"] for p in c.ledger().plans()]
+    assert j["status"] in ("queued", "waiting") and sorted(states) == ["approved"] * (4 - done) + ["recovered"] * done, (j, states)
 
 
 def test_a_journal_that_does_not_answer_holds_everything_after_some_minutes(w, monkeypatch):

@@ -172,6 +172,7 @@ curl -X POST https://api.example.com/v1/executions/events \
 | A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. When it ends with an error, run it again until it ends without one. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
 What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.
+A lead is never left half done for a stop: once something of it was written it is done to its end, also when it has to wait for some minutes in between. Before its first change the job asks once more. A lead that ends there keeps its approval, unless the use was noted already: then it ends as failed and needs a new plan.
 When an account has to go to another customer: `dexraflow-server release hubspot 12345678`. When two customers are one company and share an n8n: `dexraflow-server company 1 2`.
 
 ## Each day

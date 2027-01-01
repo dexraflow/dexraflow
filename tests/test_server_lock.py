@@ -21,6 +21,7 @@ from dexraflow.server import admin as A  # noqa: E402
 from dexraflow.server import journal_s3, qualification  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.approvals import Approvals, Journal, _unknown  # noqa: E402
+from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
 from dexraflow.testing.recovery_sim import Crash  # noqa: E402
 
 DOC = Path(__file__).parent.parent / "docs" / "recovery" / "security.md"
@@ -363,13 +364,14 @@ def one(c):
     return target
 
 
-def waiting(w, c):
+def waiting(w, c, meanwhile=lambda seconds: None):
     """The engine's own waits. The made-up time goes on in them."""
     waits = []
 
     def sleep(seconds):
         c.gtm.now += timedelta(seconds=seconds)
         waits.append(seconds)
+        meanwhile(seconds)
     w.setup.engine["sleep"] = sleep
     return waits
 
@@ -443,6 +445,81 @@ def test_a_use_that_may_have_been_noted_is_not_tried_again(w, c, monkeypatch, nt
     w.work()
     assert result(c, n)["status"] == "finished" and len(times) == nth and max(waits, default=0) < 2
     assert states(c) == [("approved", "failed")[nth - 1]] and len(c.gtm.hubspot.writes) == nth - 1
+
+
+ENDS = {"paused": lambda w, c, n: w.admin.pause(c.tenant, True),
+        "operator off": lambda w, c, n: w.admin.turn_off(c.tenant, c.operator.id, w.setup.journal),
+        "cancelled": lambda w, c, n: c.operator.call("POST", f"/v1/jobs/{n}/cancel").raise_for_status(),
+        "disconnected": lambda w, c, n: c.admin.call("DELETE", "/v1/connections/hubspot").raise_for_status(),
+        "forbidden": lambda w, c, n: w.admin.forbid(c.tenant, "hubspot", c.gtm.hubspot.portal),
+        "restarted": lambda w, c, n: w.setup.ending.set()}
+
+
+@needs_postgres
+@pytest.mark.parametrize("end", ENDS)
+@pytest.mark.parametrize("why, nth", [("the record", 1), ("the record", 2), ("hubspot is busy", 1), ("hubspot is busy", 2)])
+def test_an_end_that_somebody_wants_during_a_wait_counts_before_the_first_change(w, c, monkeypatch, end, why, nth):
+    """A lead of which something was written is done to its end, and so is one when only the worker is restarted: its approval is used up."""
+    target, refused = one(c), int(why != "the record")       # a request that HubSpot refused changed nothing
+    if why == "the record":
+        silent(w, monkeypatch, "still", lambda n: n == nth)
+    else:
+        ask, seen = c.gtm.hubspot.answer, []
+
+        def answer(method, path, kw):
+            if method == "PATCH":
+                seen.append(path)
+                if len(seen) == nth:
+                    return FakeResponse(429, {}, headers={"Retry-After": "30"})
+            return ask(method, path, kw)
+        c.gtm.hubspot.answer = answer
+    done = []
+
+    def meanwhile(seconds):
+        if seconds >= 2 and not done:
+            done.append(len(c.gtm.hubspot.writes))
+            ENDS[end](w, c, n)
+    waits = waiting(w, c, meanwhile)
+    n = put_in(c, target)
+    w.work()
+    assert done == [nth - 1 + refused]
+    if nth == 1 and end != "restarted":
+        assert states(c) == ["failed"] and len(c.gtm.hubspot.writes) == refused and "used up" in str(c.ledger().plans())
+        assert len([s for s in waits if s >= 2]) == 1        # it does not wait for somebody to change their mind
+    else:
+        assert states(c) == ["recovered"] and len(c.gtm.hubspot.writes) == 3 + refused
+
+
+@needs_postgres
+@pytest.mark.parametrize("end", [x for x in ENDS if x != "restarted"])
+def test_an_end_that_somebody_wants_before_the_first_change_leaves_the_approval(w, c, monkeypatch, end):
+    """A look can wait for minutes too. Nothing is noted yet, so the job ends or waits as if it had been asked before the lead."""
+    target = one(c)
+    n = put_in(c, target)
+    nth_time(monkeypatch, W.Run, "before_sending", 1, lambda: ENDS[end](w, c, n))
+    w.work()
+    assert states(c) == ["approved"] and not c.gtm.hubspot.writes
+    status = w.pg.sql("select status from jobs where id = %s", (n,))[0][0]
+    assert status == {"paused": "waiting", "cancelled": "cancelled"}.get(end, "finished"), w.pg.sql("select status, result from jobs")
+    if end == "paused":
+        w.admin.pause(c.tenant, False)
+        w.work()
+        assert states(c) == ["recovered"] and len(c.gtm.hubspot.writes) == 3
+
+
+@needs_postgres
+def test_who_was_turned_off_is_seen_while_the_record_is_silent(w, c, monkeypatch):
+    target = one(c)
+    n = put_in(c, target)
+    good, record = w.record, File(OSError("the store does not answer"))
+    nth_time(monkeypatch, W.Run, "still", 1, lambda: setattr(w.setup, "record", record))
+
+    def meanwhile(seconds):
+        ENDS["operator off"](w, c, n)
+        w.setup.record = good
+    waiting(w, c, meanwhile)
+    w.work()
+    assert states(c) == ["failed"] and not c.gtm.hubspot.writes
 
 
 @needs_postgres

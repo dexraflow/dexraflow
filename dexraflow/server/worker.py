@@ -2,7 +2,7 @@
 
 It holds no rules of its own about what is safe to write: those are in `dexraflow/recovery/`. What it adds is what a server needs:
 the lease of the job, its own check of the approval, the note outside of the database before a request goes out, and an end between
-two leads when somebody asked for it or whoever started the job was turned off.
+two leads, or before the first change of one, when somebody asked for it or whoever started the job was turned off.
 """
 from __future__ import annotations
 
@@ -162,6 +162,9 @@ class Run:
         self.setup.beat()
         if why := self.locked():                # before the approval is noted as used: it stays good
             raise NotSent(why, again=why == qualification.UNREADABLE)
+        # A lead can wait for minutes until its first change. Once something of it was written, it is done to its end.
+        if not self.ledger.sent(self.ledger.plan(plan)) and (why := self.stop(begun=True)):
+            raise NotSent(why, again=why == SILENT or not self.approvals.spent(plan))       # what is put back gets its end from `stop`, like any other
         self.approvals.used(plan)
 
     def still(self, plan: int) -> str:
@@ -237,12 +240,12 @@ class Run:
                 getattr(found[part], check)()
                 if not self.store.confirm(service, c.at):
                     raise Interrupted(CHANGED)
-        if use == WRITE and self.reach != self.store.reach():       # a single plan is not asked again before its first change
+        if use == WRITE and self.reach != self.store.reach():       # so that nothing is read with what was opened for another account
             raise Interrupted(CHANGED)
         return RecoveryEngine(found["source"], found["destination"], self.ledger, channel=found.get("channel"), outreach=found.get("outreach"), **common)
 
-    def stop(self) -> str:
-        """Asked before each lead. It asks the database, so that a stop counts at once."""
+    def stop(self, begun: bool = False) -> str:
+        """Asked before each lead, and once more before its first change (`begun`). It asks the database, so that a stop counts at once."""
         self.setup.beat()
         answered = self.lease.renew() or self.lease.renew()        # the second time over a new connection
         if why := self.lease.stop():
@@ -250,23 +253,26 @@ class Run:
         if not answered:
             return SILENT
         try:
-            return self.why_not()
+            return self.unwanted() if begun else self.why_not()
         except (psycopg2.Error, DexraflowError) as e:
             if isinstance(e, DexraflowError) and e.code != "DX502":
                 raise
             return SILENT
 
     def why_not(self) -> str:
+        """Why no further lead is begun. That the worker is restarted, or that the record of the lock cannot be read, is nobody's wish, so it ends no lead that was begun."""
         if self.setup.ending.is_set():
             return ENDING
+        return self.unwanted() or (self.locked() if self.job["kind"] == APPLY else "")          # no other job writes
+
+    def unwanted(self) -> str:
+        """Did somebody want an end?"""
         if self.setup.guard and self.setup.guard():
             return HELD
         if self.store.paused():
             return PAUSE
         if self.reach is not None and self.reach != self.store.reach():
             return CHANGED
-        if self.job["kind"] == APPLY and (why := self.locked()):        # no other job writes
-            return why
         if self.job["kind"] == DETECT and not self.current():
             return "the policy was changed or switched off"
         return "" if self.store.still_allowed(self.job["by_person"], self.job["by_key"], NEEDS.get(self.job["kind"], "")) else "whoever started it was turned off, or lost the role for it"

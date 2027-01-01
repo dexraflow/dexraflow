@@ -1061,8 +1061,7 @@ class RecoveryEngine:
 
     def _replaced(self, plan: dict) -> Refused:
         """Somebody else has the plan now. Did this or an earlier run send anything for it?"""
-        sent = any(x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED for a in plan["body"]["actions"] for x in self.ledger.attempts(a["key"]))
-        return Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY, reason=WORKER_REPLACED if not sent else REPLACED_LATE)
+        return Refused(f"RP-{plan['id']} {REPLACED}", SEE_HISTORY, reason=WORKER_REPLACED if not self.ledger.sent(plan) else REPLACED_LATE)
 
     def _mark(self, plan: dict, token: str, key: str, *state: Any) -> None:
         if not self.ledger.set_recovery(key, *state, held=(plan["id"], token)):

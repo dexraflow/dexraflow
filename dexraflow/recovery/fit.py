@@ -17,8 +17,8 @@ from .engine import RecoveryEngine
 from .items import address_of
 from .model import AWAY, ENROLL, MESSAGE, OWNER, REPORTED_SUCCESS, TASK, UPDATE, Execution
 from .n8n import _READS, _WRITERS, _kind, _parameters, _writes, N8nEvidence
-from .policy import FieldRule, OnlyWhen, Policy, Ref, ValueProblem, checked
-from .reconcile import EMPTY, MISSING, OWNER_FIELD, RENAMED, Unresolved, _asked, _or_none, _ways, expected_of, needed_fields, subject_of, value_of
+from .policy import Condition, FieldRule, OnlyWhen, Policy, Ref, ValueProblem, checked
+from .reconcile import EMPTY, MISSING, OWNER_FIELD, RENAMED, SEVERAL, Unresolved, _asked, _or_none, _ways, expected_of, needed_fields, subject_of, value_of
 from .sources import EvidenceUnavailable
 
 FITS, WRONG, NOT_CHECKED, LOOK_AT = "fits", "wrong", "not checked", "look at"
@@ -148,13 +148,13 @@ def _refs(policy: Policy) -> dict[str, Ref]:
     return {r.text(): r for r in found if not r.may_be_empty or r.text() not in needed}
 
 
-def _conditions(policy: Policy) -> list[Ref]:
-    return [x.ref for k in policy.kinds() if (rule := policy.only_when_for(k)) for x in rule.all]
+def _conditions(policy: Policy) -> list[Condition]:
+    return [x for k in policy.kinds() if (rule := policy.only_when_for(k)) for x in rule.all]
 
 
 def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
-    refs = _refs(policy)
-    for ref in (refs | {r.text(): refs.get(r.text(), r) for r in _conditions(policy)}).values():
+    refs, conditions = _refs(policy), _conditions(policy)
+    for ref in (refs | {x.ref.text(): refs.get(x.ref.text(), x.ref) for x in conditions}).values():
         name, kinds, missing, renamed, empty, doubt = policy.sources[ref.source], [], [], [], 0, ""
         if name not in leads[0].known_steps:             # said already
             continue
@@ -168,6 +168,8 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
                 if e.gap == EMPTY:
                     empty += 1
                     doubt = doubt or ref.may_be_empty and _refused(_or_none, ref, policy, lead, ref.text(), [])
+                elif e.gap == SEVERAL and ref.text() not in refs and all(x.how == "filled" for x in conditions if x.ref == ref):
+                    kinds.append("a list or an object")
                 else:
                     where = f"{e}{_elsewhere({} if step.batch or not step.items else step.items[0], ref.path)}"
                     (renamed if ref.may_be_empty and e.gap == MISSING else missing).append(where)

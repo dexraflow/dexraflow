@@ -369,6 +369,13 @@ def test_a_value_of_a_rule_that_is_not_there(tmp_path):
     assert said(w, fit.WRONG) == ["source.teir is not in the output of 'Score lead'. Did you mean 'tier'?"]
 
 
+def test_a_rule_can_ask_whether_a_list_or_an_object_is_there(tmp_path):
+    w = rules.world(tmp_path, way="hot", item={"person": {"id": "1"}}, rule=rules.rule_of("{value: source.person, filled: true}"))
+    assert "source.person is there: a list or an object" in said(w, fit.FITS) and [s for s, _ in about(w, "only_when")] == [fit.FITS] and told(w)[0] == 0, told(w)[1]
+    w = rules.world(tmp_path, way="hot", item={"person": {"id": "1"}}, rule=rules.rule_of("{value: source.person, is: hot}"))
+    assert [x for x in said(w, fit.WRONG) if "source.person is not a single value" in x] and told(w)[0] == 1
+
+
 def test_an_empty_value_is_an_answer_when_the_rule_asks_for_it(tmp_path):
     w = rules.world(tmp_path, way="cold", item={"tier": ""}, rule=rules.rule_of("{value: source.tier, filled: true}"))
     assert [s for s, _ in about(w, "only_when")] == [fit.FITS] and told(w)[0] == 0, told(w)[1]

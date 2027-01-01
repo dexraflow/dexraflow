@@ -108,11 +108,15 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
   | *failed*, or approved and then closed or run out | a look finds it right, a newer plan takes its place, or somebody approves or rejects another plan with the same change after this one had ended |
   | *no longer fit*, and nobody had approved it | the same, or the policy does not cover the change any more, only looks (`read_only`) or is switched off, or an approver **puts it away**. That ends it as rejected, with a line in the audit log. It takes older plans along only when nobody had approved them either, and only for the changes for which it was listed itself. What somebody had approved, and what is uncertain, stays listed. A plan that had run out of its 24 hours, or that a newer one replaced, is not listed and cannot be put away |
 
-  What was said before does not count: when a policy has two names for a while, each makes a plan, and a no to the second one says nothing about a first one that is lost later. Nobody can take an *uncertain* plan off the list by hand. In three cases no new plan with its change comes, so nobody can decide about one either. Then the plan leaves the list only when a look finds all of its changes right, or when its values are removed after 90 days:
+  What was said before does not count: when a policy has two names for a while, each makes a plan, and a no to the second one says nothing about a first one that is lost later. Nobody can take an *uncertain* plan off the list by hand. In these cases no new plan with its change comes, so nobody can decide about one either. Then the plan leaves the list only when a look finds all of its changes right, or when its values are removed after 90 days:
 
+  - when what was lost is something new: a task, a lead for a lemlist campaign or a Slack message. Dexraflow never proposes to make it a second time. When it is there, or a person makes the task by hand, the next look finds it,
+  - when the attempts that the policy allows (`max_attempts`) are used up,
   - after the database was [put back](#after-the-database-was-put-back): what began before that is not repaired any more,
   - when the rule for the change was taken out of the policy: no look asks about that change until the rule is back,
-  - when a person set the value to something else on purpose: no look will find it right, and Dexraflow does not write over it.
+  - when a person set the value to something else on purpose: no look will find it right, and Dexraflow does not write over it,
+  - when the policy was switched off or has another name now: only a look with the old name counts, also when one with the new name finds all right. Switch the old one on, look, and switch it off again,
+  - when n8n does not have the execution any more: no look can find anything. By itself n8n deletes old executions after some time, so look before that.
 
 - All tabs of a browser have one login. When somebody else signs in, a tab that still shows the first person does nothing more for them, and says so.
 - A session ends after an hour without a request, and after 12 hours at most. A page about a job asks by itself, and stops when nobody did anything there for 15 minutes. Signing out ends the session here, not at the login service.

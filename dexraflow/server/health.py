@@ -40,6 +40,31 @@ class Heartbeat:
                 log.warning("the heartbeat could not be written: %s", type(e).__name__)
 
 
+class Ending:
+    """Whether this program is to stop. A signal says so, in the middle of whatever the main thread does. `threading.Event` has a lock for that: when the thread
+    has just taken it to look or to wait, the signal waits for it for ever, and with it the program. So here is no lock, and who waits looks now and then."""
+
+    LOOK = 0.1
+
+    def __init__(self) -> None:
+        self._now = False
+
+    def set(self, *_: object) -> None:
+        self._now = True
+
+    def clear(self) -> None:
+        self._now = False
+
+    def is_set(self) -> bool:
+        return self._now
+
+    def wait(self, seconds: float = float("inf")) -> bool:
+        until = time.monotonic() + seconds
+        while not self._now and (left := until - time.monotonic()) > 0:
+            time.sleep(min(left, self.LOOK))
+        return self._now
+
+
 def _listens(port: int) -> str:
     """Asked on the address where it listens, and on this computer when that is every address."""
     at = os.environ.get("DEXRAFLOW_LISTEN") or "127.0.0.1"

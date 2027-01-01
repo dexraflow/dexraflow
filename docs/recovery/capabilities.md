@@ -16,6 +16,8 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
 | Repair some properties when another is empty or was changed | Works in simulation | Only where the policy says so for that property: [the words](README.md#each-field-by-itself). What is left out is not written later |
 | Tell for which leads a step is due | Works in simulation | Only by the rule in the policy, which has to be kept the same as the one in n8n: [`only_when`](README.md#a-step-that-is-done-only-for-some-leads). All lines have to hold, there is no "or" |
+| Put the lead's name into the title of the follow-up task, and give it a due date | Works in simulation | [Fixed texts and values, no templates](README.md#the-follow-up-task). Due in whole days of 24 hours: no time of day, time zone or weekend. The due date is not read back |
+| Know a follow-up task under another title | Works in simulation | By the id in n8n's record, or by Dexraflow's own line. Without them another task is only shown to you |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
@@ -49,7 +51,7 @@ tried):
 | Operation | Supported when | Otherwise |
 |---|---|---|
 | Set contact properties | HubSpot shows them missing and unchanged since the execution started. A property can be left out when the policy says so | Conflict or unknown |
-| Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
+| Assign an owner | The contact has none, and the policy's table, or its `otherwise`, names an active owner | Left alone |
 | Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
 | Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and no write to a CRM before it is open, and the contact is right or put right first | Left to a person |
 | Send a Slack message | n8n provably did not send it, the channel has no such message, no write to a CRM before it is open, and the contact is right or put right first | Left to a person |

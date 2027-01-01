@@ -53,6 +53,9 @@ All notable changes to this project are recorded here. The format follows
   - a message in Slack that only has the policy's words and a name, a company or a deal is not taken as proof any more: it can be about another lead of the same company. A person has to look,
     unless it has Dexraflow's id for this lead, or n8n kept Slack's. With the lead's own email address in `about` nothing changes
   - a step that did not run is not said to have failed to finish: the workflow may have gone another way
+  - a follow-up task that n8n made under another title is found by the id in n8n's record. Before, the lead stayed open, and its Slack message and lemlist enrollment with it
+  - another task on the contact, made after the execution began, is no longer passed over in silence: the plan says "please check". When one comes after the plan was made, `apply` writes nothing.
+    **This holds for plans that are approved already, too**
 
 ### Added
 
@@ -82,6 +85,9 @@ All notable changes to this project are recorded here. The format follows
   the follow-up task, the lemlist enrollment, the owner and the properties. When the workflow failed before its IF node, the missing step can now be proposed, and the plan shows the rule with the values of the lead.
   A lead for whom it is not due gets the new answer `NOT_DUE` ("not due"): exit code 0, no alert, no plan. When the rule and the workflow do not agree, or a value is not clear, a person has to look.
   A policy and a plan without it keep their digest. [How it works](docs/recovery/README.md#a-step-that-is-done-only-for-some-leads)
+- More ways to describe a team's handoff in a recovery policy (experimental, tested with simulated services): `subject_parts` makes the title of the follow-up task from fixed texts and values of the lead,
+  `due_in_days` gives it a due date, `otherwise` names the owner for a value that no route names, and a path can have a field name with single spaces, such as `lead.First name`.
+  The plan shows each of them, and they are a part of what is approved. A policy and a plan without them keep their digest. [How it works](docs/recovery/README.md#the-follow-up-task)
 - `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
   its approvals. Tested with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy

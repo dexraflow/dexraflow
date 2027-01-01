@@ -127,8 +127,8 @@ dexraflow recovery validate policy.yaml
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
 | `outcome.step` | The n8n node that should have written the properties |
 | `outcome.required_fields` | Each property, its source (`expected_from`) or a fixed `value`, and optionally `type`, `min`, `max`, `one_of`, `when_empty`, `when_changed`, `when_filled`. [What the last three mean](#each-field-by-itself) |
-| `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes` |
-| `outcome.task` | The node, and the task's fixed `subject` and `body` |
+| `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes`, and optionally `otherwise`. [An owner for all other values](#an-owner-for-all-other-values) |
+| `outcome.task` | The node, the task's `subject` or `subject_parts`, and optionally its fixed `body` and `due_in_days`. [The follow-up task](#the-follow-up-task) |
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
 | `only_when` | Optional, for each of these and for the properties: the leads that it is done for. [How it works](#a-step-that-is-done-only-for-some-leads) |
@@ -183,6 +183,63 @@ What you can count on:
 - **When the plan is done, the contact counts as finished for this execution and this policy.** What was left out is not written later, when the source has a value. A property that you add to the policy afterwards is not written either. The plan says so.
 
 It was tested with simulated services only, not with a real account.
+
+### The follow-up task
+
+Many teams have the lead's name in the title of the task, and a due date:
+
+```yaml
+  task:
+    step: Create follow-up task
+    subject_parts:
+      - {text: "Follow up with"}
+      - {from: lead.First name}
+    body: Qualified lead. Reply within one business day.
+    due_in_days: 1
+```
+
+| Words | Meaning |
+|---|---|
+| `subject` | The same title for every lead |
+| `subject_parts` | In place of `subject`: 1 to 10 parts, in this order. `text` is fixed, in quotes. `from` is a value from `sources`. There is one space between two parts, and none before a text that begins with a sign such as `:` or `)`. No templates |
+| `when_empty: leave_out` | Next to `from`: the title is made without this part when the value is empty. The plan names it. Without these words an empty value is "not known", and no task is proposed |
+| `due_in_days` | 0 to 365. The task is due so many times 24 hours after Dexraflow makes it. Without it, and with 0, it is due at once |
+
+The plan shows the whole title and when the task is due. Both are a part of what you approve.
+
+**How Dexraflow finds the task that n8n made.** One of these is enough:
+
+- n8n's record has the id that HubSpot gave the task, and the contact has a task with this id. Its title can be another one, also one that somebody changed later.
+- The contact has a task with the title from the policy, made after the execution began. Capitals, more than one space and the kind of apostrophe make no difference.
+- The task has Dexraflow's own line in its note. So it is found again after a lost answer, on a later day and under another title.
+
+When n8n's record has an id and the contact has no such task, a person has to look: somebody may have deleted it.
+
+**Another task on the contact.** Somebody may have made a task by hand, in other words. Dexraflow cannot know whether it is for the same work. It says so: `please check: the contact has 1 other task from after this execution began, with another title`. Look at the contact before you approve. When such a task comes after the plan was made, `apply` writes nothing and you plan again.
+
+What `due_in_days` does not do:
+
+- It counts from the moment of the write, not from when the lead came in, and not from your approval.
+- It knows no time of day, no time zone, no weekend and no holiday. A task made on Friday with `due_in_days: 1` is due on Saturday.
+- Dexraflow reads back that the task is there. It does not compare the due date, and does not correct that of a task that exists.
+
+### An owner for all other values
+
+```yaml
+  owner:
+    step: Assign owner
+    route_by: lead.region
+    routes: {emea: "101", amer: "102"}
+    otherwise: "103"
+```
+
+`otherwise` is the owner for a value that no route names. The plan then says so, with the value: `no route in the policy names 'apac', so this is the owner for all other values`. It is not used when the value is empty or missing, or when it differs from a route only in capitals or spaces, such as `EMEA`: that stays "not known". A route with the name `default` is not this. It is only for leads whose value is the word "default". Use `otherwise` only when your workflow does the same.
+
+### Names of fields with spaces
+
+A form can have a field called "First name". Write it as it is: `lead.First name`. Each space has to be a single one, between two words. Besides letters from a to z, digits, `_`, `-` and these spaces nothing is allowed: a field such as "What is your budget?" needs another name in n8n first, for example with a Set node.
+
+All of this was tested with simulated services only, not with a real account.
 
 ### A step that is done only for some leads
 

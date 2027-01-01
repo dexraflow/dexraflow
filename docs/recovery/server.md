@@ -168,7 +168,7 @@ curl -X POST https://api.example.com/v1/executions/events \
 | An API key | in the console, or `dexraflow-server key-off 1 3`. Its job ends before the next lead |
 | A customer | `dexraflow-server pause 1`. A batch ends after the lead it is at, and goes on after `resume` |
 | Writes to one account | `dexraflow-server forbid 1 hubspot 12345678`, or disconnect it. A batch ends after the lead it is at |
-| Approving what one asked for oneself | `dexraflow-server four-eyes 1 on` |
+| Approving what one asked for oneself | `dexraflow-server four-eyes 1 on`. It also covers the plan that a look makes in place of one that was closed, but not when the policy has another name by then |
 | A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. When it ends with an error, run it again until it ends without one. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
 What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.

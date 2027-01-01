@@ -9,7 +9,7 @@ pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
-from server_world import ServerWorld  # noqa: E402
+from server_world import Person, ServerWorld  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
@@ -393,6 +393,26 @@ def test_the_slower_of_two_leaves_the_plans_of_the_newer_version_alone(w, monkey
     assert r.status_code in (200, 201), r.text
     assert [f"RP-{p['id']}" for p in c.approvals()] == [again[1]] and {t for t, _ in cancellations(c)} == {first}
     assert c.apply(again[1])["leads"][0]["status"] == "recovered"
+
+
+def test_whoever_asked_for_a_closed_plan_cannot_approve_the_one_that_takes_its_place(w):
+    """Otherwise a new version of the policy, with any other words, would let them approve what they asked for."""
+    c = w.ready()
+    w.work()
+    w.admin.four_eyes(c.tenant, True)
+    both, second = (Person(w, c.tenant, name, ("viewer", "operator", "approver")) for name in ("Bo Both", "Pat Pretend"))
+    c.gtm.batch(1, fails=(1,))
+    ask = lambda who: c.job(who, "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"})["result"]["approve_with"]      # noqa: E731
+    assert both.approve(ask(both)).json()["reason"] == "own_plan"
+    for n in (1, 2):                                        # also when that one is closed again
+        assert c.admin.call("POST", "/v1/policies", {"text": other(c, n)}).status_code == 201
+        w.work()
+        (new,) = waits(c)
+        assert both.approve(new).json()["reason"] == "own_plan"
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c, 3)}).status_code == 201
+    w.pg.sql("update jobs set not_before = clock_timestamp() + interval '1 hour' where kind = 'detect'")       # this time a person is faster than the look
+    new = ask(second)                                       # now it is this person's, and nobody is left out for good
+    assert second.approve(new).json()["reason"] == "own_plan" and both.approve(new).status_code == 200
 
 
 def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):

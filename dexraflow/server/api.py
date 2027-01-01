@@ -361,9 +361,20 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX602", "The Idempotency-Key is missing, or is not 8 to 200 visible characters", fix="Send a new one for each new request, and the same one when you try again.", reason="key_missing")
         return key
 
-    def same_login(desk: Desk, person: int | None) -> bool:
+    def same_login(desk: Desk, person: int) -> bool:
         """Is this the caller, also under an earlier number? Somebody who was turned off and added again is a new person here."""
-        return person is not None and bool(desk.store._rows("select 1 from people a join people b on a.issuer = b.issuer and a.subject = b.subject where a.id=? and b.id=?", (person, desk.caller.person)))
+        return bool(desk.store._rows("select 1 from people a join people b on a.issuer = b.issuer and a.subject = b.subject where a.id=? and b.id=?", (person, desk.caller.person)))
+
+    def askers(ledger: Any, plans: list[dict]) -> set[int]:
+        """Who asked for these plans. One that a look made in place of a closed one is still theirs who asked for that: otherwise a new version of the policy would let them approve the same change."""
+        by = lambda p: person_in(ledger.people(p["id"]).get("planned", ""))      # noqa: E731
+        out = {p["id"]: by(p) for p in plans}
+        closed = ledger.plans(L.INVALIDATED) if None in out.values() else []            # the newest first
+        for p in plans:
+            keys = {a["key"] for a in p["body"]["actions"]}
+            before = (n for q in closed if q["id"] < p["id"] and keys & {a["key"] for a in q["body"]["actions"]} and (n := by(q)) is not None)
+            out[p["id"]] = next(before, None) if out[p["id"]] is None else out[p["id"]]
+        return {n for n in out.values() if n is not None}
 
     def there(desk: Desk, target: str) -> dict:
         try:
@@ -440,8 +451,8 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX303", "The signature is not one of the key that is registered for you", fix="Ask an admin which key is registered.", reason="wrong_signature")
         ledger = desk.engine.ledger
         waiting = [found] if target.startswith("RP-") else [p for n in found["plans"] if (p := ledger.plan(n))["status"] == L.WAITING]
-        if desk.store._rows("select 1 from tenants where four_eyes") and any(same_login(desk, person_in(ledger.people(p["id"]).get("planned", ""))) for p in waiting):
-            raise DexraflowError("DX303", "Whoever asked for a plan cannot approve it in this project", fix="Ask another approver.", reason="own_plan")
+        if desk.store._rows("select 1 from tenants where four_eyes") and any(same_login(desk, n) for n in askers(ledger, waiting)):
+            raise DexraflowError("DX303", "Whoever asked for a plan cannot approve it in this project, nor the one that Dexraflow made in its place", fix="Ask another approver.", reason="own_plan")
         if why := next((x for p in waiting if (x := fits(said, p, now))), ""):      # the worker would refuse it later
             raise DexraflowError("DX303", f"The signed approval does not count: {why}", fix="Check the clock of your computer, and approve again.", reason="approval_expired")
         if removed_lately(settings.journal.entries(who.tenant), said["approver"], parse_ts(said["from"])):       # the worker would not count it

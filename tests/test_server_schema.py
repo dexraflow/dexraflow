@@ -9,6 +9,7 @@ from pg_server import Server, owner_dsn  # noqa: E402
 
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.server import db  # noqa: E402
+from dexraflow.server.jobs import Jobs  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 ISSUER = "https://login.example.com"
@@ -21,12 +22,12 @@ def s():
     server.drop()
 
 
-def as_role(s, role, sql, args=(), tenant=None):
+def as_role(s, role, sql, args=(), tenant=None, version=str(db.SCHEMA)):
     c = psycopg2.connect(getattr(s, role))
     try:
         with c, c.cursor() as q:
             q.execute(f"set local search_path to {s.schema}")
-            q.execute("select set_config('dexraflow.tenant', %s, true)", (str(tenant or ""),))
+            q.execute("select set_config('dexraflow.tenant', %s, true), set_config('dexraflow.version', %s, true)", (str(tenant or ""), version))
             q.execute(sql, args)
             return q.fetchall() if q.description else q.rowcount
     finally:
@@ -78,6 +79,50 @@ def test_every_table_with_a_customer_has_a_wall(s):
             for sql in (f"select 1 from {table}", f"delete from {table}"):
                 with pytest.raises(psycopg2.errors.InsufficientPrivilege):
                     as_role(s, role, sql)
+
+
+def test_a_program_of_an_earlier_version_does_nothing_on_these_tables(s, monkeypatch):
+    """The first version never asked which version the tables have. A worker of it that somebody forgot to stop would take jobs and write, with approvals that do not name the server."""
+    s.sql("update dexraflow_meta set value = 'open' where key = 'signup'")
+    t, p = project(s)
+    s.sql("insert into api_keys (tenant, person, name, hash, expires_at) values (%s, %s, 'x', 'x', now() + interval '1 day')", (t, p))
+    jobs = Jobs(s.connect(t))
+    n = jobs.add("inspect", {})[0]["id"]
+    for role in ("api", "worker"):
+        for table in db.OWN:
+            for version in ("", "1", "3"):
+                try:
+                    assert as_role(s, role, f"select count(*) from {table}", (), t, version) == [(0,)], table
+                except psycopg2.errors.InsufficientPrivilege:         # not even this version may read it whole
+                    pass
+        assert as_role(s, role, "select 1 from tenants", (), t) == [(1,)]
+
+    class Before(db.Connection):                    # as the first version opened it
+        def _prepare(self):
+            super()._prepare()
+            with self._c.cursor() as q:
+                q.execute("reset dexraflow.version")
+    for role in ("api", "worker"):
+        old = Jobs(lambda: Before(getattr(s, role), t, s.schema))
+        with pytest.raises(DexraflowError, match="does not exist"):
+            old.add("inspect", {})
+        with pytest.raises(DexraflowError, match="does not exist"):
+            old.take(n, "a worker")
+    assert jobs.take(n, "a worker")
+
+
+def test_the_users_that_an_upgrade_needs_are_named(s, monkeypatch):
+    """Whoever ran the first version has two of them."""
+    s.sql("update dexraflow_meta set value = '1' where key = 'schema'")
+    monkeypatch.setattr(db, "USERS", (*db.USERS, "dexraflow_made_up"))
+    for run in (lambda: db.upgrade(s.owner, s.schema), lambda: db.install(s.owner, s.schema + "x")):
+        s.sql(f"create schema if not exists {s.schema}x")
+        try:
+            with pytest.raises(DexraflowError, match="no user dexraflow_made_up$") as e:
+                run()
+            assert "dexraflow-server users" in e.value.fix
+        finally:
+            s.sql(f"drop schema {s.schema}x")
 
 
 def test_no_function_is_open_to_everybody(s):

@@ -955,4 +955,4 @@ def test_the_programs_end_when_they_are_told_to(programs):
     p.wait(lambda: (p.folder / "last.beat").exists(), "last")
     for name in ("last", "api", "egress"):
         start = time.monotonic()
-        assert p.end(name) in (0, -signal.SIGTERM) and time.monotonic() - start < 10, name
+        assert p.end(name) == 0 and time.monotonic() - start < 10, name

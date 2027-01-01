@@ -455,7 +455,8 @@ def create(settings: Settings) -> FastAPI:
                     desk.store.note(who.label, "approved", target)
                 return show(desk, target)
         out = desk.service.approve(target, who.label, said["code"], proof, until)
-        desk.store.note(who.label, "approved", target)
+        if target.startswith("RP-") or out["approved"]:      # of a batch, every plan can have been refused
+            desk.store.note(who.label, "approved", target)
         return {**show(desk, target), **({"refused": out["refused"]} if out.get("refused") else {})}
 
     @app.post("/v1/recovery/plans/{target}/reject", tags=["recovery"])

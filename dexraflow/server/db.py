@@ -31,6 +31,7 @@ EGRESS, AUDIT = "dexraflow_egress", "dexraflow_audit"        # the way out, whic
 USERS = (API, WORKER, EGRESS, AUDIT)
 LOCK_SECONDS, STATEMENT_SECONDS, IDLE_SECONDS, CONNECT_SECONDS = 10, 30, 30, 10
 ME = "nullif(current_setting('dexraflow.tenant', true), '')::bigint"
+VERSION = f"current_setting('dexraflow.version', true) = '{SCHEMA}'"
 # Times are text, as in SQLite, and compared as text: that needs plain byte order, whatever language the database has.
 T = 'text collate "C"'
 OWN = ("tenants", "people", "api_keys", "policy_versions", "connections", "allowed_targets", "audit_log", "jobs", "recovery_operations", "recovery_plans", "recovery_attempts", "recovery_claims", "recovery_batches", "recovery_events", "pending_connections")
@@ -373,6 +374,7 @@ def install(dsn: str, schema: str = "public", environment: str = "local") -> Non
             q.execute("select to_regclass('dexraflow_meta')")
             if q.fetchone()[0]:
                 return _usable(q)
+            _users(q)
             q.execute(TABLES.replace("{schema}", _name(schema)))
             _own(q, [t for t in OWN if t != "pending_connections"])
             q.execute(GRANTS.replace("{schema}", _name(schema)))
@@ -390,6 +392,7 @@ def upgrade(dsn: str, schema: str = "public", environment: str = "local") -> boo
             q.execute(f"set local search_path to {_name(schema)}")
             q.execute("select value from dexraflow_meta where key = 'schema' for update")
             if (now := int(q.fetchone()[0])) == 1:
+                _users(q)
                 _second(q, schema, environment)
             else:
                 _usable(q)
@@ -404,11 +407,25 @@ def _own(q: Any, tables: list[str]) -> None:
         q.execute(f"alter table {table} enable row level security; create policy own on {table} using ({column} = {ME}) with check ({column} = {ME})")
 
 
+def _only_this_version(q: Any) -> None:
+    """The first version of the server never asks which version the tables have. One that somebody forgot to stop would work on after an upgrade, and apply
+    what this one refuses. So the walls let through only a connection that says for which version it was made. (No protection against somebody with the password: they can say it too.)"""
+    for table in OWN:
+        q.execute(f"create policy version on {table} as restrictive to {API}, {WORKER} using ({VERSION}) with check ({VERSION})")
+
+
+def _users(q: Any) -> None:
+    q.execute("select rolname from pg_roles where rolname = any(%s)", (list(USERS),))
+    if missing := sorted(set(USERS) - {r[0] for r in q.fetchall()}):
+        raise DexraflowError("DX102", f"The database has no user {', '.join(missing)}", "The first version of the server had only two users.", "Make the four users of the server: dexraflow-server users. Then run this again.")
+
+
 def _second(q: Any, schema: str, environment: str) -> None:
     if environment not in ("local", "test", "production"):
         raise DexraflowError("DX102", "The environment must be local, test or production")
     q.execute(SECOND.replace("{schema}", _name(schema)))
     _own(q, ["pending_connections"])
+    _only_this_version(q)
     q.execute(SECOND_GRANTS.replace("{schema}", _name(schema)))
     q.execute("update dexraflow_meta set value = '2' where key = 'schema'")
     q.execute("insert into dexraflow_meta values ('environment', %s), ('server', %s), ('signup', 'off'), ('signup_a_day', '20'), ('marker', '0'), ('hold', '')", (environment, str(uuid.uuid4())))
@@ -525,7 +542,7 @@ class Connection:
     def _prepare(self) -> None:
         self._c.autocommit = True               # transactions are begun and ended by name, below
         with self._c.cursor() as q:
-            q.execute(f"set search_path to {self._schema}, pg_temp; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
+            q.execute(f"set search_path to {self._schema}, pg_temp; set dexraflow.version to '{SCHEMA}'; set lock_timeout to '{LOCK_SECONDS}s'; set statement_timeout to '{STATEMENT_SECONDS}s'; "
                       f"set idle_in_transaction_session_timeout to '{IDLE_SECONDS}s'")       # a frozen worker must not lock its customer out
             q.execute("select current_setting('synchronous_commit') in ('off', 'local')")
             if q.fetchone()[0]:                 # a note about a write has to survive a crash

@@ -12,6 +12,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 if not os.environ.get("DEXRAFLOW_REQUIRE_BROWSER"):
     pytest.importorskip("playwright")
+import browser_evidence  # noqa: E402
 from batch_world import contact, lead  # noqa: E402
 from console_world import Served  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
@@ -74,6 +75,7 @@ class Tab:
         self.page.on("pageerror", lambda e: self.said.append(f"error in the page: {e}"))
         self.page.on("dialog", lambda d: (self.said.append(f"dialog: {d.message}"), d.dismiss()))
         self.page.on("request", lambda r: self.sent.append(r))
+        browser_evidence.watch(self)
 
     def open(self, where=""):
         """The page, when it has its answer."""
@@ -117,20 +119,13 @@ class Tab:
 
 
 @pytest.fixture
-def tab(browser, w):
+def tab(browser, w, request, tmp_path):
     """Give a browser to somebody. At the end of the test each is looked through."""
-    made = []
-
-    def new(who=None, **more):
-        made.append(Tab(browser, w, who, **more))
-        return made[-1]
-    yield new
-    try:
-        for t in made:
-            t.good()
-    finally:
-        for t in made:
-            t.context.close()
+    with browser_evidence.closed(request.node.nodeid, tmp_path) as made:
+        def new(who=None, **more):
+            made.append(Tab(browser, w, who, **more))
+            return made[-1]
+        yield new
 
 
 def words(place):
@@ -238,6 +233,23 @@ def test_a_project_of_ones_own(tab, w, c, how):
     t.press("Create the project")
     expect(t.page.locator("#who")).to_contain_text("Made-up project")
     assert got == [{"name": "Made-up project", **({"invite": "a-made-up-code"} if how == "invite" else {})}]
+
+
+def test_a_new_project_leads_to_its_connections_at_once(tab, w, c):
+    """Not by way of the overview, which asks a dozen things one after the other: on a slow computer the button did nothing for five seconds and more."""
+    t = tab(c.admin)
+    session(t, may_create="open")
+    t.page.route("**/v1/recovery/**", lambda route: None)       # these are never answered
+
+    def made(route):
+        t.page.unroute("**/v1/session")                         # from here on it is the real one, who has a project
+        route.fulfill(status=201, json={"customer": c.tenant, "name": "Made-up customer", "person": c.admin.id})
+    t.page.route("**/v1/projects", made)
+    t.open().get_by_label("Name of the project").fill("Made-up customer")
+    t.press("Create the project")
+    expect(t.page.get_by_role("heading", name="Connections", level=1)).to_be_visible()
+    expect(t.page.get_by_role("status")).to_have_text("The project is there.")
+    assert t.page.url.endswith("/console/#connections") and not t.asked("GET", "/v1/recovery")
 
 
 # ------------------------------------------------------------ the review

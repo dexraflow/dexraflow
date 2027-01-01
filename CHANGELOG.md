@@ -53,7 +53,8 @@ All notable changes to this project are recorded here. The format follows
   - a journal and a list of approvers in S3, daily work with a copy of the audit log, commands to forget a contact and to remove a customer, and a restore after which nothing old counts
   - [the fifteen security requirements](docs/recovery/security.md), each with its tests and with what is still to show
   - [a lock on writing](docs/recovery/server.md#the-lock-on-writing): a server for customers writes to none of their services until a record says that all fifteen were shown on that very server. Finding and planning work without it. New: `DEXRAFLOW_QUALIFICATION` and `dexraflow-server qualification`
-  Whoever runs the server from the main branch has to run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line.
+  Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
+  ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

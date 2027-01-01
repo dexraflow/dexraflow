@@ -341,8 +341,13 @@ def api(port: int, local: bool) -> int:
     settings.server = guard.start()             # last: a mix of the parts of two servers does not start
     _says(settings.record, settings.server)
     # Who sent a request is read by Dexraflow itself (`web.sender`), from `proxies`: uvicorn would believe every program on this computer. Its own log goes through the filter above.
-    uvicorn.run(Named(create(settings), where.hosts, where.url, where.api, where.api_hosts), host=where.at, port=port, access_log=False, server_header=False, proxy_headers=False, http="h11", ws="none", log_config=None,
-                limit_concurrency=MOST_CONNECTIONS, timeout_keep_alive=KEEP_ALIVE if where.proxies else KEEP_ALIVE_HERE, timeout_graceful_shutdown=LAST_REQUESTS)
+    # When the last answers are out, uvicorn sends itself the signal that ended it once more. Unhandled that would be exit code 143, which looks like a program that broke off.
+    before = signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    try:
+        uvicorn.run(Named(create(settings), where.hosts, where.url, where.api, where.api_hosts), host=where.at, port=port, access_log=False, server_header=False, proxy_headers=False, http="h11", ws="none", log_config=None,
+                    limit_concurrency=MOST_CONNECTIONS, timeout_keep_alive=KEEP_ALIVE if where.proxies else KEEP_ALIVE_HERE, timeout_graceful_shutdown=LAST_REQUESTS)
+    finally:
+        signal.signal(signal.SIGTERM, before)
     return 0
 
 

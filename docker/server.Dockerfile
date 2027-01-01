@@ -1,6 +1,7 @@
 # One image for all programs of the server: the API, the worker, the way out, and the commands of the staff. In development.
 #   docker build -f docker/server.Dockerfile -t dexraflow-server .
-#   docker run --rm --read-only --tmpfs /work --cap-drop ALL dexraflow-server --help
+#   docker run --rm --read-only --tmpfs /work:rw,noexec,nosuid,size=16m,uid=10001,gid=10001,mode=700 --cap-drop ALL dexraflow-server --help
+# (Without uid= the folder in memory belongs to root, and the programs cannot write there.) docker/test-server.sh starts all of it, as a cloud would.
 # It holds no setting and no key: whoever starts it gives those. It writes in /work only, so the rest can be read-only.
 # There is no HEALTHCHECK on purpose: each program has its own question, `python -m dexraflow.server.health api|worker|egress`,
 # and Amazon's container service ignores one that is written here.

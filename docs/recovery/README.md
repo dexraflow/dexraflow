@@ -815,7 +815,7 @@ Fixed rules, no AI. Every write needs an approval, whatever the class.
 | Class | Evidence | Can be recovered | Look again first | A person must decide |
 |---|---|---|---|---|
 | Temporary API failure | 5xx, or never sent | yes | yes | no |
-| Rate limiting | 429 | yes | no | no |
+| Rate limiting | 429, or n8n's own sentence for it when it dropped the number | yes | no | no |
 | Timeout or lost answer | timeout, reset, 408, 504, crash | when proven missing | yes | for a task or a message |
 | Expired or invalid credentials | 401 | yes, with Dexraflow's key | no | no |
 | Insufficient permissions | 403 | yes, with Dexraflow's key | no | no |

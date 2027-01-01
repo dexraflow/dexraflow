@@ -108,7 +108,7 @@ def _or_none(ref: Ref, policy: Policy, execution: Execution, field: str, left: l
     step that ended well can have nothing. After a failure before it the value may exist, so it stays "not known"."""
     try:
         value = value_of(ref, policy, execution)
-        if not ref.may_be_empty or str(value).strip():
+        if not ref.may_be_empty or _letters(str(value)):
             return value
         why, gap = f"{ref.text()} is empty", EMPTY
     except Unresolved as e:
@@ -157,6 +157,8 @@ def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[s
         if not task.parts:
             return {"subject": task.subject, "body": task.body, **due}
         found = [(r, _or_none(r, policy, execution, r.text(), left)) for r in task.parts]
+        if blank := next((r for r, value in found if value is not None and not _letters(str(value))), None):
+            raise Unresolved(f"{blank.text()} is empty")
         subject = _sentence([(" ".join(normalize(value, "string").split()), bool(r.fixed)) for r, value in found if value is not None])
         if not subject:
             raise Unresolved("no part of the task's subject has a value")
@@ -186,6 +188,8 @@ def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[s
         raw = normalize(value_of(policy.owner.ref, policy, execution), "string")
         if policy.owner.routes:
             routes = dict(policy.owner.routes)
+            if not _letters(raw):
+                raise Unresolved(f"{policy.owner.ref.text()} is empty")
             if raw not in routes and not policy.owner.otherwise:
                 raise Unresolved(f"the routing table has no owner for the value of {policy.owner.ref.text()}")
             if raw not in routes and any(_equals(raw, x) is None for x in routes):

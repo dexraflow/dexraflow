@@ -420,6 +420,112 @@ def test_whoever_asked_for_a_closed_plan_cannot_approve_the_one_that_takes_its_p
     assert second.approve(new).json()["reason"] == "own_plan" and both.approve(new).status_code == 200
 
 
+@pytest.mark.parametrize("then", ["put away", "expired"])
+def test_a_closed_plan_still_says_who_asked_however_it_ended_since(w, then):
+    """Bo asks, a new version closes it, and the look makes another one in its place. Then Bo puts the first one away, and approves their own change."""
+    c = w.ready()
+    w.work()
+    w.admin.four_eyes(c.tenant, True)
+    both = Person(w, c.tenant, "Bo Both", ("viewer", "operator", "approver"))
+    c.gtm.batch(1, fails=(1,))
+    first = c.job(both, "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"})["result"]["approve_with"]
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    w.work()
+    (new,) = waits(c)
+    if then == "put away":
+        assert reject(both, first)[0] == 200
+    else:
+        w.pg.sql("update recovery_plans set status='expired' where id=%s", (int(first[3:]),))
+    assert both.approve(new).json()["reason"] == "own_plan" and c.approver.approve(new).status_code == 200
+
+
+def test_a_rejection_that_broke_off_is_no_new_proposal_when_the_same_text_is_stored_again(w, fails):
+    """It was noted in the journal, and then the database failed. That note was taken for one of a new version, the plan was closed, and the next look proposed the same again."""
+    c = w.ready()
+    w.work()
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    fails("update recovery_plans set status")
+    assert reject(c.approver, first)[0] == 503 and lines(w, "rejected") == [first] and len(cancellations(c)) == 1
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
+    w.work()
+    assert waits(c) == [first] and len(c.ledger().plans()) == 1
+    assert reject(c.approver, first)[0] == 200 and [p["status"] for p in c.ledger().plans()] == ["rejected"]
+    w.pg.sql("update jobs set not_before = clock_timestamp() where kind = 'detect'")
+    w.work()
+    assert len(c.ledger().plans()) == 1
+
+
+def closed(c, n=1):
+    """A new version closes what waits."""
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c, n)}).status_code == 201
+
+
+@pytest.mark.parametrize("how", ["a new version", "switched off"])
+def test_a_proposal_that_nobody_approved_in_time_ends_as_that(w, how):
+    """It was over already. As a closed one it came back to the overview after a day."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    c.planned()
+    opens = lambda: (c.admin.call("GET", f"/v1/policies/{c.policy}").json()["open_plans"], c.admin.call("POST", "/v1/policies/check", {"text": other(c)}).json()["open_plans"])      # noqa: E731
+    c.gtm.now += timedelta(hours=23)
+    assert opens() == (1, 1)
+    c.gtm.now += timedelta(hours=1)
+    assert opens() == (0, 0)
+    if how == "a new version":
+        closed(c)
+    else:
+        assert c.admin.call("POST", f"/v1/policies/{c.policy}/disable").status_code == 200
+    (p,) = c.ledger().plans()
+    assert (p["status"], p["result"], p["approval"]) == ("expired", "nobody approved it within a day", None) and len(cancellations(c)) == 1       # nobody can approve it by turning the clock back
+    assert w.pg.sql("select recovery_state from recovery_operations group by 1") == [("NONE",)]
+    assert [x["settled"] for x in c.operator.call("GET", "/v1/recovery/plans").json()["plans"]] == [True]
+
+
+def test_a_closed_proposal_can_be_put_away(w):
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    closed(c)
+    w.work()
+    (second,) = waits(c)
+    assert c.operator.call("POST", f"/v1/recovery/plans/{first}/reject", {}).status_code == 403 and c.admin.call("POST", f"/v1/recovery/plans/{first}/reject", {}).status_code == 403
+    r = c.approver.call("POST", f"/v1/recovery/plans/{first}/reject", {"why": "done by hand"}, idempotency_key="put-it-away-1")
+    assert r.status_code == 200 and (r.json()["status"], r.json()["why"]) == ("rejected", "put away after it was closed: done by hand") and lines(w, "rejected") == [first]
+    assert c.approver.call("POST", f"/v1/recovery/plans/{first}/reject", {"why": "done by hand"}, idempotency_key="put-it-away-1").status_code == 200        # the answer was lost
+    assert reject(c.approver, first) == (409, "closed") and lines(w, "rejected") == [first]
+    assert w.pg.sql("select recovery_state from recovery_operations group by 1") == [("AWAITING_APPROVAL",)]      # of the newer plan
+    assert c.approver.approve(second).status_code == 200 and c.apply(second)["leads"][0]["status"] == "recovered"
+
+
+def test_the_closed_proposals_of_a_batch_are_put_away_together(w):
+    """And nothing else of it: one was approved, and one is still uncertain."""
+    c = w.ready()
+    c.gtm.batch(4, fails=(1, 2, 3, 4))
+    batch = c.planned()
+    one, two, *rest = sorted(p["id"] for p in c.ledger().plans())
+    assert c.approver.approve(f"RP-{one}").status_code == 200
+    w.pg.sql("update recovery_plans set status='unresolved' where id=%s", (two,))
+    closed(c)
+    assert reject(c.approver, batch)[0] == 200 and lines(w, "rejected") == [batch]
+    assert {p["id"]: p["status"] for p in c.ledger().plans()} == {one: "invalidated", two: "unresolved", **dict.fromkeys(rest, "rejected")}
+    assert reject(c.approver, batch) == (409, "closed")
+
+
+@pytest.mark.parametrize("status", ["invalidated", "unresolved", "failed", "recovered", "expired"])
+def test_what_was_approved_or_is_uncertain_cannot_be_put_away(w, status):
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    first = c.planned()
+    assert c.approver.approve(first).status_code == 200
+    w.pg.sql("update recovery_plans set status=%s", (status,))
+    assert reject(c.approver, first) == (409, "closed") and [p["status"] for p in c.ledger().plans()] == [status] and lines(w, "rejected") == []
+    w.pg.sql("update recovery_plans set approval=null")     # as after a restore
+    if status != "invalidated":
+        assert reject(c.approver, first) == (409, "closed") and [p["status"] for p in c.ledger().plans()] == [status]
+
+
 def test_a_policy_that_is_switched_off_is_a_decision_about_its_plans(w):
     c = w.ready()
     c.gtm.batch(1, fails=(1,))

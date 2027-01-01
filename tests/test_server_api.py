@@ -9,7 +9,7 @@ pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
-from server_world import ServerWorld  # noqa: E402
+from server_world import Person, ServerWorld  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
@@ -262,6 +262,11 @@ def lines(w, what):
     return [r[0] for r in w.pg.sql("select about from audit_log where what=%s order by id", (what,))]
 
 
+def reject(who, target, **headers):
+    r = who.call("POST", f"/v1/recovery/{'plans' if target.startswith('RP') else 'batches'}/{target}/reject", {}, **headers)
+    return r.status_code, r.json().get("reason")
+
+
 @pytest.fixture
 def fails(monkeypatch):
     """fails("words"): the database refuses the next statement that has these words, once."""
@@ -391,9 +396,64 @@ def test_an_approval_that_was_taken_back_has_its_line_also_when_the_worker_close
         assert c.approver.call("POST", path, {}).json()["reason"] == "closed" and lines(w, "rejected") == [target]
 
 
-def test_a_plan_that_is_over_is_not_noted_as_rejected(w):
+@pytest.mark.parametrize("leads", [1, 2])
+def test_a_plan_that_is_over_is_not_noted_as_rejected(w, leads):
+    """Every try is in the journal. The second one took the first for a cancellation that had counted, and said that a plan was rejected whose lead was written."""
     c = w.ready()
+    c.gtm.batch(leads, fails=range(1, leads + 1))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200 and {x["status"] for x in c.apply(target)["leads"]} == {"recovered"}
+    for key in ("the-same-one", "the-same-one", "another-one", "a-third-one"):
+        c.gtm.now += timedelta(seconds=5)
+        assert reject(c.approver, target, idempotency_key=key) == (409, "closed") and lines(w, "rejected") == []
+
+
+def test_only_who_took_an_approval_back_is_noted_when_the_worker_closed_the_plan(w, fails):
+    c = w.ready()
+    other = Person(w, c.tenant, "Jo Example", ("viewer", "approver"))
     c.gtm.batch(1, fails=(1,))
     target = c.planned()
-    assert c.approver.approve(target).status_code == 200 and c.apply(target)["leads"][0]["status"] == "recovered"
-    assert c.approver.call("POST", f"/v1/recovery/plans/{target}/reject", {}).json()["reason"] == "closed" and lines(w, "rejected") == []
+    assert c.approver.approve(target).status_code == 200
+    fails("insert into audit_log")
+    assert reject(c.approver, target)[0] == 503
+    c.apply(target)
+    assert [p["status"] for p in c.ledger().plans()] == ["invalidated"]
+    for who, there in ((other, []), (other, []), (c.approver, [(f"{c.approver.name} [p{c.approver.id}]", target)])):
+        c.gtm.now += timedelta(seconds=5)
+        assert reject(who, target) == (409, "closed") and w.pg.sql("select who, about from audit_log where what='rejected'") == there
+
+
+@pytest.mark.parametrize("closed_by", ["the API", "the worker"])
+def test_a_plan_of_a_rejected_batch_gets_no_line_of_its_own(w, fails, closed_by):
+    c = w.ready()
+    c.gtm.batch(2, fails=(1, 2))
+    target = c.planned()
+    assert c.approver.approve(target).status_code == 200
+    if closed_by == "the worker":
+        fails("update recovery_plans set status")
+    assert reject(c.approver, target)[0] == (503 if closed_by == "the worker" else 200) and lines(w, "rejected") == [target]
+    if closed_by == "the worker":
+        c.apply(target)
+    assert {p["status"] for p in c.ledger().plans()} == {"invalidated" if closed_by == "the worker" else "cancelled"}
+    for _ in range(2):
+        assert reject(c.approver, "RP-1001") == (409, "closed") and lines(w, "rejected") == [target]
+
+
+def test_a_cancellation_that_stopped_the_worker_has_its_line_too(w, fails):
+    """It came while the plan was being applied, and its line failed. The plan then ends as failed, and not as one that does not fit any more."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,))
+    target, ask, said = c.planned(), c.gtm.hubspot.answer, []
+    assert c.approver.approve(target).status_code == 200
+
+    def answer(*a):
+        if not said and c.ledger().plans()[0]["status"] == "applying":
+            fails("insert into audit_log")
+            said.append(reject(c.approver, target, idempotency_key="while-it-runs"))
+        return ask(*a)
+    c.gtm.hubspot.answer = answer
+    c.apply(target)
+    assert said[0][0] == 503 and [p["status"] for p in c.ledger().plans()] == ["failed"] and not c.gtm.hubspot.writes and lines(w, "rejected") == []
+    for _ in range(2):
+        c.gtm.now += timedelta(seconds=5)
+        assert reject(c.approver, target) == (409, "closed") and lines(w, "rejected") == [target]

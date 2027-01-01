@@ -193,7 +193,7 @@ const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look a
 /** A server for customers writes nothing until its security requirements were shown. Then nobody has to approve, and nothing here may ask for it. */
 const writesNothing = (...more) => h("div", {class: "box look"}, h("h2", null, "This server writes nothing yet"), p("Dexraflow looks for failed executions and makes plans here. It does not write to any service, and it takes no approval. Whoever runs this server switches that on, after its security requirements were shown."), ...more);
 const RAN_OUT = () => ["The approval ran out before it was applied, so nothing was written. ", link("look", "Ask for a new plan"), "."];
-const CLOSED = () => ["It was closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), "."];
+const CLOSED = () => ["It was closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), ". When nobody had approved it and nothing has to be done, an approver can put it away there."];
 const badge = ([name, tone]) => h("span", {class: "badge " + tone}, name);
 const stands = (x) => badge(STANDS[x] || [x, ""]);
 const counted = (rows) => { const n = {}; for (const x of rows) n[x] = (n[x] || 0) + 1; return n; };
@@ -293,7 +293,7 @@ async function overview() {
       table("Plans that are approved", ["Plan or batch", "Approved", "Counts"], x.map(([to, y]) => [link("recovery/" + to), many(y.length, "plan"), ["until ", time(y.map((z) => z.expires_at).sort()[0])]])))),
     section("Needs a person", !needs.size && !not.length && !further && p("Nothing."),
       some([...needs.values()].map((y) => [[link("recovery/" + (y[0].batch || y[0].id)), y[0].batch && `, ${many(y.length, "plan")}`, y[0].batch && !y[1] && [": ", link("recovery/" + y[0].id)]], stands(standing(y[0])), ({expired: RAN_OUT, invalidated: CLOSED}[standing(y[0])] || (() => FOR_A_PERSON[y[0].status]))()]),
-        (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x), note("When it was corrected since, it leaves this list after the next look at its execution. ", may("operator") && link("look", "Look at an execution"))]),
+        (x) => [table("Plans that need a person", ["Plan", "Stands at", "What to do"], x), note("When it was corrected since, it leaves this list after the next look at its execution, if the policy still covers that change. ", may("operator") && link("look", "Look at an execution"))]),
       further && p("There are more. ", link("recovery", "See all plans")),
       some(not, (x) => list(x.map((c) => [link("connections", SERVICES[c.service] || c.service), " was not opened with its key yet. Check the connection."])))),
     section("The last look of each policy", policies.length ? policies.map(lastLook) : p("There is no policy yet. ", may("admin") ? link("policies/" + NEW, "Store one") : "An admin stores one.")),
@@ -409,7 +409,7 @@ function onePolicy(x) {
   const it = may("admin") && textOf(x.name, x);
   return [it && it.version !== x.version && meanwhile(x, it), h("div", null, facts([["Stands at", x.enabled ? badge(["switched on", "good"]) : badge(["switched off", ""])], ["Version", String(x.version)], ["Open plans", String(x.open_plans)], ["Digest", code12(x.digest)]])),
     may("admin") && x.enabled && button("Switch it off", async () => {
-      if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again, and the overview does not list their leads: note down which of them still need somebody.")], "Switch it off") === null) return;
+      if (await sure(`Switch ${x.name} off?`, [p("Dexraflow stops looking for failed executions of this workflow. Its proposals that were closed before, and that nobody had approved, leave the overview."), x.open_plans > 0 && p(h("b", null, `${many(x.open_plans, "open plan")} will be closed.`), " They cannot be opened again, and the overview does not list their leads: note down which of them still need somebody.")], "Switch it off") === null) return;
       const done = await post(`/v1/policies/${encodeURIComponent(x.name)}/disable`), [, before] = (await ask("/v1/policies/" + encodeURIComponent(x.name))).versions;
       if (before && before.version === it.version) it.version = done.version;        // it was this person who switched it off, and no colleague stored a version just before
       await route();
@@ -467,7 +467,7 @@ function editPolicy(it, before) {
     const other = !before || said.name !== before.name;
     if (await sure(other ? `Store ${said.name}?` : `Store a new version of ${said.name}?`, [p("From then on Dexraflow looks for failed executions of this workflow. With ", code("mode: read_only"), " it only says what it finds, and otherwise it proposes plans. It writes nothing without an approval."),
       hidden(mine).length > 0 && p(h("b", null, "It holds characters that do not show. Look at them first.")),
-      said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again. The next look proposes anew what failed in the last 24 hours and nobody decided about. The rest stands on the overview under \"Needs a person\", until somebody asks for a new plan.")], "Store it") === null) return;
+      said.open_plans > 0 && p(h("b", null, `This closes ${many(said.open_plans, "open plan")}`), " that the version before led to. They cannot be opened again. The next look proposes anew what failed in the last 24 hours and nobody decided about. The rest stands on the overview under \"Needs a person\" as far as this version covers it, until somebody asks for a new plan or puts it away.")], "Store it") === null) return;
     const done = await store(mine, said.name), stored = {version: done.version, base: mine, sent: null}, there = texts.get(done.name);
     if (texts.get(key) !== it) throw new Gone();            // somebody else signed in
     if (done.name === key) Object.assign(it, stored);
@@ -512,21 +512,26 @@ function howToApprove(target, view, plans, policy, fourEyes, writes) {
     p(`Code of exactly ${plans === 1 ? "this plan" : `these ${plans} plans`}: `, code12(view.code), ". The command works it out by itself. With another code, something has changed since you opened this page."));
 }
 
+/** Closed before anybody approved it, and not put away yet. */
+const unseen = (x) => x.status === "invalidated" && !x.approval;
 function decide(target, plans, writes) {
   const now = counted(plans.filter((x) => !overdue(x)).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0, go = writes ? ready : 0;
   if (go || sent) out.push(may("operator") ? button(go ? "Apply what was approved" : "Look what became of it", async () => {
     if (go && await sure(`Apply ${target}?`, [p(`This writes the changes of ${many(ready, "approved plan")}. Right before each one everything is read again, and any difference stops it.`)], "Apply") === null) return;
     jobPage(await post(`/v1/recovery/${target.startsWith("RP") ? "plans" : "batches"}/${target}/apply`));
   }, "main") : only("operator", "apply it"));
-  if (wait || ready || sent) out.push(may("approver") ? button(wait ? "Reject" : ready ? "Cancel the approval" : "Close it as uncertain", async () => {
-    const why = await sure(`${wait ? "Reject" : ready ? "Cancel" : "Close"} ${target}?`, [p("Nothing more of it is written, and it cannot be opened again."),
-      sent > 0 && p(h("b", null, `${many(sent, "plan was", "plans were")} sent and never verified.`), " Look at the services first. It stays noted as uncertain, because nobody knows whether it was written.")], wait ? "Reject" : ready ? "Cancel it" : "Close it", "Why (others see it)");
+  const away = plans.filter(unseen).length, close = async (title, inside, name) => {
+    const why = await sure(title, inside, name, "Why (others see it)");
     if (why === null) return;
     const said = await post(`/v1/recovery/${target.startsWith("RP") ? "plans" : "batches"}/${target}/reject`, {why});
     if (said.kind) return jobPage(said);
     await route();
     say(`${target} is closed.`);
-  }, "danger") : only("approver", "reject it"));
+  };
+  if (wait || ready || sent) out.push(may("approver") ? button(wait ? "Reject" : ready ? "Cancel the approval" : "Close it as uncertain", () => close(`${wait ? "Reject" : ready ? "Cancel" : "Close"} ${target}?`, [p("Nothing more of it is written, and it cannot be opened again."), away > 0 && p(`${many(away, "plan")} of it that nobody approved ${away === 1 ? "was" : "were"} closed before. ${away === 1 ? "It is" : "They are"} put away too.`),
+      sent > 0 && p(h("b", null, `${many(sent, "plan was", "plans were")} sent and never verified.`), " Look at the services first. It stays noted as uncertain, because nobody knows whether it was written.")], wait ? "Reject" : ready ? "Cancel it" : "Close it"), "danger") : only("approver", "reject it"));
+  else if (away) out.push(may("approver") ? button("Put it away", () => close(`Put ${target} away?`, [p(`It was closed before anybody approved it, so nothing of ${away === 1 ? "it" : `these ${away} plans`} was written. It leaves "Needs a person", and is noted as rejected. Dexraflow proposes the same again only when somebody asks for it.`),
+    p("An older plan whose end nobody knows stays listed.")], "Put it away")) : only("approver", "put it away"));
   return out.length ? h("div", {class: "row"}, out) : null;
 }
 

@@ -34,8 +34,8 @@ def _file() -> Path:
     return Path(os.environ.get("DEXRAFLOW_LOGIN_FILE") or Path.home() / ".config" / "dexraflow" / "login.json")
 
 
-def _save(what: dict) -> None:
-    file = _file()
+def _save(what: dict, name: str = "") -> None:
+    file = _file().with_name(name) if name else _file()
     file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     new = file.with_suffix(".new")
     new.unlink(missing_ok=True)
@@ -60,6 +60,27 @@ def _secure(url: str) -> str:
     if p.scheme != "https" and not (p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1", "::1")):
         raise DexraflowError("DX102", "A login needs an https:// address")
     return url
+
+
+KNOWN = "servers.json"                  # next to the login. A logout leaves it: otherwise that would be all it takes to be sent to another server
+
+
+def _same_server(address: str, who: dict) -> None:
+    """An approval is signed for exactly one server: its number and environment are remembered at the first login. An address behind which
+    another one answers all at once is a mistake, or somebody in between."""
+    mine, file = [str(who.get("server", "")), str(who.get("environment", ""))], _file().with_name(KNOWN)
+    if not approval.SERVER.fullmatch(mine[0]) or mine[1] not in approval.ENVIRONMENTS:
+        raise DexraflowError("DX601", "The server does not say which one it is", fix="Ask whoever runs it for a newer version.")
+    try:
+        known = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        before = known.get(address, mine)
+    except (OSError, ValueError, AttributeError) as e:
+        raise DexraflowError("DX102", f"{file} cannot be read", "It says which servers you logged in to.", "Look at it, or remove it and log in again.") from e
+    if before != mine:
+        raise DexraflowError("DX601", f"Another server answers at {urlsplit(address).hostname} than at your first login", "Nothing was signed.",
+                             fix=f"Ask whoever runs it whether that is right. If it is, remove {file} and log in again.", reason="other_server")
+    if address not in known:
+        _save({**known, address: mine}, KNOWN)
 
 
 def login(server: str, out: Out = print, session: Any = None, sleep: Callable[[float], None] = time.sleep) -> int:
@@ -95,6 +116,7 @@ def login(server: str, out: Out = print, session: Any = None, sleep: Callable[[f
         elif said.get("access_token"):
             token = hide(said["access_token"])
             who = Dexraflow(server, token=token, session=session).me()
+            _same_server(server, who)
             _save({"server": server, "token": token, "until": int(time.time() + int(said.get("expires_in", 600))), "customer": who["customer"], "person": who["person"]})
             out(f"Logged in as {text(who['name'])}, with the roles {', '.join(who['roles']) or 'none'}.")
             return 0
@@ -199,17 +221,19 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         me = _said(client.me())
         if "customer" in found and [me.get("customer"), me.get("person")] != [found["customer"], found["person"]]:       # the same person can approve for two customers
             raise DexraflowError("DX601", "The server names another customer or approver than at your login", "Nothing was signed.", fix="Log in again. If it was not you who changed something, tell whoever runs the server.")
+        _same_server(found["server"], me)
     else:
         me = _said(client.me())
     target = target.strip().upper()
     try:
-        customer, person, called = int(me["customer"]), text(me["person"]), str(me["name"])
+        customer, person, called, where = int(me["customer"]), text(me["person"]), str(me["name"]), (str(me["server"]), str(me["environment"]))
         lines, waiting, code = _looked_at(client, target)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
         raise DexraflowError("DX601", f"The server sent something that cannot be read ({type(e).__name__})", fix="Update Dexraflow, or ask whoever runs the server.") from e
     out("\n".join(lines))
     if waiting:
         out(f"  for customer {customer}, as approver {person}")
+        out(f"  at the {text(where[1])} server {text(where[0])}")
     if not waiting:
         raise DexraflowError("DX303", f"Nothing of {target} waits for a decision", reason="not_waiting")
     minutes = max(1, min(minutes, *(p["body"]["approval_expiry_minutes"] for p in waiting)))
@@ -217,7 +241,7 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
     if ask(f"Approve exactly this, as {called}, for {minutes} minutes? Type {target} to approve, anything else to stop: ").strip().upper() != target:
         out("Not approved. Nothing changed.")
         return 1
-    signed = approval.statement(customer, target, code, str(me["person"]), now(), minutes)
+    signed = approval.statement(*where, customer, target, code, str(me["person"]), now(), minutes)
     client.recovery.approve(target, signed, approval.sign(signed, _signing_key(key)))
     out(ui.verdict(f"{target} is approved by {text(me['name'])} for {minutes} minutes.", ui.GOOD))
     out("Nothing has been written yet. An operator starts it, and the server's worker checks your signature again before each write.")

@@ -43,6 +43,15 @@ All notable changes to this project are recorded here. The format follows
   line does not use it. Tested on a real PostgreSQL with simulated services, and with 10 made-up leads on test accounts.
 - A server around the recovery engine (in development, [how to start one](docs/recovery/server.md)): an API, a worker, approvals that are signed on the approver's computer, encrypted keys, and a guarded
   way out. With it come `dexraflow.client`, a Python SDK, and `dexraflow login`, `logout` and `recovery approve --remote`. Tested with simulated services, and with 10 made-up leads on test accounts. Not ready for real customers.
+- The parts that server needs to run for others (in development, tested with simulated services only, never in a cloud):
+  - a login in the browser at your own login service, projects of one's own with an invite, and API keys that people make and turn off themselves
+  - a [console](docs/recovery/server.md#the-console) to connect tools, write policies and look at plans. Nobody can approve in it: an approver signs on their own computer, as before
+  - a login at HubSpot in place of a private app's token, renewed by the worker. Not tried at the real HubSpot
+  - customers' keys locked by the key service of AWS (`pip install "dexraflow[server,aws]"`), and an exchange of the worker's key
+  - a way out for the API too, health checks, and a description of one image for all parts
+  - a journal and a list of approvers in S3, daily work with a copy of the audit log, commands to forget a contact and to remove a customer, and a restore after which nothing old counts
+  - [the fifteen security requirements](docs/recovery/security.md), each with its tests and with what is still to show
+  Whoever runs the server from the main branch has to run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

@@ -365,7 +365,7 @@ def row(c, plan):
 def test_s15_an_approval_that_is_only_written_into_the_database(approved):
     c, target, plan = approved
     p, made_up = row(c, plan)
-    for proof in (None, {}, {"statement": "yes", "signature": "yes"}, {"statement": approval.statement(c.tenant, plan, p["digest"], f"p{c.approver.id}", c.world.now(), 30), "signature": "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"}):
+    for proof in (None, {}, {"statement": "yes", "signature": "yes"}, {"statement": approval.statement(*c.world.identity, c.tenant, plan, p["digest"], f"p{c.approver.id}", c.world.now(), 30), "signature": "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"}):
         put(c, plan, {**made_up, **({"proof": proof} if proof is not None else {})})
         force(c, plan)
         assert refused(c, plan)["status"] == "invalidated"
@@ -673,7 +673,7 @@ def test_s14_nothing_of_a_test_server_counts_on_another_one(tmp_path):
         b.close()
 
 
-@pytest.mark.parametrize("settings", [{}, {"DEXRAFLOW_ENVIRONMENT": "test"}, {"DEXRAFLOW_ENVIRONMENT": "production", "DEXRAFLOW_TEST_ACCOUNTS": "hubspot:1"}, {"DEXRAFLOW_ENVIRONMENT": "prod"}])
+@pytest.mark.parametrize("settings", [{}, {"DEXRAFLOW_ENVIRONMENT": "test"}, {"DEXRAFLOW_ENVIRONMENT": "production", "DEXRAFLOW_TEST_ACCOUNTS": "hubspot:1"}, {"DEXRAFLOW_ENVIRONMENT": "prod"}, {"DEXRAFLOW_ENVIRONMENT": "local"}])
 def test_s14_a_server_that_does_not_know_which_one_it_is_does_not_start(monkeypatch, settings):
     from dexraflow.server.run import _only
     for name in ("DEXRAFLOW_ENVIRONMENT", "DEXRAFLOW_TEST_ACCOUNTS"):

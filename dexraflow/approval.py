@@ -1,7 +1,8 @@
 """What an approver signs, on their own computer, and how a signature is checked.
 
-The text names the customer, the plan or batch, its full code, who approves, and until when. The code is worked out from the
-plan that was shown, so a server cannot show one plan and have another one signed. The signature is an ordinary one of
+The text names the server and its environment, the customer, the plan or batch, its full code, who approves, and until when. The code is worked out from the
+plan that was shown, so a server cannot show one plan and have another one signed. What was signed for a test server is worth
+nothing at one for customers, also when both count the same customers and plans. The signature is an ordinary one of
 OpenSSH (`ssh-keygen -Y sign`), made with a key whose secret half never leaves that computer.
 """
 from __future__ import annotations
@@ -16,13 +17,14 @@ from .errors import DexraflowError
 from .util import parse_ts
 
 NAMESPACE = "dexraflow-approval"
-FIRST, FIELDS = "Dexraflow approval, version 1", ("customer", "target", "code", "decision", "approver", "from", "until")
+FIRST, FIELDS = "Dexraflow approval, version 2", ("server", "environment", "customer", "target", "code", "decision", "approver", "from", "until")
 KEY = re.compile(r"(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com|ssh-rsa) ([A-Za-z0-9+/]{40,2000}={0,2})(?: [^\r\n]*)?")
 LONGEST = timedelta(hours=24)
+SERVER, ENVIRONMENTS = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"), ("local", "test", "production")
 
 
-def statement(customer: int, target: str, code: str, approver: str, now: datetime, minutes: float) -> str:
-    values = (str(customer), target, code, "approve", approver, now.isoformat(), (now + timedelta(minutes=minutes)).isoformat())
+def statement(server: str, environment: str, customer: int, target: str, code: str, approver: str, now: datetime, minutes: float) -> str:
+    values = (server, environment, str(customer), target, code, "approve", approver, now.isoformat(), (now + timedelta(minutes=minutes)).isoformat())
     return "\n".join([FIRST, *(f"{k}: {v}" for k, v in zip(FIELDS, values))]) + "\n"
 
 
@@ -31,7 +33,7 @@ def read(text: str) -> dict[str, str]:
     lines = text.split("\n")
     if len(text) < 1000 and len(lines) == len(FIELDS) + 2 and lines[0] == FIRST and lines[-1] == "":
         out = {k: line[len(k) + 2:] for k, line in zip(FIELDS, lines[1:]) if line.startswith(f"{k}: ")}
-        if (len(out) == len(FIELDS) and re.fullmatch(r"[1-9]\d{0,17}", out["customer"]) and re.fullmatch(r"R[PB]-[1-9]\d{0,17}", out["target"]) and re.fullmatch(r"[0-9a-f]{64}", out["code"])
+        if (len(out) == len(FIELDS) and SERVER.fullmatch(out["server"]) and out["environment"] in ENVIRONMENTS and re.fullmatch(r"[1-9]\d{0,17}", out["customer"]) and re.fullmatch(r"R[PB]-[1-9]\d{0,17}", out["target"]) and re.fullmatch(r"[0-9a-f]{64}", out["code"])
                 and out["decision"] == "approve" and re.fullmatch(r"p[1-9]\d{0,17}", out["approver"])):
             try:
                 if timedelta(0) < parse_ts(out["until"]) - parse_ts(out["from"]) <= LONGEST:

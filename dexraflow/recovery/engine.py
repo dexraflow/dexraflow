@@ -114,10 +114,10 @@ WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE = "worker_replace
 # With these three, something was written, or may have been. With all others this command wrote nothing. An earlier one may have, when the plan
 # had ended or was interrupted before: CLOSED, PLAN_CHANGED, PURGED and NOT_WAITING. The history says so
 REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED = "worker_replaced_after_a_write", "policy_changed_while_applying", "interrupted_before"
-POLICY_ELSEWHERE = "policy_elsewhere"
+POLICY_ELSEWHERE, TOO_OLD = "policy_elsewhere", "too_old"
 REASONS = (PURGED, PLAN_CHANGED, READ_ONLY, NOT_WAITING, WRONG_CODE, PLAN_EXPIRED, DECIDED, POLICY_UNREADABLE, POLICY_CHANGED, NOT_APPROVED, CLOSED,
            OTHER_ACCOUNT, NOT_CONFIRMED, RECORD_CHANGED, WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE,
-           REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED, POLICY_ELSEWHERE)
+           REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED, POLICY_ELSEWHERE, TOO_OLD)
 
 
 class Refused(DexraflowError):
@@ -132,7 +132,8 @@ class RecoveryEngine:
                  clock: Callable[[], datetime] = utcnow, sleep: Callable[[float], None] = time.sleep, channel: MessageDestination | None = None,
                  outreach: OutreachDestination | None = None, policy_store: policies.PolicyFiles | None = None,
                  genuine: Callable[[dict], str] | None = None, together: Callable[[list[Callable[[], Any]]], None] | None = None,
-                 spent: Callable[[int], bool] | None = None, still: Callable[[int], str] | None = None):
+                 spent: Callable[[int], bool] | None = None, still: Callable[[int], str] | None = None,
+                 start: Callable[[Policy], tuple[datetime | None, datetime | None]] | None = None):
         """`genuine` looks at an approved plan before it is applied, and again right before each write. It says why the
         approval does not count, or "" when it does. Any other answer, or an error, writes nothing and leaves the approval as
         it is. It is for a worker that must not trust the database alone. Without it, the approval in the ledger is enough.
@@ -142,9 +143,14 @@ class RecoveryEngine:
 
         `still` is asked in the last moment, after everything was noted: why the approval of this plan does not count any more, or "".
 
+        `start` gives two moments for a policy, or None for each: when the newest of its accounts was connected, and when the ledger was last put
+        back to an earlier state. What began before either is not proposed, because nobody here knows what was done about it. Before the second one it
+        is not carried out either, and nobody whom HubSpot already knew then is added to a campaign: what says that they were in it before may be lost.
+
         `together` sends the questions of one look at the same time (`together.at_once`). Without it they go out one after the other."""
         self.source, self.destination, self.ledger, self.clock, self.sleep, self.channel = source, destination, ledger, clock, sleep, channel
         self.outreach, self.policy_store, self.genuine, self.together, self.spent, self.still = outreach, policy_store or policies.PolicyFiles(), genuine, together, spent, still
+        self.start = start
         self._account_ok = False
         self.listed: set[str] = set()                # the executions that the last `detect` found in the list
         self.unfinished = 0                          # how many executions the last `detect` left out because they had not ended
@@ -296,12 +302,12 @@ class RecoveryEngine:
     def _in_order(executions: list[Execution]) -> list[Execution]:
         return sorted(executions, key=lambda e: (e.started_at is None, e.started_at.timestamp() if e.started_at else 0, e.id.zfill(20)))
 
-    def inspect(self, policy: Policy, execution_id: str, item: str = "") -> Reconciliation:
+    def inspect(self, policy: Policy, execution_id: str, item: str = "", approved: bool = False) -> Reconciliation:
         """What succeeded, what did not, and what HubSpot, lemlist and Slack show. Writes only to the local ledger.
-        `item` names one lead of a batch."""
-        return self.examine(policy, self.lead(policy, self.evidence(execution_id), item))
+        `item` names one lead of a batch. `approved`: it is for a plan that a person approved, so a key that was exchanged since does not end it."""
+        return self.examine(policy, self.lead(policy, self.evidence(execution_id), item), approved)
 
-    def examine(self, policy: Policy, execution: Execution) -> Reconciliation:
+    def examine(self, policy: Policy, execution: Execution, approved: bool = False) -> Reconciliation:
         self._check_account()
         for kind in HELD:
             if kind in policy.kinds():
@@ -312,7 +318,8 @@ class RecoveryEngine:
             if f.kind in HELD:                  # those before it are decided by now
                 hold(result)
             if f.verification == INCOMPLETE and f.recoverable:
-                stop = self._already_tried(f, policy, execution)
+                old = self._too_old(policy, execution, result.object_id, f.kind, approved)
+                stop = (UNKNOWN, old, c.UNSUPPORTED) if old else self._already_tried(f, policy, execution)
                 if stop is None:
                     newer = newer or self._newer(policy, execution)
                     stop = newer if newer[0] else self._enrolled_before(f, policy, execution, result.object_id) if f.kind == ENROLL else None
@@ -442,6 +449,22 @@ class RecoveryEngine:
         if self.ledger.used_up(tried) >= policy.max_attempts:
             return UNKNOWN, f"the policy allows {policy.max_attempts} attempt(s), and they are used up", c.UNSUPPORTED
         return None
+
+    def _too_old(self, policy: Policy, execution: Execution, object_id: str | None, kind: str, approved: bool) -> str:
+        """Why this is from before the moments that `start` gives, or "". A retry counts by its first execution."""
+        connected, restored = self.start(policy) if self.start else (None, None)
+        for at, what in ((restored, "Dexraflow's records were put back to an earlier state"), (None if approved else connected, "the account was connected")):
+            if at and (not execution.root_known or execution.baseline is None or execution.baseline < at):
+                return f"the execution began before {what} ({at:%Y-%m-%d %H:%M %Z}), so Dexraflow cannot know what was done about it since. A person has to look"
+        if restored and kind == ENROLL and object_id:
+            try:
+                found = self.destination.read(object_id, ["createdate"])
+                made = parse_ts(found.fields["createdate"].value or "") if found else None
+            except (DestinationError, ValueError, TypeError):
+                made = None
+            if made is None or made < restored:
+                return f"nothing shows that the contact is newer than {restored:%Y-%m-%d %H:%M %Z}, so this lead may have been in the campaign before. A person has to look"
+        return ""
 
     def _enrolled_before(self, f: Finding, policy: Policy, execution: Execution, object_id: str) -> tuple[str, str, str] | None:
         """Another run about the same person can have added the lead. If the lead is gone since, a person removed it."""
@@ -880,7 +903,7 @@ class RecoveryEngine:
             return plan, [], f"its policy cannot be read: {e}"
         if policy.digest != body["policy"]["digest"]:
             return plan, [], "its policy was changed"
-        fresh = self.inspect(policy, body["workflow"]["execution_id"], body["workflow"].get("item", ""))
+        fresh = self.inspect(policy, body["workflow"]["execution_id"], body["workflow"].get("item", ""), True)
         rows = [{"label": a["label"], "state": state, "why": why + self._words(a, fresh)} for a in body["actions"] for state, why in [self._compare(a, plan, fresh)]]
         return plan, rows, next((r["why"] for r in rows if r["state"] not in ("ready", "done")), "")
 
@@ -931,12 +954,15 @@ class RecoveryEngine:
                 except DestinationError as e:
                     raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._looked = self.clock()
-            fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""))
+            fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""), True)
             if self._kept is not None:
                 self._looked = min(self._looked, self._read_at)        # the list can be some seconds old, from the lead before
             if self.ledger.plan(plan_id)["status"] != L.APPROVED:       # this command was suspended, and another one went on
                 raise self._replaced(plan)
             there = set()
+            if why := next((x for a in plan["body"]["actions"] if (x := self._too_old(policy, fresh.execution, fresh.object_id, a["kind"], True))), ""):
+                self._close(plan, L.INVALIDATED, why, NONE)
+                raise Refused(f"RP-{plan_id} is too old: {why}", "This command wrote nothing.", reason=TOO_OLD)
             for a in plan["body"]["actions"]:
                 state, why = self._compare(a, plan, fresh)
                 if state == "done":

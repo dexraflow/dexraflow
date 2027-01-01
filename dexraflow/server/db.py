@@ -189,7 +189,9 @@ create policy api_is_no_worker on recovery_events as restrictive for insert to {
 SECOND = f"""
 alter table tenants add column company bigint, add column repairs_from timestamptz;      -- company: two customers with the same number may share an n8n. repairs_from: set by a restore, nothing that began earlier is repaired
 alter table connections add column kind text not null default 'key' check (kind in ('key', 'oauth')), add column scopes text not null default '',
-  add column token_ends timestamptz, add column renewed_at timestamptz, add column broken text not null default '';      -- a renewed token does not touch created_at: it is still the same connection
+  add column token_ends timestamptz, add column renewed_at timestamptz, add column broken text not null default '',      -- a renewed token does not touch created_at: it is still the same connection
+  add column since timestamptz not null default clock_timestamp();      -- see `connected_since` below
+update connections set since = created_at;
 create table pending_connections (                                                       -- an account that somebody opened in the browser, until they looked at it and said yes
   service text not null check (service in ('hubspot')), account text not null, shown text not null, scopes text not null, sealed text not null,
   person bigint not null, session text not null, created_at timestamptz not null default clock_timestamp(), ends_at timestamptz not null,
@@ -224,6 +226,18 @@ begin
   return new;
 end $$;
 create trigger one_owner after insert or update on connections for each row execute function one_owner();
+-- Since when this customer has looked after this account here. What failed earlier is not repaired: nobody here knows what was done about it. A new key for the
+-- same account changes nothing. What waits for its confirmation while the account is somebody else's begins when they give it up. No user can write it.
+create function connected_since() returns trigger language plpgsql security definer set search_path = {{schema}}, pg_temp as $$
+begin
+  if tg_op = 'UPDATE' and (new.account <> old.account or old.broken = 'removed' and new.broken <> 'removed') then new.since := clock_timestamp(); end if;
+  if old.confirmed_at is not null and (tg_op = 'DELETE' or new.confirmed_at is null or new.account <> old.account) then
+    update connections c set since = clock_timestamp() where c.service = old.service and c.account = old.account and c.tenant <> old.tenant and c.confirmed_at is null;
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end $$;
+create trigger since_when before update or delete on connections for each row execute function connected_since();      -- by its name after `not_confirmed_yet`
 -- Before anything is sent to an n8n server: does it belong to somebody else? Yes or no, and not to whom.
 create function taken(which text, whose text) returns boolean language sql security definer set search_path = {{schema}}, pg_temp as $$
   select exists (select 1 from connections c where c.service = which and c.account = whose and c.confirmed_at is not null and c.tenant <> {ME}
@@ -311,8 +325,9 @@ declare w pending_connections;
 begin
   delete from pending_connections p where p.tenant = {ME} and p.service = which and p.person = whose and p.session = in_session and p.ends_at > clock_timestamp() returning * into w;
   if w.account is null then return null; end if;
-  delete from connections c where c.tenant = {ME} and c.service = which;
-  insert into connections (tenant, service, address, account, sealed, by_whom, kind, scopes) values (w.tenant, w.service, w.account, w.account, w.sealed, name_of, 'oauth', w.scopes);
+  insert into connections (tenant, service, address, account, sealed, by_whom, kind, scopes) values (w.tenant, w.service, w.account, w.account, w.sealed, name_of, 'oauth', w.scopes)
+    on conflict (tenant, service) do update set address = excluded.address, account = excluded.account, sealed = excluded.sealed, by_whom = excluded.by_whom, kind = 'oauth', scopes = excluded.scopes,
+      created_at = clock_timestamp(), confirmed_at = null, token_ends = null, renewed_at = null, broken = '';
   return w.account;
 end $$;
 
@@ -338,6 +353,7 @@ grant execute on function session_open(text, text, text, text, integer), session
   key_new(bigint, text, text[], integer), key_seal(bigint, text), key_off(bigint), connection_take(text, bigint, text, text) to {API};
 grant select (kind, scopes, token_ends, renewed_at, broken), insert (kind, scopes), update (kind, scopes, token_ends, renewed_at, broken) on connections to {API};
 grant update (sealed, token_ends, renewed_at, broken), delete on connections to {WORKER};
+revoke insert (since), update (since) on connections from {API}, {WORKER};
 create policy only_removed on connections as restrictive for delete to {WORKER} using (broken = 'removed');      -- what a customer removed, after its login was withdrawn at HubSpot
 grant select (tenant, service, account, shown, scopes, person, session, created_at, ends_at), insert (service, account, shown, scopes, sealed, person, session, ends_at), delete on pending_connections to {API};
 grant select on audit_log, dexraflow_meta to {AUDIT};

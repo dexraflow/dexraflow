@@ -35,7 +35,7 @@ from ..recovery.engine import REASONS, RecoveryEngine
 from ..recovery.model import digest
 from ..recovery.service import RecoveryService, text
 from ..util import parse_ts, utcnow
-from .approvals import AHEAD, CANCELLED, Journal, fits, noted, removed_lately
+from .approvals import AHEAD, CANCELLED, DISCONNECTED, POLICY_OFF, Journal, fits, noted, removed_lately
 from .capabilities import HOSTED, LOCAL, RECOVERY, account_of, for_others, permitted
 from .auth import ADMIN, APPROVER, EVENTS, OPERATOR, VIEWER, Auth, Caller, Logins, NotAllowed, NotSignedIn, person_in
 from .db import Connection
@@ -68,6 +68,7 @@ class Settings:
     ready: Callable[[], str] = lambda: ""       # why nothing may be done at the moment, such as after a restore, or ""
     local: bool = False                 # one customer on their own computer: n8n may be at a private address
     only: frozenset[str] | None = None  # a test server takes these accounts and no others
+    server: tuple[str, str] = ("", "")  # its number and environment, as `db.about` says them. An approval names both
     a_minute: int = A_MINUTE
     sender_a_minute: int = SENDER       # of one sender without a login that is known, and of all of them together
     senders_a_minute: int = SENDERS
@@ -402,7 +403,7 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX602", "A plan is approved on your own computer, not in the browser", fix=f"Run: dexraflow recovery approve {target} --remote", reason="not_from_here")
         said = approval.read(what.statement)
         until = parse_ts(said["until"])
-        if said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
+        if (said["server"], said["environment"]) != settings.server or said["customer"] != str(who.tenant) or said["target"] != target or said["approver"] != f"p{who.person}":
             raise DexraflowError("DX303", "This was signed for something else, or by somebody else", fix="Approve with your own login and key.", reason="other_statement")
         if now >= until or parse_ts(said["from"]) > now + AHEAD:
             raise DexraflowError("DX303", "The signed approval is over, or begins later", fix="Check the clock of your computer, and approve again.", reason="approval_expired")
@@ -473,10 +474,8 @@ def create(settings: Settings) -> FastAPI:
     def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
         """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the
         database may be wrong about it, and somebody else can approve it in this moment."""
-        if target.startswith("RB-"):
-            settings.journal.add(CANCELLED, who.tenant, target=target, by=who.label)
-        for p in plans:
-            settings.journal.add(CANCELLED, who.tenant, target=f"RP-{p['id']}", plan=digest(p["body"]), by=who.label)
+        whole = [{"what": CANCELLED, "target": target, "by": who.label}] if target.startswith("RB-") else []
+        settings.journal.add_all(who.tenant, [*whole, *({"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": who.label} for p in plans)])
 
     def end(desk: Desk, plan: dict, why: str, cancel: bool) -> None:
         """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal."""
@@ -576,6 +575,9 @@ def create(settings: Settings) -> FastAPI:
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])
     def policy_off(desk: Admin, name: str) -> dict:
+        if not desk.store.policy(name):
+            raise DexraflowError("DX602", f"There is no policy {name}", reason="not_found")
+        settings.journal.add(POLICY_OFF, desk.caller.tenant, policy=name, by=desk.caller.label)
         found = desk.store.disable_policy(name, desk.caller.label)
         close_open(desk, name, "its policy was switched off")
         desk.store.note(desk.caller.label, "policy_off", name)
@@ -633,17 +635,19 @@ def create(settings: Settings) -> FastAPI:
     @app.delete("/v1/connections/{service}", tags=["setup"])
     def connection_off(desk: Admin, service: str) -> dict:
         """A key is gone at once. A login at HubSpot is not used any more from now on, and a job withdraws it there."""
+        if not any(x["service"] == service for x in desk.store.connections()):
+            raise not_there()
+        settings.journal.add(DISCONNECTED, desk.caller.tenant, service=service, by=desk.caller.label)      # first where a restore of the database does not take it back
         kind = desk.store.leave(service, desk.caller.label)
         if not kind:
             raise not_there()
-        desk.store.note(desk.caller.label, "disconnected", service)
         return {"service": service, "connected": False, **({"login": "Dexraflow does not use it any more, and is withdrawing it at HubSpot. Should HubSpot not answer, remove Dexraflow there under Connected apps."} if kind == "oauth" else {})}
 
     @app.get("/v1/me", tags=["setup"])
     def me(desk: Anyone) -> dict:
-        """Who this login or key is. An approver's computer needs both numbers for what it signs."""
+        """Who this login or key is, and at which server. An approver's computer needs all of it for what it signs."""
         c = desk.caller
-        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person}
+        return {"customer": c.tenant, "person": f"p{c.person}", "name": c.name, "roles": sorted(c.roles), "program": not c.is_person, "server": settings.server[0], "environment": settings.server[1]}
 
     @app.get("/v1/connectors/capabilities", tags=["setup"])
     def connectors(desk: Viewer) -> dict:

@@ -6,8 +6,8 @@ import json
 import secrets
 import threading
 import time
-from ipaddress import ip_network
 from types import SimpleNamespace
+from ipaddress import ip_network
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -373,8 +373,7 @@ def test_a_person_who_is_turned_off_or_loses_a_role_in_the_middle(w, c, b):
     assert b.call("POST", "/v1/policies/check-nothing/disable").status_code == 403 and b.call("GET", "/v1/session").json()["roles"] == ["viewer"]
     w.admin.turn_off(c.tenant, c.admin.id)
     assert b.call("GET", "/v1/me").status_code == 401
-    said = b.call("GET", "/v1/session").json()
-    assert said["signed_in"] and said["project"] is None and said["roles"] == []
+    assert b.call("GET", "/v1/session").json()["signed_in"] is False and not w.pg.sql("select 1 from browser_sessions")      # not even as somebody without a project
 
 
 def test_the_cookie_does_not_count_beside_another_login(w, c, b):
@@ -789,6 +788,7 @@ def test_the_api_starts_with_its_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "create", lambda settings: made.append(settings))
     monkeypatch.setattr(uvicorn, "run", lambda app, **k: how.update(k))
     monkeypatch.setattr(run, "_logs", lambda: None)
+    monkeypatch.setattr(run.Guard, "start", lambda self: ("made-up", "local"))
     assert run.api(8710, True) == 0
     s = made[0]
     assert (s.client_id, s.local, s.public_url, s.console, s.only, s.logins.clients) == ("cli", True, "http://localhost:8710", web.Console(CONSOLE, SECRET), None, {"cli", "another"})

@@ -218,6 +218,37 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
     assert not file.exists()
     with pytest.raises(DexraflowError):
         remote.saved()
+    with pytest.raises(DexraflowError):
+        remote.login("http://dexraflow.test")
+
+    # Later another server answers at the same address. A logout does not make this one forget which it was.
+    from dexraflow import approval
+    ours, theirs = w.identity, "00000000-0000-4000-8000-000000000000"
+    for other in ((theirs, ours[1]), (ours[0], "production"), ("", "")):
+        polls.clear()
+        w.settings.server = other
+        with pytest.raises(DexraflowError) as e:
+            remote.login(HERE, out=said.append, session=wire, sleep=slept.append)
+        assert e.value.code == "DX601" and not file.exists()
+    assert approval.SERVER.fullmatch(theirs)
+    polls.clear()
+    w.settings.server = ours
+    assert remote.login(HERE, out=said.append, session=wire, sleep=slept.append) == 0
+
+    # The same between the login and an approval.
+    monkeypatch.setattr(remote, "Dexraflow", lambda *a, **k: Dexraflow(HERE, token=c.approver.token(), session=Wire(w)))
+    c.gtm.batch(2, fails=(2,))
+    target = c.planned()
+    monkeypatch.setattr("dexraflow.approval.sign", lambda *a: pytest.fail("it signed"))
+    w.settings.server = (theirs, ours[1])
+    with pytest.raises(DexraflowError) as e:
+        remote.approve(target, str(c.approver.key), out=said.append, ask=lambda q: target, now=w.now)
+    assert e.value.reason == "other_server"
+
+
+def test_me_says_which_server_this_is(w, c):
+    me = c.approver.call("GET", "/v1/me").json()
+    assert (me["server"], me["environment"]) == w.identity and me["environment"] == "local"
 
 
 def test_the_lists_and_a_policy_from_python(w, c):

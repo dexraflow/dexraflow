@@ -184,13 +184,13 @@ def _covers(policy: Any, b: dict, a: dict) -> bool:
 
 
 def _lead(b: dict) -> tuple[str, ...]:
-    """As far as one policy goes: another one for the same workflow can call its own change the same."""
-    return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["policy"]["name"]
+    """As far as one policy goes: another one for the same workflow can call its own change the same. With the contact: another n8n with the same workflow has the same numbers of executions, for other leads."""
+    return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["record"]["account"], b["record"]["id"], b["policy"]["name"]
 
 
 def _names(b: dict, a: dict) -> list[Any]:
     """What a change is known by: its key, and, for a policy that got another name, which gives another key, exactly what it does for whom."""
-    return [a["key"], (*_lead(b)[:3], json.dumps([a["kind"], a.get("step"), a.get("expected")], sort_keys=True))]
+    return [a["key"], (*_lead(b)[:-1], json.dumps([a["kind"], a.get("step"), a.get("expected")], sort_keys=True))]
 
 
 def _joined(lines: list[str]) -> str:

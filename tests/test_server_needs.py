@@ -52,7 +52,7 @@ BODY = {}
 MOST = 20                                       # so many things can happen in one row, each an hour after the one before
 
 
-def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key=None, purged=False, also="", hours=None):
+def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key=None, purged=False, also="", hours=None, contact="1001", account="4242"):
     """`hours` says in which hour each thing happened to it. Without it everything about it came after everything about the plans before it."""
     (status, steps, why), (ops, *left) = HOW[how], ops.split(", not ")
     hours = dict(zip(steps, hours or range(4 * n - 3, 4 * n + 1)))
@@ -61,7 +61,7 @@ def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key
     given = {"at": at(hours[YES]), "expires_at": at(hours[OUT] if OUT in hours else MOST + 1)} if YES in hours else None
     last = max(x for step, x in hours.items() if step != OUT)
     actions = [{"key": f"{key or policy} {o}", "kind": KIND[o], "label": f"Change {o}", **({} if purged else {"step": o, "expected": {o: also}})} for o in ops]
-    body = {"workflow": {"id": workflow, "execution_id": execution, "item": item}, "policy": {"name": policy, "mode": "read_only" if how == LOOKS else ASKS}, "actions": actions,
+    body = {"workflow": {"id": workflow, "execution_id": execution, "item": item}, "record": {"account": account, "id": contact}, "policy": {"name": policy, "mode": "read_only" if how == LOOKS else ASKS}, "actions": actions,
             **({"purged": True} if purged else {"remaining": [{"label": f"Change {o}", "state": CONFLICTED if o == "a" else UNKNOWN, "why": "made up"} for o in [*left, "c"]]})}
     events = {"plan_created": (hours[MADE], {}), **({"plan_approved": (hours[YES], {})} if YES in hours else {}), **({"plan_invalidated": (hours[END], {})} if how in PUT else {}),
               **({f"plan_{status}": (last, {"listed": [a["key"] for a in actions]} if how == PUT_AWAY else {"listed": []} if how == UNSEEN else {})} if last not in (hours[MADE], hours.get(YES)) else {})}
@@ -235,6 +235,14 @@ def test_the_fields_of_a_closed_proposal_are_covered_one_by_one():
         assert needs([p], now=engine(fields=fields)) == listed, fields
 
 
+def test_the_same_execution_number_in_another_n8n_is_another_lead():
+    """The workflow was moved with its id, and the new n8n counts from the beginning. A no to the lead of number 7001 there, or what was in conflict for that one, is no word about the lead that was lost here."""
+    for old in NEEDS:
+        for new in (L.REJECTED, L.DONE, WAITS, "approved"):
+            assert 1 in needs([plan(1, old, "a"), plan(2, new, "a", key="other n8n", contact="1002")]), (old, new)
+            assert 1 in needs([plan(1, old, "a"), plan(2, new, "b, not a", key="other n8n", contact="1002")], changed=("one a",)), (old, new)
+
+
 @pytest.mark.parametrize("how", [LAPSED, "expired", LATE_CLOSED, REPLACED])
 def test_nothing_brings_a_proposal_back_that_nobody_approved_in_time(how):
     assert needs([plan(1, how, "a")]) == [] and needs([plan(1, L.FAILED, "a"), plan(2, how, "a")]) == [1]
@@ -261,6 +269,8 @@ OLD = plan(1, ONCE, "ab")
     (plan(2, L.REJECTED, "c"), [1]), (plan(2, L.REJECTED, "ab"), []),     # a no is one to what was asked
     (plan(2, L.DONE, "b, not a", "another"), [1]),
     (plan(2, L.REJECTED, "ab", item="2", key="other lead"), [1]), (plan(2, L.DONE, "ab", execution="7002", key="other lead"), [1]), (plan(2, L.DONE, "ab", workflow="v", key="other lead"), [1]),
+    (plan(2, L.REJECTED, "ab", "renamed"), []),
+    (plan(2, L.REJECTED, "ab", key="other n8n", contact="1002"), [1]), (plan(2, L.REJECTED, "ab", key="other account", account="4343"), [1]),        # the same numbers in another n8n, or the same contact number in another account
     (plan(2, L.DONE, "ab", purged=True), []),                            # what was removed still has its keys
 ])
 def test_what_belongs_to_the_same_lead(newer, listed):

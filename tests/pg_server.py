@@ -56,10 +56,10 @@ def as_user(dsn, role):
 class Server:
     """Tables of their own for one test."""
 
-    def __init__(self):
+    def __init__(self, environment="local"):
         self.schema, self.owner = "t" + uuid.uuid4().hex[:12], owner_dsn()
         self.sql(f"create schema {self.schema}")
-        db.install(self.owner, self.schema)
+        db.install(self.owner, self.schema, environment)
         self.api, self.worker, self.egress, self.audit = (as_user(self.owner, role) for role in db.USERS)
 
     def sql(self, sql, args=None):

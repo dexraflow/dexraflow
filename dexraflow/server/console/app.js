@@ -190,6 +190,8 @@ const LEFT = {decided: "a person decided about it before, so another plan is mad
 const SERVICES = {n8n: "n8n", hubspot: "HubSpot", lemlist: "lemlist", slack: "Slack"};
 const FOR_A_PERSON = {unresolved: "Nobody knows whether this was written. Look at the services yourself before anything else is done.", failed: "This was not written, or not all of it. Look at why, and correct it by hand or ask for a new plan.",
   applying: "This was sent, and is not verified yet. If no job works on it, apply it again: Dexraflow then only looks what became of it, or goes on."};
+/** A server for customers writes nothing until its security requirements were shown. Then nobody has to approve, and nothing here may ask for it. */
+const writesNothing = (...more) => h("div", {class: "box look"}, h("h2", null, "This server writes nothing yet"), p("Dexraflow looks for failed executions and makes plans here. It does not write to any service, and it takes no approval. Whoever runs this server switches that on, after its security requirements were shown."), ...more);
 const RAN_OUT = () => ["The approval ran out before it was applied, so nothing was written. ", link("look", "Ask for a new plan"), "."];
 const CLOSED = () => ["It was approved, and closed before it was applied. Open it to see why. When the leads are still not right, ", link("look", "ask for a new plan"), "."];
 const badge = ([name, tone]) => h("span", {class: "badge " + tone}, name);
@@ -255,6 +257,7 @@ function newProject() {
 }
 
 const onlyLooks = (mode) => Boolean(mode) && mode !== "approval_required";
+const OPEN = ["awaiting_approval", "approved", "applying"];
 const overdue = (x) => x.expired && ["awaiting_approval", "approved"].includes(x.status);        // the server notes that the time is over only when somebody tries
 const standing = (x) => overdue(x) ? "expired" : x.status;
 const until = (x) => onlyLooks(x.mode) ? "no, the policy only looks" : x.expired ? "the time is over" : x.expires_at ? ["until ", time(x.expires_at)] : "";
@@ -277,11 +280,12 @@ async function overview() {
   const approvers = Array.isArray(project.approvers) ? project.approvers.length : Number(project.approvers || 0), n = batches.batches.length + single.plans.length, not = connections.filter((c) => !c.confirmed);
   const begun = connections.some((c) => c.service === "n8n") && connections.some((c) => c.service === "hubspot") && policies.length;
   return [
+    !project.writes && writesNothing(),
     project.paused && h("div", {class: "box look"}, h("h2", null, "This project is paused"), p("Nothing is looked for and nothing is written until whoever runs this server ends the pause.")),
     !approvers && h("div", {class: "box look"}, h("h2", null, "This project has no approver yet"), p("Plans can be made, and nobody can approve them. Whoever runs this server adds an approver, with the key that the approver signs with. An admin cannot do it here, so that nobody who takes over an admin's login can approve.")),
     !begun && section("First steps", h("ol", {class: "steps"}, [["connections", "Connect n8n", connections.some((c) => c.service === "n8n")], ["connections", "Connect HubSpot", connections.some((c) => c.service === "hubspot")], ["policies/" + NEW, "Store a policy", policies.length]].map(([to, name, done]) => h("li", null, done ? [name, " ", badge(["done", "good"])] : link(to, name))))),
-    section("Waits for a decision", !n && p("Nothing waits."), some(batches.batches, () => batchRows(batches)), some(single.plans, () => planRows(single)), (batches.next || single.next) && p("There are more. ", link("recovery", "See all plans"))),
-    some(Object.entries(ready), (x) => section("Approved, and not applied yet", p(project.paused ? "Nothing is written while the project is paused." : may("operator") ? "Nothing is written until somebody applies it. Open it to do that." : "Nothing is written until an operator of this project applies it."),
+    section(project.writes ? "Waits for a decision" : "Proposed", !n && p(project.writes ? "Nothing waits." : "There is no open plan."), some(batches.batches, () => batchRows(batches)), some(single.plans, () => planRows(single)), (batches.next || single.next) && p("There are more. ", link("recovery", "See all plans"))),
+    some(Object.entries(ready), (x) => section("Approved, and not applied yet", p(!project.writes ? "Nothing of it is written, because this server writes nothing yet." : project.paused ? "Nothing is written while the project is paused." : may("operator") ? "Nothing is written until somebody applies it. Open it to do that." : "Nothing is written until an operator of this project applies it."),
       table("Plans that are approved", ["Plan or batch", "Approved", "Counts"], x.map(([to, y]) => [link("recovery/" + to), many(y.length, "plan"), ["until ", time(y.map((z) => z.expires_at).sort()[0])]])))),
     section("Needs a person", !needs.size && !not.length && !further && p("Nothing."),
       some([...needs.values()].map((y) => [[link("recovery/" + (y[0].batch || y[0].id)), y[0].batch && `, ${many(y.length, "plan")}`, y[0].batch && !y[1] && [": ", link("recovery/" + y[0].id)]], stands(standing(y[0])), ({expired: RAN_OUT, invalidated: CLOSED}[standing(y[0])] || (() => FOR_A_PERSON[y[0].status]))()]),
@@ -494,7 +498,8 @@ async function recovery(target) {
 }
 
 /** Why there is no button to approve, wherever somebody looks for one. */
-function howToApprove(target, view, plans, policy, fourEyes) {
+function howToApprove(target, view, plans, policy, fourEyes, writes) {
+  if (!writes) return writesNothing(p("The plan shows what would be written. There is nothing to approve."));
   if (onlyLooks(policy.mode)) return h("section", {class: "box"}, h("h2", null, "This cannot be approved"), p("The policy ", link("policies/" + policy.name, policy.name), " only looks. To have this corrected, an admin sets ", code("mode: approval_required"), " in it. Then ", link("look", "ask for a new plan"), "."));
   if (view.expired) return h("section", {class: "box"}, h("h2", null, "It is too late to approve this"), p("It waited longer than it may, and the values can have changed. ", link("look", "Ask for a new plan"), "."));
   return h("section", {class: "box wait"}, h("h2", null, "To approve this"), p("An approver of this project runs this command on their own computer", view.expires_at && [", until ", time(view.expires_at)], ":"), copied(`dexraflow recovery approve ${target} --remote`), fourEyes && p("In this project two people are needed: whoever asked for a plan cannot approve it."),
@@ -502,10 +507,10 @@ function howToApprove(target, view, plans, policy, fourEyes) {
     p(`Code of exactly ${plans === 1 ? "this plan" : `these ${plans} plans`}: `, code12(view.code), ". The command works it out by itself. With another code, something has changed since you opened this page."));
 }
 
-function decide(target, plans) {
-  const now = counted(plans.filter((x) => !overdue(x)).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0;
-  if (ready || sent) out.push(may("operator") ? button(ready ? "Apply what was approved" : "Look what became of it", async () => {
-    if (ready && await sure(`Apply ${target}?`, [p(`This writes the changes of ${many(ready, "approved plan")}. Right before each one everything is read again, and any difference stops it.`)], "Apply") === null) return;
+function decide(target, plans, writes) {
+  const now = counted(plans.filter((x) => !overdue(x)).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0, go = writes ? ready : 0;
+  if (go || sent) out.push(may("operator") ? button(go ? "Apply what was approved" : "Look what became of it", async () => {
+    if (go && await sure(`Apply ${target}?`, [p(`This writes the changes of ${many(ready, "approved plan")}. Right before each one everything is read again, and any difference stops it.`)], "Apply") === null) return;
     jobPage(await post(`/v1/recovery/${target.startsWith("RP") ? "plans" : "batches"}/${target}/apply`));
   }, "main") : only("operator", "apply it"));
   if (wait || ready || sent) out.push(may("approver") ? button(wait ? "Reject" : ready ? "Cancel the approval" : "Close it as uncertain", async () => {
@@ -537,19 +542,19 @@ const good = (r) => [section("Why this is considered safe", p(r.safe), some(r.re
 const jobsOf = (said) => some(said.jobs, (x) => section("Jobs", jobRows(x)));
 
 async function onePlan(id) {
-  const x = await ask("/v1/recovery/plans/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = x.review, waits = x.status === "awaiting_approval", four = waits && (await ask("/v1/project")).four_eyes;
+  const x = await ask("/v1/recovery/plans/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = x.review, waits = x.status === "awaiting_approval", {four_eyes, writes} = OPEN.includes(x.status) ? await ask("/v1/project") : {writes: true};
   if (r.purged) return [p(stands(x.status)), PURGED(), outcome(x), jobsOf(jobs)];
   return [p(stands(standing(x))), outcome(x), overdue(x) && !waits && h("p", {class: "todo"}, RAN_OUT()), approval(x), h("div", null, facts([["Workflow", r.workflow], ["Record", r.record], ["Policy", r.policy], ["Made", time(x.created_at)], ["Asked for by", x.planned_by]])), some(r.refused_before_the_list, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t))))),
-    waits && howToApprove(id, x, 1, x.body.policy, four), decide(id, [x]),
+    waits ? howToApprove(id, x, 1, x.body.policy, four_eyes, writes) : !writes && writesNothing(), decide(id, [x], writes),
     section("The exact change", r.changes.map((c) => change(c, true)), notFixed(x), some(r.not_covered, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t)))))),
     section("What already worked, and is not repeated", r.worked.length ? list(r.worked.map((t) => val(t))) : p("Nothing.")), good(r), jobsOf(jobs)];
 }
 
 async function oneBatch(id) {
-  const b = await ask("/v1/recovery/batches/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = b.review, others = r.not_recovered, four = b.waiting.length > 0 && (await ask("/v1/project")).four_eyes;
+  const b = await ask("/v1/recovery/batches/" + id), jobs = await ask(`/v1/jobs?limit=10&target=${id}`), r = b.review, others = r.not_recovered, {four_eyes, writes} = b.plans.some((x) => OPEN.includes(x.status)) ? await ask("/v1/project") : {writes: true};
   return [counts(counted(b.plans.map(standing))), h("div", null, facts([["Workflow", r.workflow], ["Account", r.account], ["Policy", b.policy], ["Leads", `${b.leads}, and plans for ${b.plans.length} of them`], ["When planned", r.when_planned], ["Now", r.now], ["Made", time(b.created_at)], ["Asked for by", (b.plans[0] || {}).planned_by]])),
     some(r.refused_before_the_list, (y) => h("div", {class: "box look"}, list(y.map((t) => val(t))))),
-    b.waiting.length > 0 && howToApprove(id, b, b.waiting.length, b.plans[0].body.policy, four), decide(id, b.plans),
+    b.waiting.length > 0 ? howToApprove(id, b, b.waiting.length, b.plans[0].body.policy, four_eyes, writes) : !writes && writesNothing(), decide(id, b.plans, writes),
     section("The exact change, lead by lead", b.plans.map((x) => h("article", {id: x.id}, h("h3", null, `Lead ${x.lead ?? "?"} `, h("small", null, "contact ", code(x.body.record.id), ", ", link("recovery/" + x.id)), " ", stands(standing(x))), x.review.purged ? PURGED() : null, outcome(x), overdue(x) && x.status === "approved" && h("p", {class: "todo"}, RAN_OUT()), approval(x), x.review.changes.map((c) => change(c, false)), notFixed(x),
       some(r.written_all_the_same[x.id], (y) => p(h("b", null, "Written all the same: "), val(y.join(", "))))))),
     others.length > 0 && section("Leads without a plan, and why", table("Leads without a plan", ["Lead", "Contact", "Stands at", "Why"], others.map((x) => [String(x.lead ?? "?"), x.contact ? code(x.contact) : "none", x.state, x.why || "Not noted."]))),

@@ -224,6 +224,9 @@ def approve(target: str, key: str = "", minutes: int = 30, out: Out = print, ask
         _same_server(found["server"], me)
     else:
         me = _said(client.me())
+    if me.get("writes") is False:               # an earlier server does not say it, and has no such lock
+        raise DexraflowError("DX302", "This server does not write to any service yet, so there is nothing to approve", "Nothing was signed.",
+                             "Look at the plan in the console. Whoever runs the server says when it may write.", reason="writes_off")
     target = target.strip().upper()
     try:
         customer, person, called, where = int(me["customer"]), text(me["person"]), str(me["name"]), (str(me["server"]), str(me["environment"]))

@@ -268,7 +268,8 @@ class Recovery:
                 return list(found)
 
     def approve(self, target: str, statement: str, signature: str) -> dict[str, Any]:
-        """Only with the login of a person, and what they signed on their own computer: `dexraflow recovery approve RB-7 --remote`."""
+        """Only with the login of a person, and what they signed on their own computer: `dexraflow recovery approve RB-7 --remote`.
+        A server that does not write yet refuses it, and `apply` too: `Conflict` with the reason `writes_off`. `project()["writes"]` says so before."""
         return self._c._post(f"{self._at(target)}/approve", {"statement": statement, "signature": signature})
 
     def reject(self, target: str, why: str = "") -> dict[str, Any]:

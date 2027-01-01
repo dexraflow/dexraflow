@@ -3,7 +3,7 @@
 > **Status: tested with simulated services only (level 2 of [five](validation.md#levels)).** No customer uses this server, nobody outside of the project has audited it, and it never ran in a cloud.
 > A passed test here says that the code does what the test asks. It does not say that a server in production is safe.
 
-All fifteen are required before Dexraflow writes to the services of a first customer. The table says for each one how it is built, which tests hold it, and what no test on one computer can show.
+All fifteen are required before Dexraflow writes to the services of a first customer, and [the server sees to that itself](#the-lock-on-writing). The table says for each one how it is built, which tests hold it, and what no test on one computer can show.
 The names are those of the tests in [`tests/`](../../tests). A test checks that each one exists (`tests/test_security_record.py`).
 
 | # | Requirement | On one computer | Still to show |
@@ -23,6 +23,13 @@ The names are those of the tests in [`tests/`](../../tests). A test checks that 
 | [S13](#s13-texts-that-cannot-do-anything) | Control and invisible characters are shown, not carried out | tested | nothing that needs a cloud |
 | [S14](#s14-test-and-production-are-apart) | Test and production are apart | tested | two real environments |
 | [S15](#s15-the-server-cannot-approve-by-itself) | The server cannot approve by itself | tested | the lock of the real store, and that two people change the list |
+
+## The lock on writing
+
+A server for customers writes nothing until a record says, for this very server, who showed each of the fifteen on which day, and where the proof is. The worker reads it by itself before each change. [How to keep it](server.md#the-lock-on-writing).
+The last column above is what has to be shown there. The lock checks that the record is whole, not that it is true.
+
+- `test_server_lock.py`: `test_without_a_record_nothing_is_written_whatever_the_api_and_the_database_say`, `test_the_worker_opens_nothing_for_writing`, `test_a_record_that_goes_away_in_the_middle_of_a_batch_stops_it`, `test_a_record_that_goes_away_right_before_the_request`, `test_a_record_that_cannot_be_read_is_asked_again`, `test_a_record_that_is_not_right_says_what_is_wrong`, `test_what_was_interrupted_is_read_back_under_the_lock`, `test_after_a_restore_an_old_record_opens_nothing_by_itself`
 
 ## S1: customers cannot reach each other
 

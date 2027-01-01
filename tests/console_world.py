@@ -128,7 +128,7 @@ def stand_in(w: Served, patch: Any) -> None:
     def project(desk: Viewer) -> dict:
         t = desk.caller.tenant
         paused, eyes = desk.store._rows("select paused, four_eyes from tenants")[0]
-        return {"customer": t, "name": w.names[t], "paused": paused, "four_eyes": eyes, "environment": "local", "server": "a-made-up-server",
+        return {"customer": t, "name": w.names[t], "paused": paused, "four_eyes": eyes, "environment": "local", "server": "a-made-up-server", "writes": True,
                 "approvers": desk.store._rows("select count(*) from people where 'approver' = any(roles) and off_at is null and signing_key <> ''")[0][0]}
 
     @add("GET", "/v1/people")

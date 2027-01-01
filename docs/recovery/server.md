@@ -20,6 +20,7 @@ The server runs the same recovery engine as the command line, for several people
 - [Failures are found without anybody asking](#failures-are-found-without-anybody-asking)
 - [Stop something](#stop-something)
 - [Each day](#each-day)
+- [The lock on writing](#the-lock-on-writing)
 - [After the database was put back](#after-the-database-was-put-back)
 - [Run it for others](#run-it-for-others)
 - [What it does not do](#what-it-does-not-do)
@@ -73,6 +74,7 @@ You need PostgreSQL 14 or newer, OpenSSH 8.1 or newer, and `pip install "dexrafl
 | `DEXRAFLOW_HUBSPOT_CLIENT_ID`, `_SECRET` | for HubSpot's login | the same | | Your app at HubSpot |
 | `DEXRAFLOW_EGRESS` | with a login service or HubSpot's login, unless `--local` | yes, unless `--local` | | The address of the way out: port 8711 for the worker, and the one of `--api-port` for the API |
 | `DEXRAFLOW_TEST_ACCOUNTS` | only for `test` | the same | | `hubspot:12345678,n8n:n8n.example.com` |
+| `DEXRAFLOW_QUALIFICATION` | only for `production` | the same | | [The record](#the-lock-on-writing) without which nothing is written, a file or `s3://...` |
 
 A test server uses the accounts on its list and no other. A server for customers has no such list, and neither starts without saying which one it is. API and worker also do not start when the database, the journal and the worker's key are not of the same server.
 
@@ -168,6 +170,35 @@ a line that the owner of the database adds at the end, after the last copy.
 
 **One contact**: `dexraflow-server forget 1 <number of the contact at HubSpot>` takes its values out everywhere. Remove it from HubSpot and n8n first, or the next look brings them back. It ends with 1 and names each job that still reads leads, and each plan that a worker still has to close: run it again until it ends with 0. For a customer who is paused that waits until they are resumed.
 
+## The lock on writing
+
+**A server for customers (`DEXRAFLOW_ENVIRONMENT=production`) writes to no service of a customer until all [fifteen security requirements](security.md) are recorded as shown on this very server.** Finding, looking and planning work without that.
+`approve` and `apply` are refused with 409 and the reason `writes_off`, the console says so in place of the command to approve, and `GET /v1/project` and `GET /v1/me` have `"writes": false`.
+
+`DEXRAFLOW_QUALIFICATION` names the record, for the API, the worker and the commands of the staff. People write it, no part of the server does:
+
+```json
+{
+  "server": "<the server's number>",
+  "requirements": {
+    "S1": {"on": "2027-01-15", "by": "Kim Keeper", "evidence": "where the proof is"},
+    "S2": {"on": "2027-01-15", "by": "Kim Keeper", "evidence": "where the proof is"}
+  }
+}
+```
+
+1. `dexraflow-server qualification --template > qualification.json` prints an empty one with the number of this server and all fifteen, S1 to S15.
+2. Show each requirement on this server, and fill in the day (in UTC), who looked and where the proof is.
+3. Put it where `DEXRAFLOW_QUALIFICATION` says. `dexraflow-server qualification` shows what counts and what is missing. It ends with 0 only when all fifteen count, with 1 when not, and with 2 when the command itself failed. It needs the login of the worker, not that of the owner.
+
+- A key that does not belong there or comes twice, a day in the future, an empty name or proof, or the number of another server: it does not count, and the command says what is wrong.
+- **The worker decides, and believes neither the API nor the database.** It reads the record anew before it opens anything for writing, before each lead and right before each change, like its list of approvers. Take the record away, and writing stops without a restart, also in the middle of a batch. What was approved stays so until the approval ends, and a new job goes on with it.
+- When the record cannot be read, nothing is written. The job is tried again for about half an hour.
+- What had left before is still read back and noted, over connections that cannot write. For that alone `apply` is taken while the lock is on.
+- It holds back what a plan writes. Withdrawing a login at HubSpot that an admin removed works all the same.
+- API and worker need the right to read the record, and no right to change it. **Whoever can change it, or the settings of the worker, can switch writing on.** The program does not see whether a proof is true.
+- A `test` server writes only to the accounts in `DEXRAFLOW_TEST_ACCOUNTS`, and a `local` one to those of its one customer. Neither has a record, and with `DEXRAFLOW_QUALIFICATION` they do not start: whoever sets it there takes the server for another one.
+
 ## After the database was put back
 
 A backup also brings back access that was taken away, and forgets what was sent since. The server notices it by its journal, and then does nothing for anybody.
@@ -175,6 +206,9 @@ A backup also brings back access that was taken away, and forgets what was sent 
 1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
 2. Compare people, roles and accounts with what should be there.
 3. `dexraflow-server checked` ends the hold. Connect the accounts again, make new keys, and let each customer go on with `dexraflow-server resume 1`.
+
+The server keeps its number, so the [record of its requirements](#the-lock-on-writing) still fits. It opens nothing by itself: everything is held until `checked`, every customer is paused until `resume`, and no approval from before counts. `dexraflow-server qualification` names what was shown before the restore.
+Before the first `resume`, look whether it still holds for this database, S12 above all. When you are not sure, take the record away first.
 
 What began before the restore is not repaired any more. Logins at HubSpot that were removed since the backup have to be removed there by hand. **Do not run `restored` on a server that is well**: it does all of this there too.
 
@@ -189,11 +223,12 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 | `DEXRAFLOW_PROXIES` | The networks of what stands in front and ends TLS. Only what they say about a sender is believed |
 | `DEXRAFLOW_LOGIN_HOSTS` | For the way out: the servers of your login service. Start it with `dexraflow-server egress --api-port <port>`, and the API can reach these and HubSpot through that port, and nothing else |
 | `DEXRAFLOW_KMS_KEY`, `AWS_REGION` | A key at the key service of AWS in place of the worker's key file (`pip install "dexraflow[server,aws]"`) |
-| `DEXRAFLOW_JOURNAL`, `DEXRAFLOW_APPROVERS`, `DEXRAFLOW_AUDIT_COPY` | `s3://...` in place of a file |
+| `DEXRAFLOW_JOURNAL`, `DEXRAFLOW_APPROVERS`, `DEXRAFLOW_AUDIT_COPY`, `DEXRAFLOW_QUALIFICATION` | `s3://...` in place of a file |
 | `DEXRAFLOW_HEARTBEAT` | A file that the worker touches between its steps. `dexraflow-server health worker` reads it |
 
 - **Network.** The API and the worker may reach the database, the way out and the services of the cloud, and nothing else. The program cannot see to that.
 - **Database.** On another computer only over a checked connection: `sslmode=verify-full` with `sslrootcert`. Not through a pooler that changes the connection between two transactions: the locks do not hold there.
+- **It writes nothing at first.** See [the lock on writing](#the-lock-on-writing).
 - **The key of the key service.** The API may only make data keys (`kms:GenerateDataKey`), the worker may also open them (`kms:Decrypt`).
 - **The journal in S3.** The bucket keeps versions and is locked against deleting. A lock alone is not enough: the rights have to refuse writing over an object, and deleting it.
 - **In front of the API** only a load balancer may stand that passes on whole requests: the API does not limit connections that send nothing. It answers at `/healthz` only when it has read the whole journal, so give it more time at its start than that takes.
@@ -204,7 +239,7 @@ What began before the restore is not repaired any more. Logins at HubSpot that w
 give the API the new `worker.pub`, start both again, run `dexraflow-server reseal 1` for each customer (with both files in `DEXRAFLOW_WORKER_KEY`, the new one first), and once more after 30 minutes. It locks only with the key that the journal names, and changes nothing with the old file alone or in front. It names each connection that it cannot open and ends with 1. Take the old key away only when it ended with 0 for every customer.
 A key at the key service cannot be exchanged for another one yet, and `upgrade` refuses it. That AWS renews it each year changes nothing. Do not delete the old one.
 
-**From an earlier version:** run `dexraflow-server upgrade` before you start the parts. The approvers need the new command line, and log in again.
+**From an earlier version:** run `dexraflow-server upgrade` before you start the parts. The approvers need the new command line, and log in again. A server with `production` writes nothing any more until it has [its record](#the-lock-on-writing).
 
 ## What it does not do
 

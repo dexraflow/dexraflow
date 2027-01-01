@@ -37,6 +37,9 @@ All notable changes to this project are recorded here. The format follows
     execution was stopped, and HubSpot's reason for a refused write is shown
   - a new database file can only be read by its user
   - an error that a disabled step only handed on from an earlier one is not taken for its own
+- `dexraflow recovery` (experimental), tested with simulated services:
+  - a HubSpot node of n8n whose operation is left out, because it is the default, is read as what it does. What comes after one
+    that creates a deal or a company counts as wanted
 
 ### Added
 

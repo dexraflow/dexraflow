@@ -45,6 +45,8 @@ _PASS_ON = ("set", "noOp", "dateTime", "crypto", "renameKeys", "aggregate", "res
 _WRITERS = {"hubspot": True, "salesforce": True, "pipedrive": True, "zohoCrm": True, "slack": True, "gmail": True, "telegram": True, "twilio": True,
             "microsoftOutlook": True, "microsoftTeams": True, "discord": False, "googleSheets": False, "airtable": False, "notion": False, "sendGrid": False}
 _WRITES = re.compile(r"^(create|update|upsert|append|add|insert|post|send|reply)", re.I)
+# What the HubSpot node does when its operation is left out: for these records this, for every other one it creates. Read in n8n's source, 2027-01-01.
+_HUBSPOT = {"contact": "upsert", "form": "getFields", "contactList": "add"}
 _ASKS = re.compile(r"AndWait$", re.I)       # "send and wait for response": a person decides whether it goes on
 _UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 _SHORT_WAIT = 3600
@@ -115,6 +117,16 @@ def _fetches(node: dict) -> bool:
     return _kind(node) == "httpRequest" and str(p.get("method") or p.get("requestMethod") or "GET").upper() == "GET"
 
 
+def _does(node: dict) -> tuple[str, str]:
+    """(resource, operation). n8n leaves out what is a node's default. Only the HubSpot node's are filled in here."""
+    p = _parameters(node)
+    what, how = str(p.get("resource") or ""), str(p.get("operation") or "")
+    if _kind(node) == "hubspot":
+        what = what or ("deal" if node.get("typeVersion") == 1 else "contact")
+        how = how or _HUBSPOT.get(what, "create")
+    return what, how
+
+
 def _passes_on(node: dict) -> bool:
     """Does this node always hand on an item, and soon, so that what follows it was meant to run?"""
     kind, p = _kind(node), _parameters(node)
@@ -133,7 +145,8 @@ def _passes_on(node: dict) -> bool:
         return p.get("resource") == "lead" and p.get("operation", "create") == "create"
     if kind not in _WRITERS:
         return False
-    return bool(_WRITES.match(str(p["operation"]))) if p.get("operation") else _WRITERS[kind] and not p.get("resource")
+    how = _does(node)[1]
+    return bool(_WRITES.match(how)) if how else _WRITERS[kind] and not p.get("resource")
 
 
 def _links(workflow: dict) -> dict[str, list[list[str]]]:

@@ -94,6 +94,22 @@ def test_a_failed_step_that_the_policy_does_not_cover_is_not_all_is_well(tab, w,
     assert FINE not in said and "The next look says it." in said
 
 
+def test_a_field_that_the_source_did_not_have_is_shown_and_so_is_what_a_plan_leaves_out(tab, w, c):
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n").replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    without = lead(1)
+    del without["status"]
+    c.gtm.batch(1, fails=(1,), leads=[without])
+    w.work()
+    t = tab(c.approver)
+    said = words(t.open("overview"))
+    assert "Left out, because the step in n8n did not give the field at all: Execution 7001: qualification_status, 1 lead. source.status is not in the output of 'Score lead'" in said and FINE not in said
+    assert "qualification_status is left as it is: source.status is not in the output" in words(t.go(f"recovery/RP-{c.ledger().plans()[0]['id']}"))
+    job = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).json()["id"]
+    w.work()
+    assert "Left out: qualification_status. source.status is not in the output" in words(t.go(f"jobs/{job}"))
+
+
 # ------------------------------------------------------------ whom a tab shows
 def test_a_tab_does_nothing_for_somebody_who_signed_in_since(tab, w, c):
     other = w.ready("The other customer")

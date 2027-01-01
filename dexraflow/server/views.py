@@ -225,7 +225,7 @@ def review(p: dict, alone: bool = True) -> dict[str, Any]:
         return {"purged": True, "changes": [], "not_fixed": []}
     out = {"purged": False, "changes": [{"label": a["label"], "writes": [line[2:] for line in cli._change(a)], "fields": _fields(a), "why": text(a["explanation"], 600), "cause": classify.CLASSES[a["failure_class"]].title,
                                          "evidence": [text(x, 400) for x in a["evidence"]], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in b["actions"]],
-           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]]}
+           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]] + [{"label": label, "why": why} for label, why in cli._not_written(b)]}
     if not alone:
         return out
     return {**out, "workflow": f"{text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}" + (f", which was {cli.ENDED[w['status']]}" if w.get("status") in cli.ENDED else "")

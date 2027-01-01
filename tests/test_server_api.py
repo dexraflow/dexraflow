@@ -16,6 +16,7 @@ from test_recovery_elsewhere import with_sheet  # noqa: E402
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
+from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
 from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
 from dexraflow.util import parse_ts  # noqa: E402
 
@@ -216,6 +217,35 @@ def test_the_look_and_the_jobs_name_a_failed_step_that_the_policy_does_not_cover
     look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
     assert [(x["execution"], x["step"], x["leads"]) for x in look["failed_elsewhere"]] == [("7001", "Log to sheet", 2)] and "No row for <email> (HTTP 400)" in look["failed_elsewhere"][0]["error"]
     assert "example.com" not in str(look) and not look["waiting"] and not look["for_a_person"] and looked(c)[1]["confirmed"] == []
+
+
+def test_a_field_that_the_source_no_longer_has_stays_in_the_look_after_the_execution_is_confirmed(w):
+    c = w.ready()
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n").replace("{expected_from: source.status", "{expected_from: source.state, when_empty: leave_out")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    c.gtm.batch(3, fails=(), goes_on=True)
+    for _ in range(2):
+        w.work()
+        status, r = looked(c)
+        assert r["confirmed"] == ["7001"] and [(x["execution"], x["field"], x["leads"]) for x in r["missing_fields"]] == [("7001", "qualification_status", 3)]
+        assert "That is not the same as empty" in r["missing_fields"][0]["why"]
+        w.pg.sql("update jobs set not_before = clock_timestamp()")
+    c.gtm.n8n.request, real = lambda *a, **kw: FakeResponse(500, {}), c.gtm.n8n.request
+    w.work()
+    assert looked(c)[1]["problem"] and looked(c)[1]["missing_fields"]           # a look that failed forgets nothing
+    c.gtm.n8n.request = real
+    look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+    assert look["missing_fields"] and "confirmed" not in look and "example.com" not in str(look)
+
+
+def test_a_plan_says_to_the_reviewer_what_it_leaves_as_it_is(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")}).status_code == 201
+    c.gtm.batch(2, fails=(2,), leads=[lead(1), lead(2, status=None)])
+    w.work()
+    n = c.operator.call("GET", "/v1/recovery/plans").json()["plans"][0]["id"]
+    rows = c.operator.call("GET", f"/v1/recovery/plans/{n}").json()["review"]["not_fixed"]
+    assert rows[0] == {"label": "Update contact properties", "why": "qualification_status is left as it is: source.status is empty."} and rows[1]["label"] == "Later" and "counts as finished" in rows[1]["why"]
 
 
 def test_a_policy_that_is_switched_on_again_is_looked_at_again(w):

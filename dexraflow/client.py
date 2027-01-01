@@ -105,6 +105,7 @@ class Plan:
     planned_by: str
     why: str
     raw: dict[str, Any] = field(repr=False)
+    left_out: list[str] = field(default_factory=list)           # fields that the policy leaves as they are. They are not written later
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,8 @@ def _actions(rows: list[dict]) -> list[Action]:
 
 
 def _plan(p: dict) -> Plan:
-    return Plan(p["id"], p["status"], p["code"], p.get("lead"), _actions(p["actions"]), [r["label"] for r in p["body"].get("remaining", [])], p.get("planned_by", ""), p.get("why", ""), p)
+    return Plan(p["id"], p["status"], p["code"], p.get("lead"), _actions(p["actions"]), [r["label"] for r in p["body"].get("remaining", [])], p.get("planned_by", ""), p.get("why", ""), p,
+                [x["field"] for x in p["body"].get("left_out", [])])
 
 
 class Job(Generic[T]):

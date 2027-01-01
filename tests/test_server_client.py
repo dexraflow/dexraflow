@@ -70,6 +70,15 @@ def waits(w, job, **more):
         t.join()
 
 
+def test_a_program_sees_which_fields_a_plan_leaves_as_they_are(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")}).status_code == 201
+    c.gtm.batch(2, fails=(1, 2), leads=[lead(1), lead(2, status=None)])
+    w.work()
+    plans = [program(w, c).recovery.get(f"RP-{p['id']}") for p in c.ledger().plans()]
+    assert {p.lead: p.left_out for p in plans} == {1: [], 2: ["qualification_status"]}
+
+
 def test_the_command_that_the_console_shows_finds_the_key_of_the_guide(w, monkeypatch, tmp_path):
     """docs/recovery/onboarding.md makes ~/.ssh/dexraflow_approver, and the approver can have a key for other things too."""
     c = w.ready(edit=("approval_expiry_minutes: 30", "approval_expiry_minutes: 120"))

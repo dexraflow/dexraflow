@@ -346,6 +346,8 @@ SOMETIMES = {
     "POST /v1/jobs/{number}/cancel.request.service": "a job about a connection",
     "GET /v1/session.api": "a server with an address of its own for programs (tests/test_server_names_console.py)",
     "GET /v1/login.reason": "such a server, asked at the address for people (tests/test_server_names.py)",
+    "GET /v1/jobs/{number}.result.leads[].operations[].left_out": "a field that the policy leaves as it is (tests/test_server_console_truth.py)",
+    "GET /v1/policies.policies[].last_look.missing_fields": "one that the step in n8n did not give at all (the same file)",
 }
 
 

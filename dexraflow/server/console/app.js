@@ -311,7 +311,7 @@ function lastLook(x) {
 /** What a look found. That nothing was found is only said when each list that could say otherwise is there, and empty: what is not known must not look like "all is well". */
 function found(l) {
   const about = (e) => ["Execution ", code(e.execution), ": "], where = (e) => [about(e), "step ", val(e.step), ", ", many(e.leads, "lead")];
-  const nothing = !l.problem && l.looked_at && !["waiting", "for_a_person", "failed_elsewhere", "left", "refused_before_the_list"].some((k) => (l[k] || []).length);
+  const nothing = !l.problem && l.looked_at && !["waiting", "for_a_person", "failed_elsewhere", "left", "refused_before_the_list", "missing_fields"].some((k) => (l[k] || []).length);
   const full = l.only_seen && l.failed_elsewhere;
   return [nothing && !full && p("What this look found was not noted in full. The next look says it."), nothing && full && !l.only_seen.length && p("Nothing that this policy covers was found undone."),
       some(l.only_seen, (y) => [p(h("b", null, "Found undone. This policy only looks, so no plan was made:")), list(y.map(where)), p(link("look", "Look at an execution"), " to see each lead. To have it corrected, set ", code("mode: approval_required"), " in the policy.")]),
@@ -319,6 +319,7 @@ function found(l) {
       l.unfinished > 0 && p(many(l.unfinished, "execution"), l.unfinished === 1 ? " was still running." : " were still running."),
       some(l.for_a_person, (y) => [p(h("b", null, "Cannot be corrected by a plan. Look at it yourself:")), list(y.map((e) => [where(e), ", ", {CONFLICTED: "in conflict", UNKNOWN: "not known", VERIFIED_INCOMPLETE: "not done"}[e.state] || val(e.state)]))]),
       some(l.failed_elsewhere, (y) => [p(h("b", null, "Failed in n8n, and the policy does not cover it:")), list(y.map((e) => [where(e), ". n8n says: ", val(e.error)]))]),
+      some(l.missing_fields, (y) => [p(h("b", null, "Left out, because the step in n8n did not give the field at all:")), list(y.map((e) => [about(e), val(e.field), ", ", many(e.leads, "lead"), ". ", val(e.why), "."]))]),
       some(l.left, (y) => [p(h("b", null, "Got no plan now:")), list(y.map((e) => [about(e), LEFT[e.why] || val(e.why)]))]),
       some(l.refused_before_the_list, (y) => [p(h("b", null, "Refused before the list of leads was made, so nobody knows more about them:")), list(y.map((e) => [about(e), many(e.items, "item"), " at step ", val(e.step)]))])];
 }
@@ -636,7 +637,7 @@ function oneJob(j) {
     j.kind === "plan" && j.status === "finished" && section("What was found", r.approve_with ? p(r.new === false ? "This waits already: " : "This is proposed: ", link("recovery/" + r.approve_with)) : p("There is nothing that a plan can correct."),
       some(r.held, (x) => h("div", {class: "box look"}, list(x.map((y) => val(y))))), some(r.without_plan, (x) => table("Leads without a plan", ["Lead", "Stands at", "Why"], x.map((l) => [String(l.position ?? "1"), stands(l.state), l.why])))),
     j.kind === "inspect" && j.status === "finished" && section("What was found", p("Nothing was proposed. ", link("look", "Make a plan of it")), (r.leads || []).map((l) => h("article", null, h("h3", null, l.lead ? `Lead ${l.lead} of ${l.of} ` : "One lead ", l.contact && h("small", null, "contact ", code(l.contact)), " ", l.state && stands(l.state)),
-      table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, o.reason])), some(l.failed_elsewhere, (y) => [p("Failed in n8n, and the policy does not cover it:"), list(y.map((e) => [val(e.step), ". n8n says: ", val(e.error)]))]),
+      table("What was looked at", ["Step", "n8n says", "The service shows", "Why"], l.operations.map((o) => [o.step, FOUND[o.execution_state] || o.execution_state, FOUND[o.verification] || o.verification, [val(o.reason), (o.left_out || []).map((x) => p("Left out: ", val(x.field), ". ", val(x.why), "."))]])), some(l.failed_elsewhere, (y) => [p("Failed in n8n, and the policy does not cover it:"), list(y.map((e) => [val(e.step), ". n8n says: ", val(e.error)]))]),
       some((l.not_covered || []).filter((n) => !(l.failed_elsewhere || []).some((e) => e.step === n)), (y) => p("Did not run, or not to its end, and the policy does not cover it: ", val(y.join(", "))))))),
     j.kind === "detect" && r.looked_at && !r.problem && section("What was found", p("Looked ", time(r.looked_at), "."), found(r)),
     j.kind === "check" && j.status === "finished" && !r.problem && h("div", {class: "box good"}, p("The key opened the account. ", link("connections", "Connections"))),

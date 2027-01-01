@@ -137,7 +137,7 @@ The copy is a chain: each file names the code of the one before.
 
 - `test_server_schema.py`: `test_a_database_on_another_computer_needs_a_checked_connection`
 - `test_server_run.py`: `test_the_api_listens_for_others_only_behind_https_and_known_proxies`; `test_server_client.py`: `test_the_sdk_sends_its_key_only_to_a_safe_address`
-- `test_server_restore.py`, with PostgreSQL's own backup: `test_a_database_that_was_put_back_does_nothing`, `test_what_the_journal_knows_is_repeated_and_everything_is_held`, `test_after_a_restore_nothing_old_can_be_used_and_no_number_comes_twice`, `test_after_a_restore_only_what_began_later_is_repaired`, `test_restored_that_did_not_come_to_its_end_is_run_again`
+- `test_server_restore.py`, with PostgreSQL's own backup: `test_a_database_that_was_put_back_does_nothing`, `test_what_the_journal_knows_is_repeated_and_everything_is_held`, `test_after_a_restore_nothing_old_can_be_used_and_no_number_comes_twice`, `test_after_a_restore_only_what_began_later_is_repaired`, `test_what_was_sent_after_the_backup_needs_a_person`, `test_restored_that_did_not_come_to_its_end_is_run_again`
 - `test_server_attacks.py`: `test_a_restored_database_does_not_bring_a_used_approval_back`
 
 **Encryption at rest, the backups of the cloud and a failover to a second database were not tried.** Those files switch encryption on too.

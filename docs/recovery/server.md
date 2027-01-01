@@ -98,9 +98,15 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
 
 - **A project of one's own.** `dexraflow-server signup invite` lets somebody with an invite (`dexraflow-server invite "for whom"`) make a project and become its admin. `signup open` lets anybody who can log in, and `signup off` nobody. It begins with `off`.
 - **API keys** belong to whoever makes them, have only roles that this person has, last 1 to 366 days (90 when nothing is said), and are shown once. When the answer got lost, a key can be there that nobody has seen: turn it off in the list.
-- **A new version of a policy closes the open plans of the old one.** The page says how many before it is stored. The next look proposes anew what is still undone, when the execution is of the last 24 hours and nobody decided about any of its leads. The leads of the other closed plans stand on the overview under *Needs a person*, until somebody asks for a new plan. To switch a policy off is a decision: a plan that is closed by that is not listed, also not after the policy is switched on again. What needed a person before stays listed. When the answer is an error, store the same again: that closes what the first try left open. When a colleague stored another version while you wrote, nothing is stored: you see theirs and choose.
+- **A new version of a policy closes the open plans of the old one.** The page says how many before it is stored. The next look proposes anew what is still undone, when the execution is of the last 24 hours and nobody decided about any of its leads. The leads of the other closed plans stand on the overview under *Needs a person*, until somebody asks for a new plan. To switch a policy off is a decision: a plan that is closed by that is not listed, also not after the policy is switched on again. What was approved or sent before, and needed a person, stays listed. When the answer is an error, store the same again: that closes what the first try left open. When a colleague stored another version while you wrote, nothing is stored: you see theirs and choose.
 - A text that is not stored is kept as long as the tab is open, also when the session ends: sign in in a new tab, come back, and go on.
-- **The overview** says what waits for an approver, what was approved and not applied, and what needs a person. What needed a person and was corrected by hand leaves it after the next look at its execution. A newer plan takes the place of an older one only for the changes that it holds itself, or that it says somebody made in the meantime. What nobody knows about stays until a look finds it right, or until somebody decides about that very change. A plan that waits stays until its 24 hours are over, or until an approver rejects it.
+- **The overview** says what waits for an approver, what was approved and not applied, and what needs a person. What needed a person and was corrected by hand leaves it after the next look at its execution, if the policy still covers that change. A newer plan takes the place of an older one only for the changes that it holds itself, or that it says somebody made in the meantime. A plan that waits stays until its 24 hours are over, or until an approver rejects it. Then nothing brings it back. What *needs a person*, and for how long:
+
+  | The plan | Is listed until |
+  |---|---|
+  | *uncertain*: it was sent, and nobody knows whether it was written | a look finds that very change right, or somebody approves or rejects a plan that holds that change. A newer plan that only names it under *Not fixed by this plan* settles nothing. After 90 days its values are removed, and the plan with them from this list |
+  | *failed*, or approved and then closed or run out | a look finds it right, or a newer plan takes its place |
+  | *no longer fit*, and nobody had approved it | the same, or the policy does not cover the change any more, only looks (`read_only`) or is switched off, or an approver **puts it away**. That ends it as rejected, with a line in the audit log. It is no word about an older uncertain plan, which stays listed |
 - All tabs of a browser have one login. When somebody else signs in, a tab that still shows the first person does nothing more for them, and says so.
 - A session ends after an hour without a request, and after 12 hours at most. A page about a job asks by itself, and stops when nobody did anything there for 15 minutes. Signing out ends the session here, not at the login service.
 - A request without an answer is given up after 45 seconds. Nobody knows then whether it arrived. Press the button again: it sends the same request, not a second one.
@@ -168,7 +174,7 @@ curl -X POST https://api.example.com/v1/executions/events \
 | An API key | in the console, or `dexraflow-server key-off 1 3`. Its job ends before the next lead |
 | A customer | `dexraflow-server pause 1`. A batch ends after the lead it is at, and goes on after `resume` |
 | Writes to one account | `dexraflow-server forbid 1 hubspot 12345678`, or disconnect it. A batch ends after the lead it is at |
-| Approving what one asked for oneself | `dexraflow-server four-eyes 1 on`. It also covers the plan that a look makes in place of one that was closed, but not when the policy has another name by then |
+| Approving what one asked for oneself | `dexraflow-server four-eyes 1 on`. It also covers the plan that a look makes in place of one that was closed, lapsed or put away, but not when the policy has another name by then |
 | A customer for good | `dexraflow-server remove-customer 1 --yes-delete "Example"`. When it ends with an error, run it again until it ends without one. Take its approvers off the list too. Let an admin disconnect HubSpot first, so that the login ends there |
 
 What takes something away is written to the journal before it is done. When that is not possible, the command fails and nothing changed. When the answer of the journal or of the list of approvers got lost, the command says that it does not know: run it again until it ends without an error.
@@ -221,14 +227,14 @@ a line that the owner of the database adds at the end, after the last copy.
 
 A backup also brings back access that was taken away, and forgets what was sent since. The server notices it by its journal, and then does nothing for anybody.
 
-1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
+1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. A plan of which something was sent since the backup ends as *uncertain*, and stands on the overview of its customer: the journal knows that it was sent, and nobody knows how it ended. Look into the services yourself. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
 2. Compare people, roles and accounts with what should be there.
 3. `dexraflow-server checked` ends the hold. Connect the accounts again, make new keys, and let each customer go on with `dexraflow-server resume 1`.
 
 The server keeps its number, so the [record of its requirements](#the-lock-on-writing) still fits. It opens nothing by itself: everything is held until `checked`, every customer is paused until `resume`, and no approval from before counts. `dexraflow-server qualification` names what was shown before the restore.
 So take the record away before `checked`, show again what the restore touches, S12 above all, and put it back with the new days and proofs before the first `resume`.
 
-What began before the restore is not repaired any more. Logins at HubSpot that were removed since the backup have to be removed there by hand. **Do not run `restored` on a server that is well**: it does all of this there too.
+What began before the restore is not repaired any more. A plan that was made after the backup is gone, also when something of it was sent: the overview cannot name it. Logins at HubSpot that were removed since the backup have to be removed there by hand. **Do not run `restored` on a server that is well**: it does all of this there too.
 
 ## Run it for others
 

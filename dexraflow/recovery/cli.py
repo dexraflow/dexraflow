@@ -21,7 +21,7 @@ from ..errors import DexraflowError
 from ..util import parse_ts, spelled
 from . import alerts
 from . import classify as c
-from . import lastrun
+from . import fit, lastrun
 from . import ledger as L
 from . import policy as policies
 from .batch import BAD_DATA, CONFLICT, DONE_WITH, FINE, LEFT_ALONE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
@@ -51,7 +51,7 @@ class _Once(argparse.Action):
 def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("action", choices=ACTIONS, help="what to do; `demo` needs no account")
     p.add_argument("target", nargs="?", metavar="RP-ID|RB-ID|FILE", help="the plan, such as RP-1001, or all plans of a batch, such as RB-1; for validate, the policy file")
-    p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at")
+    p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at; with validate, a real run to compare the policy with")
     p.add_argument("--policy", action=_Once, metavar="FILE", help="the recovery policy")
     p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
@@ -114,7 +114,7 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     if a.action == "validate":
         if a.target and a.policy:
             raise DexraflowError("DX602", "Name one policy file", cause="Two were given, and only one would be checked.", fix="dexraflow recovery validate policy.yaml")
-        return cmd_validate(a.target or a.policy, a.json, out)
+        return cmd_validate(a.target or a.policy, a.json, out, a.execution_id, engine)
     if a.action == "inspect" and not a.policy:
         _need(a, "execution_id")
         from .n8n import N8nEvidence
@@ -166,7 +166,7 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     return cmd_status(service.ledger, a.json, out) if a.action == "status" else cmd_report(service.ledger, a.json, out)
 
 
-def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
+def cmd_validate(path: str | None, as_json: bool, out: Out, execution_id: str | None = None, engine: Any = None) -> int:
     if not path:
         raise DexraflowError("DX602", "Name the policy file: dexraflow recovery validate policy.yaml")
     try:
@@ -178,15 +178,31 @@ def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
         out(json.dumps({"valid": False, "problems": rows}, indent=2) if as_json else
             "\n".join([ui.verdict(f"The policy is not valid: {ui.plural(len(rows), 'problem')}.", ui.BAD), ""] + [f"  {text(x.text(path), 400)}" for x in e.problems]))
         return 1
+    checks = fit.check(p, execution_id, fit.engine_for(engine)) if execution_id is not None else []
+    whole = fit.verdict(checks)
+    code = {fit.WRONG: 1, fit.NOT_CHECKED: EXIT_UNSURE}.get(whole, 0)
     if as_json:
-        out(json.dumps({"valid": True, "policy": p.name, "version": p.version, "digest": p.digest, "allowed_actions": p.allowed_actions, "allowed_fields": p.allowed_fields}))
-        return 0
+        found = {"run": {"execution": execution_id, "result": whole, "checks": [{"result": x.state, "about": x.about, "said": x.said} for x in checks]}} if execution_id is not None else {}
+        out(json.dumps({"valid": True, "policy": p.name, "version": p.version, "digest": p.digest, "allowed_actions": p.allowed_actions, "allowed_fields": p.allowed_fields, **found}))
+        return code
     out(ui.verdict(f"The policy {p.name} (version {p.version}) is valid.", ui.GOOD))
     out(f"  It can propose: {', '.join(p.allowed_actions)}" + (f" ({', '.join(p.allowed_fields)})" if p.allowed_fields else ""))
     out("  It writes nothing by itself. " + ("Every write needs an approval." if p.mode == "approval_required" else "Its plans cannot be approved (read_only)."))
     if not p.correlation:
         out("  Tip: set `subject.correlation`, so that later executions about other leads can be told apart.")
-    return 0
+    if execution_id is not None:
+        _tell_fit(whole, checks, execution_id, out)
+    return code
+
+
+def _tell_fit(whole: str, checks: list[fit.Check], execution_id: str, out: Out) -> None:
+    unsure = sum(x.state == fit.NOT_CHECKED for x in checks)
+    said, tone = {fit.WRONG: ("does not fit this run", ui.BAD), fit.FITS: ("fits this run", ui.GOOD)}.get(
+        whole, (f"was not checked in full: {ui.plural(unsure, 'thing')} could not be looked at", ui.WARN))
+    out("\n" + ui.verdict(f"Execution {text(execution_id)}: the policy {said}.", tone))
+    for x in checks:
+        out(f"  {x.state:<12} {text(x.said, 500)}")
+    out("\nNothing was changed or stored. One run that fits does not prove that the next one does.")
 
 
 def _steps(ex: Execution) -> list[str]:

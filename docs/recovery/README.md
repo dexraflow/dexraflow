@@ -112,8 +112,35 @@ Dexraflow may correct. It is separate from the promises Dexraflow checks, which 
 - [batch-handoff.yaml](../../examples/recovery/batch-handoff.yaml): several leads in one execution.
 
 ```bash
-dexraflow recovery validate policy.yaml
+dexraflow recovery validate policy.yaml                        # is the file right? Needs no account
+dexraflow recovery validate policy.yaml --execution-id 7001    # does it fit this real run?
 ```
+
+### Compare a policy with a real run
+
+Do this before you trust a policy. Choose a run in which every step worked and whose contact is still in HubSpot. The
+command only reads. It makes no plan, and it stores nothing. It says, line by line:
+
+- whether the run is of this workflow, and whether each step is there, with names that are near
+- whether each value is there and what it is (text, a number, an email address), never the value itself. If it is in
+  another place, such as `body.email`, it says where
+- whether the values pass the policy's own limits and routes
+- whether HubSpot has each property, whether each owner is active, and whether the Slack channel and the lemlist campaign can be read
+- which steps that the policy covers go on after an error while [`workflow.check_successful`](#runs-that-n8n-calls-successful) is off
+- which other steps can write, as far as their settings tell. Dexraflow does not check those. What code in a step does is not known
+
+| Word | Meaning | Exit code of the command |
+|---|---|---|
+| `fits` | This is as the policy says | 0, when nothing is wrong or not checked |
+| `wrong` | This policy does not work for this run | 1 |
+| `not checked` | Dexraflow could not look: no key for that service, no answer, no contact, or the step did not finish in this run | 4, when nothing is wrong |
+| `look at` | Nothing wrong, but you should know it | does not count |
+
+"Fits this run" does not mean that the policy is right. Another run can go another way, and nobody can tell from a run
+whether the values are the ones you want. It needs `N8N_API_URL` and `N8N_API_KEY`. Without the key of another service,
+what only that service knows is "not checked". Tested with simulated services only.
+
+### The settings
 
 | Setting | Meaning |
 |---|---|
@@ -748,9 +775,9 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 | Command | Writes to HubSpot | What it does |
 |---|---|---|
 | `dexraflow recovery demo` | never | The whole flow on simulated servers |
-| `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
+| `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line. `--execution-id <id>` also [compares it with a real run](#compare-a-policy-with-a-real-run) |
 | `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
-| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. `--plan` also [proposes plans](#let-dexraflow-find-and-plan-by-itself) |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. `--plan` also [proposes plans](#let-dexraflow-find-and-plan-by-itself). Says when a workflow [stopped running](#a-workflow-that-stopped-running), if the policy asks for it |
 | `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
@@ -763,7 +790,7 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 
 All but `demo` take `--json`.
 
-**Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
+**Exit codes:** 0 done, or nothing left to recover. 1 an error, a refused or failed correction, or a policy that does not fit the run.
 4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a `workflow.id` of which n8n shows no execution at all.
 5 unfinished outcomes found, leads of a batch still waiting, or a workflow that [did not run](#a-workflow-that-stopped-running).
 `apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,

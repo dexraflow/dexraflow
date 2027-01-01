@@ -93,6 +93,9 @@ All notable changes to this project are recorded here. The format follows
   The plan shows each of them, and they are a part of what is approved. A policy and a plan without them keep their digest. [How it works](docs/recovery/README.md#the-follow-up-task)
 - `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
   its approvals. Tested with simulated services.
+- `dexraflow recovery validate policy.yaml --execution-id 7001` (experimental) compares a policy with a real run before you trust it: the steps, the values and
+  their types, the HubSpot properties, the owners, the Slack channel and the lemlist campaign, steps that go on after an error, and steps that can write and are not covered. It only
+  reads and stores nothing. What it could not look at is "not checked" (exit code 4). Tested with simulated services.
 - `workflow.expect_run_every_hours: 24` in a recovery policy (experimental): `detect` says when no run of the workflow started for that long, with exit code 5,
   and with `--notify` tells your channel. When n8n does not keep successful runs or does not show enough, it says that this cannot be told (exit code 4). An existing policy keeps its
   approvals. Tested with simulated services.

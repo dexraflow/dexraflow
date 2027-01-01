@@ -51,6 +51,7 @@ to three times before it says a write did not take effect.
 |---|---|
 | `model.py` | The states and records. Knows neither n8n nor HubSpot. |
 | `policy.py` | Reads and strictly validates a recovery policy. |
+| `fit.py` | Compares a policy with one real run, for `validate`. Reads only, with a ledger in memory. |
 | `lastrun.py` | Says whether the workflow ran as often as the policy expects, or that this cannot be told. |
 | `sources.py`, `n8n.py` | The evidence interface, and the n8n collector. |
 | `items.py` | Takes an execution about several leads apart, into one view for each. |

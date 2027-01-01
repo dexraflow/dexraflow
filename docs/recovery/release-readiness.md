@@ -21,8 +21,9 @@ One list for everything between today and a controlled pilot with one customer. 
 | [x] | Nothing is written for a customer without the record of all fifteen | `test_server_lock.py`, simulated |
 | [x] | API, SDK, command line, console, worker and database agree on names, fields and states | `test_server_contract.py`, `test_server_story.py` |
 | [x] | An upgrade of the database keeps what is there, and a part of the earlier version does nothing any more | `test_server_schema.py`, and once by hand |
+| [x] | All of it together, once more at the end | [record 12](validation.md#record-12-the-server-for-a-pilot-simulated), simulated |
 | [x] | The oldest allowed and the newest versions of all libraries, PostgreSQL 14 and 17 | once, on one computer. CI holds PostgreSQL 17 from now on |
-| [ ] | The image is built, starts, does a job, survives the loss of its database, and ends cleanly | The CI job "server image" with `docker/test-server.sh`. Tick it when it was green |
+| [x] | The image is built, starts, does a job, survives the loss of its database, and ends cleanly | The CI job "server image" with `docker/test-server.sh`. It was green on 2027-01-01 on [the part before the last](https://github.com/dexraflow/dexraflow/pull/127), and runs for every change |
 | [ ] | The one browser test that failed once is explained | **Not explained.** For about 36 seconds the browser, the test or its database stood still. It never came back. If it does, CI keeps what the browser and the server showed |
 | [ ] | Every change since the last release is reviewed, merged and released | |
 

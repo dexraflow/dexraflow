@@ -15,7 +15,7 @@ from . import ledger as L
 from .destinations import NOT_FOUND, PERMISSION, DestinationError
 from .engine import RecoveryEngine
 from .items import address_of
-from .model import AWAY, ENROLL, MESSAGE, OWNER, REPORTED_SUCCESS, TASK, UPDATE, Execution
+from .model import AWAY, ENROLL, MESSAGE, NOT_EXECUTED, OWNER, REPORTED_SUCCESS, TASK, UPDATE, Execution
 from .n8n import _READS, _WRITERS, _kind, _parameters, _writes, N8nEvidence
 from .policy import Condition, FieldRule, OnlyWhen, Policy, Ref, ValueProblem, checked
 from .reconcile import EMPTY, MISSING, OWNER_FIELD, RENAMED, SEVERAL, Unresolved, _asked, _or_none, _ways, expected_of, needed_fields, subject_of, value_of
@@ -174,7 +174,7 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
         for lead, needs in zip(leads, wanted):
             step, idle = lead.step(name), ref.text() not in needs and ref.text() not in rules
             if step.state != REPORTED_SUCCESS:
-                spare += [f"{ref.text()}: the step {name!r} did not finish"] if idle else []
+                spare += [f"{ref.text()}: the step {name!r} {'never ran' if step.state == NOT_EXECUTED else 'did not finish'}"] if idle else []
                 continue
             try:
                 kinds.append(_type(value_of(ref, policy, lead)))
@@ -207,7 +207,7 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
         elif spare and not renamed:
             yield Check(LOOK_AT, "value", f"{spare[0]}{of(len(spare))}. Nothing that was due in this run needs it. Compare a run in which it was due too")
         elif not renamed and not empty:
-            yield Check(NOT_CHECKED, "value", f"{ref.text()}: the step {name!r} did not finish in this run. Choose a run in which it did")
+            yield Check(NOT_CHECKED, "value", f"{ref.text()}: the step {name!r} {'never ran' if all(x.step(name).state == NOT_EXECUTED for x in leads) else 'did not finish'} in this run. Choose a run in which it did")
 
 
 def _type(value: Any) -> str:

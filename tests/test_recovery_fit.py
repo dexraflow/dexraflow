@@ -189,7 +189,7 @@ def test_a_value_that_is_empty_says_nothing_about_its_type(w):
 def test_a_value_behind_a_step_that_did_not_finish(w):
     w.n8n.add("7001", "lead_qualification", NODES, {"Webhook": {"email": "ada@example.com"}, "Enrich": {"!error": {"message": "Service unavailable", "httpCode": "503"}}})
     code, text = told(w)
-    assert code == 4 and "source.status: the step 'Score lead' did not finish in this run. Choose a run in which it did" in text
+    assert code == 4 and "source.status: the step 'Score lead' never ran in this run. Choose a run in which it did" in text
     assert "the run does not name its contact" in text and "is a contact property" not in text
 
 

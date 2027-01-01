@@ -327,6 +327,7 @@ There are three answers:
 - A value differs only in upper and lower case or in spaces, such as `Hot` and `hot`. n8n can have taken them for the same or not.
 - A value is missing, is of another kind, or looks like a key. An empty value is only an answer for `filled`. The step that gives it failed, or may have failed.
 - `decided_at` leaves out a step that could have kept the workflow from this one, or names one that the workflow does not have.
+- Two steps in `decided_at` decide, one of them had the value that your rule says no to and let the lead go on, and the workflow failed before the other. Your rule and the one in n8n may not be the same.
 
 **What to take care of:**
 

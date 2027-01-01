@@ -222,6 +222,48 @@ def test_the_rule_says_no_and_n8n_was_already_past_what_decides(tmp_path):
     assert seen(w).verification == UNKNOWN and "no step that `only_when.decided_at` names kept the workflow from it" in seen(w).reason
 
 
+def two_gates(tmp_path, item, way="late", late_score=False):
+    """Hot? and Enough? both decide, with Look up between them. It fails, or `way` is the step that sends the lead away. `late_score`: the score is only there after Hot?."""
+    source = "looked" if late_score else "source"
+    w = world(tmp_path, rule=rule_of("{value: source.tier, is: hot}", f"{{value: {source}.score, at_least: 80}}", at='["Hot?", "Enough?"]'))
+    w.edit("source: Score lead}", "source: Score lead, looked: Score again}")
+    w.edit("check_successful: true}", "check_successful: true, accept_failures_of: [Look up]}")
+    item = {**ADA, **item}
+    first = ["Hot?", "Score again"] if late_score else ["Score again", "Hot?"]
+    f = Flow(("Webhook", "webhook"), ("Score lead", "set"), ("Score again", "set"), ("Hot?", "if"), ("Look up", "httpRequest"), ("Enough?", "if"), (STEP, "slack"), ("Log", "noOp"), Do_it={"parameters": WRITES[MESSAGE]},
+             Look_up={"parameters": {"method": "GET", "url": "https://api.example.com/x"}})
+    f.link("Webhook", "Score lead", *first, "Look up", "Enough?", STEP, "Log").link("Hot?", "Log", output=1).link("Enough?", "Log", output=1).ran("Webhook", [item]).ran("Score lead", [item], "Webhook")
+    before = "Score lead"
+    for n in first:
+        f.ran(n, [item], before, on=int(n == way))
+        if n == way:
+            w.n8n.executions["7001"] = f.ran("Log", [{}], n, output=1).raw(status="success")
+            return w
+        before = n
+    if way == "late":
+        f.fails("Look up", before, 0, error=ERROR_503["!error"])
+    else:
+        f.ran("Look up", [{}], before).ran("Enough?", [{}], "Look up", on=1).ran("Log", [{}], "Enough?", output=1)
+    w.n8n.executions["7001"] = f.raw(status="error" if way == "late" else "success")
+    return w
+
+
+@pytest.mark.parametrize("item", [{"tier": "warm", "score": 90}, {"tier": "hot", "score": 50}])
+def test_the_rule_says_no_but_one_of_two_steps_that_decide_let_the_lead_go_on(tmp_path, item):
+    """The rule in n8n may be another one. Which step asks for what is not in the policy, so neither is "not due"."""
+    w = two_gates(tmp_path, item)
+    f = seen(w)
+    assert (f.verification, f.recoverable, f.human_required) == (UNKNOWN, False, True), f.reason
+    assert "'Hot?' had this value and let the lead go on, and the workflow failed before 'Enough?' could decide" in f.reason
+    assert cli(w, "detect")[0] == cli(w, "plan")[0] == EXIT_UNSURE and w.ledger.plans() == []
+
+
+@pytest.mark.parametrize("item, way, late_score", [({"tier": "warm", "score": 90}, "Hot?", False), ({"tier": "hot", "score": 50}, "Enough?", False), ({"tier": "hot", "score": 50}, "late", True)])
+def test_it_stays_not_due_when_one_of_them_said_no_or_the_first_could_not_know(tmp_path, item, way, late_score):
+    w = two_gates(tmp_path, item, way, late_score)
+    assert seen(w).verification == NOT_DUE and cli(w, "detect")[0] == 0, seen(w).reason
+
+
 # ---------------------------------------------------------------- every step that decides has to be named
 def two(tmp_path, at, way="early"):
     w = world(tmp_path, rule=rule_of("{value: source.tier, is: hot}", at=at))

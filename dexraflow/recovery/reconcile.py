@@ -18,7 +18,7 @@ from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE,
                     Change, Execution, FieldState, Finding, Message, Snapshot, Step, Task, at_path, operation_key, place)
-from .policy import Condition, Policy, Ref, ValueProblem, checked, normalize, same
+from .policy import Condition, OnlyWhen, Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
 OPTED_OUT = "hs_email_optout"            # HubSpot: "Unsubscribed from all email"
@@ -124,9 +124,13 @@ def _or_none(ref: Ref, policy: Policy, execution: Execution, field: str, left: l
     return None
 
 
+def _order(execution: Execution) -> dict[str, tuple[float, int]]:
+    return {n: (s.started_at.timestamp() if s.started_at else 0.0, i) for i, (n, s) in enumerate(execution.steps.items())}
+
+
 def _failed_before(execution: Execution, name: str) -> str:
     """A step that began before this one and failed, or of which nobody knows whether it did."""
-    order = {n: (s.started_at.timestamp() if s.started_at else 0.0, i) for i, (n, s) in enumerate(execution.steps.items())}
+    order = _order(execution)
     return next((n for n, s in execution.steps.items() if order[n] < order[name] and (s.state == UNKNOWN or s.state == FAILED and not s.handed)), "")
 
 
@@ -320,11 +324,21 @@ def _asked(kind: str, policy: Policy, execution: Execution) -> Asked | None:
             return Asked(None, f"{says}, but n8n has no reliable record of whether this step ran", seen, c.UNSUPPORTED, True)
         if step.name in execution.due or not set(every) & set(rule.decided_at):
             return Asked(None, f"{says}, but no step that `only_when.decided_at` names kept the workflow from it. So the rule of the policy and the one in n8n may not be the same", seen, c.UNSUPPORTED, True)
+        if AWAY not in [every.get(n) for n in rule.decided_at] and (passed := _let_on(rule, rows, policy, execution, every)):
+            return Asked(None, f"{says}, but {passed!r} had this value and let the lead go on, and the workflow failed before {next(n for n in rule.decided_at if n in every)!r} could decide. "
+                               "So the rule of the policy and the one in n8n may not be the same. A person has to look", seen, c.UNSUPPORTED, True)
         return Asked(False, f"{says}. The workflow did not do it either", seen)
     unnamed = [n for n in still or every if n not in rule.decided_at]
     against = next((n for n, says in every.items() if says == AWAY and n in rule.decided_at), "") if step.name not in execution.due else ""
     lifts = bool(still) and not unnamed and not against and execution.status != "success" and not execution.rerouted and not execution.ended_by
     return Asked(True, "", seen, lifts=lifts, against=against, unnamed=unnamed)
+
+
+def _let_on(rule: OnlyWhen, rows: list, policy: Policy, execution: Execution, every: dict[str, str]) -> str:
+    """A step that decides, that had the value the policy says no to, and that let the lead go on all the same."""
+    order = _order(execution)
+    return next((n for n in rule.decided_at if n not in every and n in order and execution.step(n).state == REPORTED_SUCCESS
+                 and any(holds is False and order.get(policy.sources[x.ref.source], order[n]) <= order[n] for x, holds, _, _ in rows)), "")
 
 
 def changed_since(fs: FieldState, execution: Execution) -> bool:

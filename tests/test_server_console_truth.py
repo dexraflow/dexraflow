@@ -16,6 +16,7 @@ from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from playwright.sync_api import expect  # noqa: E402
 from server_world import Person  # noqa: E402
+from test_recovery_elsewhere import with_sheet  # noqa: E402
 from test_server_client import person as sdk_of  # noqa: E402
 from test_server_console import browser, c, everybody, tab, w, words  # noqa: E402, F401
 
@@ -77,6 +78,18 @@ def test_all_is_well_is_said_only_when_it_is_known(tab, w, c):
     t = tab(c.operator)
     assert FINE in words(t.open("overview"))
     w.pg.sql("update jobs set result = (result::jsonb - 'only_seen')::text where kind='detect'")          # as an older version noted it
+    said = words(t.go("overview"))
+    assert FINE not in said and "The next look says it." in said
+
+
+def test_a_failed_step_that_the_policy_does_not_cover_is_not_all_is_well(tab, w, c):
+    c.gtm.batch(2, fails=(), goes_on=True)
+    with_sheet(c.gtm, executionStatus="error", error={"message": "<b>No more rows</b>", "httpCode": "400"}, data=None).update(status="error", finished=False)
+    w.work()
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert "Failed in n8n, and the policy does not cover it: Execution 7001: step Log to sheet, 2 leads. n8n says: <b>No more rows</b> (HTTP 400)" in said and FINE not in said
+    w.pg.sql("update jobs set result = (result::jsonb - 'failed_elsewhere')::text where kind='detect'")   # as an older version noted it
     said = words(t.go("overview"))
     assert FINE not in said and "The next look says it." in said
 

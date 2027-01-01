@@ -24,7 +24,7 @@ from . import ledger as L
 from ..util import visible
 from .batch import Batches, state_of
 from .engine import RecoveryEngine
-from .model import COMPLETE, Execution
+from .model import Execution
 from .policy import Policy
 from .reconcile import Reconciliation
 from .together import at_once
@@ -157,7 +157,7 @@ class RecoveryService:
         results, complete = engine.detect(policy, within("lookback_hours", lookback_hours), within("limit", limit), include_success or policy.check_successful, confirmed)
         fine = {rows[0].execution.id for rows in _by_execution(results) if rows[0].execution.status == "success"
                 and not (rows[0].execution.whole or rows[0].execution).refused          # a lead that never got to the list is in no finding
-                and all(r.findings and all(f.verification == COMPLETE for f in r.findings) for r in rows)}
+                and all(r.confirmed for r in rows)}
         fine -= set(self.ledger.unclear()) if fine else set()
         return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})
 
@@ -274,7 +274,7 @@ def as_json(result: Reconciliation) -> dict[str, Any]:
     ex = result.execution
     return {"execution": ex.id, "workflow": ex.workflow_id, **({"lead": ex.position, "of": ex.of, "state": state_of(result)} if ex.of else {}),
             **({"refused_before_the_list": ex.refused} if ex.refused else {}),
-            "contact": result.object_id, "not_covered": result.not_covered,
+            "contact": result.object_id, "not_covered": result.not_covered, "failed_elsewhere": result.failed_elsewhere,
             "operations": [{**{k: getattr(f, k) for k in keep}, "changes": [vars(x) for x in f.changes]} for f in result.findings]}
 
 

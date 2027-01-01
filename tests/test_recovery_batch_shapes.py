@@ -1311,6 +1311,6 @@ def test_a_step_that_once_worked_for_all_leads_is_not_taken_for_the_first_one_af
 
 
 def test_a_long_list_of_leads_says_how_many_there_are():
-    said = cli._undone([(n, ["Assign owner"]) for n in range(1, 101)])[0]
+    said = cli._undone([(n, ["Assign owner"], []) for n in range(1, 101)])[0]
     assert "(100 leads: 1, 2, 3," in said and said.endswith("19, 20 and 80 more).")
-    assert cli._undone([(3, ["Assign owner"])])[0].endswith("(lead 3).") and cli._undone([(3, ["Assign owner"]), (5, ["Assign owner"])])[0].endswith("(leads 3, 5).")
+    assert cli._undone([(3, ["Assign owner"], [])])[0].endswith("(lead 3).") and cli._undone([(3, ["Assign owner"], []), (5, ["Assign owner"], [])])[0].endswith("(leads 3, 5).")

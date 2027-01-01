@@ -121,6 +121,7 @@ dexraflow recovery validate policy.yaml
 | `workflow.id` | The workflow's id in n8n |
 | `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
 | `workflow.check_successful` | Optional, `false` by default. `true`: `detect` also checks the runs that n8n calls successful. [What this means](#runs-that-n8n-calls-successful) |
+| `workflow.accept_failures_of` | Optional. A list of steps outside of `outcome` that may fail without anybody having to look. [What this means](#steps-that-the-policy-does-not-cover) |
 | `sources` | A short name for each n8n node a value may come from |
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
@@ -309,6 +310,32 @@ What that plan wrote then stays unknown, so look at the contact first.
 
 The approver's name is the computer's user name or what `--by` says. It is a record, not a login:
 anyone who can run the command and read the keys can approve.
+
+## Steps that the policy does not cover
+
+A workflow has more steps than a policy describes: a row in a sheet, a deal, a lookup. Dexraflow does not repair those. When one of them failed, it says so, with n8n's error:
+
+```text
+  n8n step Log to sheet: failed, and the policy does not cover it. n8n says: The sheet has no more rows (HTTP 400).
+```
+
+- **Such a run is never called complete.** `inspect`, `detect` and `plan` name the step and end with exit code 4 when all else is there. In a batch the lead counts as "not known".
+- A plan for the rest names it under "Not fixed by this plan", and that is a part of what you approve.
+- Only a step that failed is named in this way. One that did not run is listed in the plan only: the workflow may have gone another way.
+- When a step of a batch failed and n8n does not say for which leads, it is named for each lead it can be about.
+- n8n's error is shown without keys and email addresses. It can still have another value of the lead in it.
+- A run that n8n calls successful is only looked at with [`check_successful`](#runs-that-n8n-calls-successful) or `--include-success`. Without that, a failed step that n8n went on after stays unseen.
+
+If you do not care about a step, say so in the policy:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  accept_failures_of: [Log to sheet]
+```
+
+This holds for every run. A step that `outcome` describes cannot be in the list.
 
 ## Several leads in one execution
 
@@ -536,7 +563,7 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 All but `demo` take `--json`.
 
 **Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
-4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found, or leads of a batch still waiting.
+4 not enough evidence, an outcome that could not be confirmed, or a failed step that the policy does not cover. 5 unfinished outcomes found, or leads of a batch still waiting.
 `apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
 and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.
 

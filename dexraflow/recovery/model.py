@@ -111,6 +111,7 @@ class Step:
     several: bool = False                # it was handed several items, or is part of a loop, whatever its own output shows
     by_item: bool = False                # FAILED only because an item it handed on has a field `error`: a request that failed, or a lead's own data
     passes: bool = False                 # `by_item`, but the error can be the one it was given: its own answer cannot be judged
+    handed: bool = False                 # `by_item`, and the error is in the data that it only hands on: this step did not fail
     opaque: bool = False                 # it can do several things inside, such as a sub-workflow: a failure does not say none was done
 
     @property

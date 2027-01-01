@@ -52,6 +52,8 @@ _UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 _SHORT_WAIT = 3600
 # Nodes that can do several things before they fail.
 _OPAQUE = ("executeWorkflow", "code", "aiTransform", "function", "functionItem", "executeCommand", "ssh")
+# Nodes that only hand on data: an error in an item can be that of an earlier step, or a field of the lead.
+_HANDS_ON = ("set", "noOp", "dateTime", "crypto", "renameKeys", "aggregate", "respondToWebhook", *_BRANCHES, "merge", "wait", "sort", "splitOut", "summarize", "code", "function", "functionItem")
 _PLACEHOLDER = "isArtificialRecoveredEventItem"
 _SECONDS = 100_000_000_000      # below this a number is seconds: as milliseconds it would be before 1974
 _UNFINISHED = ("waiting", "new", "running")      # in the order an execution goes through them
@@ -125,6 +127,11 @@ def _does(node: dict) -> tuple[str, str]:
         what = what or ("deal" if node.get("typeVersion") == 1 else "contact")
         how = how or _HUBSPOT.get(what, "create")
     return what, how
+
+
+def _starts(node: dict) -> bool:
+    kind = str(node.get("type") or "").rpartition(".")[2]
+    return kind == "webhook" or kind.endswith("Trigger")
 
 
 def _passes_on(node: dict) -> bool:
@@ -641,6 +648,9 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
             s = ex.steps.get(str(n.get("name")))
             if s and s.by_item and (not _kind(n) or len(ex.makes.get(s.name, ())) == len(CREATES)):       # it may hand back what it was given, and an older error in it
                 s.passes = any(x is not s and x.error == s.error and x.started_at and s.started_at and x.started_at <= s.started_at for x in ex.steps.values())
+            if s and s.by_item and (_kind(n) in _HANDS_ON or _starts(n)):
+                s.handed = _starts(n) or not (n.get("continueOnFail") or str(n.get("onError", "")).startswith("continue")) or any(
+                    x is not s and x.error and s.error and s.error.message in x.error.message and x.started_at and s.started_at and x.started_at <= s.started_at for x in ex.steps.values())
             if n.get("retryOnFail") and str(n.get("name")) in ex.steps:
                 ex.steps[str(n.get("name"))].retried = True
     if raw.get("dataTooLargeToDisplay"):

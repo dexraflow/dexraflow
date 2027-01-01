@@ -40,6 +40,10 @@ All notable changes to this project are recorded here. The format follows
 - `dexraflow recovery` (experimental), tested with simulated services:
   - a HubSpot node of n8n whose operation is left out, because it is the default, is read as what it does. What comes after one
     that creates a deal or a company counts as wanted
+  - **a run in which a step outside of the policy failed is not called complete any more.** `inspect`, `detect` and `plan` name the step with n8n's error,
+    and end with exit code 4 where they ended with 0. So do plans, batches, the server's daily look and the console. This is about runs that are looked at: one that
+    n8n calls successful still needs `check_successful` or `--include-success`
+  - a step that did not run is not said to have failed to finish: the workflow may have gone another way
 
 ### Added
 
@@ -61,6 +65,8 @@ All notable changes to this project are recorded here. The format follows
   Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan, their policy does not cover them any more, or an approver puts them away. What nobody approved within its 24 hours ends as `expired` and does not come back.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
+- `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
+  its approvals. Tested with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

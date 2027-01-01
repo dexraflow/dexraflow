@@ -30,7 +30,7 @@ PUT_OFF = "lead_put_off"
 
 
 def state_of(result: Reconciliation) -> str:
-    if result.findings and all(f.verification == COMPLETE for f in result.findings):
+    if result.confirmed:
         return FINE
     if any(f.recoverable for f in result.findings):
         return TO_RECOVER
@@ -57,7 +57,7 @@ class Batches:
         for r in results:
             try:
                 plan = self.engine.propose(policy, r, **who)[0]
-                why = next((f.reason for f in r.findings if f.verification != COMPLETE), "")
+                why = r.why_open
             except DexraflowError as e:             # being applied right now, or recovered a moment ago
                 if e.code != "DX503":
                     raise

@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -447,6 +448,7 @@ class Run:
         return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
                           "refused_before_the_list": [{"execution": x, "step": step, "items": n} for x, steps in found.refused.items() for step, n in steps.items()][:100],
+                          "failed_elsewhere": self.failed_elsewhere(found),
                           "for_a_person": self.undone(found, False), "only_seen": self.undone(found, True) if policy.mode != "approval_required" else [],
                           "confirmed": sorted(found.confirmed)}, every
 
@@ -461,6 +463,12 @@ class Run:
                     at = (r.execution.id, f.step, f.kind, f.verification)
                     rows[at] = rows.get(at, 0) + 1
         return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]
+
+    @staticmethod
+    def failed_elsewhere(found: Any) -> list[dict]:
+        """The steps that failed and that the policy does not cover, with n8n's error. Keys and addresses are taken out of it."""
+        rows = Counter((r.execution.id, x["step"], x["error"]) for r in found.results for x in r.failed_elsewhere)
+        return [{"execution": x, "step": step, "error": error, "leads": n} for (x, step, error), n in list(rows.items())[:100]]
 
     def apply(self, target: str, by: str) -> tuple[str, dict, float | None]:
         rb, looks, ids = batch_id(target), int((self.job["result"] or {}).get("looks", 0)), self.plans()

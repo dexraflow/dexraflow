@@ -11,6 +11,7 @@ import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld  # noqa: E402
+from test_recovery_elsewhere import with_sheet  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
@@ -204,6 +205,17 @@ def test_everyone_can_see_how_the_look_is_doing_and_what_it_leaves_to_a_person(w
     assert look()["looked_at"] and not look()["problem"]
     assert {x["action"] for x in look()["for_a_person"]} >= {"create_follow_up_task"}, look()
     assert "example.com" not in str(look()) and "confirmed" not in look()
+
+
+def test_the_look_and_the_jobs_name_a_failed_step_that_the_policy_does_not_cover(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")}).status_code == 201
+    c.gtm.batch(2, fails=(), goes_on=True)
+    with_sheet(c.gtm, executionStatus="error", error={"message": "No row for lead2@example.com", "httpCode": "400"}, data=None).update(status="error", finished=False)
+    w.work()
+    look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+    assert [(x["execution"], x["step"], x["leads"]) for x in look["failed_elsewhere"]] == [("7001", "Log to sheet", 2)] and "No row for <email> (HTTP 400)" in look["failed_elsewhere"][0]["error"]
+    assert "example.com" not in str(look) and not look["waiting"] and not look["for_a_person"] and looked(c)[1]["confirmed"] == []
 
 
 def test_a_policy_that_is_switched_on_again_is_looked_at_again(w):

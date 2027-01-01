@@ -130,6 +130,7 @@ class Policy:
     enrollment: EnrollmentRule | None = None
     check_successful: bool = False             # look also at executions that n8n calls successful: did they do what `outcome` says?
     max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
+    accept_failures_of: tuple[str, ...] = ()  # steps outside of `outcome` that may fail without anybody having to look, and without holding anything back
 
     def kinds(self) -> list[str]:
         """In the order they are done. People are told last, when the record is right."""
@@ -326,7 +327,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     if mode is not None and mode not in MODES:
         bad("mode", f"must be {' or '.join(MODES)}. Unattended writing does not exist")
 
-    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful"), ("connector", "id"), top.get("workflow") or {})
+    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful", "accept_failures_of"), ("connector", "id"), top.get("workflow") or {})
     also = wf.get("check_successful", False)
     if not isinstance(also, bool):
         bad("workflow.check_successful", "must be true or false")
@@ -517,6 +518,9 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             bad(where, "names the same thing twice")
         return v
 
+    accepted = [x.strip() for x in names("workflow.accept_failures_of", wf.get("accept_failures_of"), None)]
+    for x in sorted(steps("owner", "task", "enrollment", "message") & set(accepted)):
+        bad("workflow.accept_failures_of", f"`{x}` is a step that `outcome` describes, so its failure cannot be accepted")
     allowed = names("recovery.allowed_actions", r.get("allowed_actions"), ACTIONS)
     forbidden = names("recovery.forbidden_actions", r.get("forbidden_actions"), ACTIONS)
     for x in sorted(set(allowed) & set(forbidden)):
@@ -556,7 +560,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment, also, max_batch), []
+                  digest(data), path, message, enrollment, also, max_batch, tuple(accepted)), []
 
 
 # ---------------------------------------------------------------- values

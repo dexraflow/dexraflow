@@ -161,7 +161,8 @@ Dexraflow by hand, at HubSpot under Settings, Integrations, Connected apps. **By
 ## Failures are found without anybody asking
 
 A stored policy is looked at every 15 minutes, and within about a minute after n8n sends an event to `/v1/executions/events`. After a look that took too long the next one comes an hour later. With `mode: approval_required`, what can be corrected becomes a plan that waits for an approver. With `read_only` there is no plan, and
-`only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
+`only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, under
+`failed_elsewhere` which [steps that the policy does not cover](README.md#steps-that-the-policy-does-not-cover) failed, with n8n's error, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
 [`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
 

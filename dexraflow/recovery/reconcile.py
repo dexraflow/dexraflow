@@ -42,7 +42,19 @@ class Reconciliation:
     object_id: str | None = None
     owner_id: str | None = None                               # who has the contact now
     subject_problem: str = ""
-    not_covered: list[str] = field(default_factory=list)      # steps that did not finish and no rule covers
+    not_covered: list[str] = field(default_factory=list)      # steps that did not run, or not to their end, and no rule covers
+    failed_elsewhere: list[dict[str, str]] = field(default_factory=list)            # those of them that failed: {step, error}. Without what the policy accepts
+
+    @property
+    def confirmed(self) -> bool:
+        """Is all there that the policy describes, and did nothing else fail?"""
+        return bool(self.findings) and all(f.verification == COMPLETE for f in self.findings) and not self.failed_elsewhere
+
+    @property
+    def why_open(self) -> str:
+        """The first reason why it is not."""
+        return next((f.reason for f in self.findings if f.verification != COMPLETE), "") or \
+            next((f"the step {x['step']!r}, which the policy does not cover, failed: {x['error']}" for x in self.failed_elsewhere), "")
 
 
 def marker(key: str) -> str:
@@ -156,6 +168,24 @@ def _wrote_it(step: Step, name: str, fs: FieldState) -> bool:
             and step.started_at - SKEW <= fs.changed_at <= step.ended_at + SKEW)
 
 
+def _says(step: Step) -> str:
+    """n8n's error, without keys and addresses."""
+    e = step.error
+    return (e.message + (f" (HTTP {e.http_status})" if e.http_status else "")) if e else "n8n does not say why"
+
+
+def _failed(execution: Execution, name: str) -> str:
+    """n8n's error of a step that failed, "" when it did not. Of a batch n8n can know only that it failed, and not for which lead."""
+    if execution.retry_success_id not in (None, execution.id):           # n8n's own retry finished it
+        return ""
+    step, all_ = execution.step(name), execution.whole.step(name) if execution.whole else None
+    if step.state == FAILED and not step.handed:
+        return _says(step)
+    if step.state == UNKNOWN and all_ and all_.state == FAILED and not all_.handed:
+        return f"{_says(all_)}. n8n does not say for which leads"
+    return ""
+
+
 def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
               skip: tuple[str, ...] = (), outreach: OutreachDestination | None = None) -> Reconciliation:
     """One finding per operation the policy describes, except those in `skip`."""
@@ -163,6 +193,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
     kinds = [k for k in policy.kinds() if k not in skip]
     covered = {policy.step_for(k) for k in policy.kinds()}
     out.not_covered = [n for n in execution.known_steps if n not in covered and execution.step(n).state != REPORTED_SUCCESS] if execution.readable else []
+    out.failed_elsewhere = [{"step": n, "error": why} for n in out.not_covered if n not in policy.accept_failures_of and (why := _failed(execution, n))]
 
     def finding(kind: str, state: str, why: str, cls: str = "", **kw) -> Finding:
         step = execution.step(policy.step_for(kind))
@@ -171,7 +202,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                     cls, human_required=bool(known and known.human) and state != COMPLETE, **kw)
         f.recoverable = state == INCOMPLETE and bool(known and known.recoverable)
         if step.error:
-            f.evidence.append(f"n8n: {step.name!r} failed: {step.error.message}" + (f" (HTTP {step.error.http_status})" if step.error.http_status else ""))
+            f.evidence.append(f"n8n: {step.name!r} failed: {_says(step)}")
         elif step.state == UNKNOWN and execution.whole and execution.whole.step(step.name).state == FAILED:
             f.evidence.append(f"n8n: {step.name!r} failed at another lead of the batch, and n8n does not say what became of this one")
         else:

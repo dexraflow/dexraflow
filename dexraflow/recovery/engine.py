@@ -781,6 +781,7 @@ class RecoveryEngine:
             "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
             "not_covered": result.not_covered, "actions": actions, "preconditions": [list(p) for p in policy.preconditions],
             "approval_expiry_minutes": policy.approval_expiry_minutes,
+            **({"failed_elsewhere": result.failed_elsewhere} if result.failed_elsewhere else {}),
             **({"refused_before_the_list": ex.refused} if ex.refused else {}),      # the one lead on the list: whoever decides has to know that there were others
         }
         if self.channel and policy.message and any(f.kind == MESSAGE for f in todo):

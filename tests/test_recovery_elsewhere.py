@@ -422,8 +422,20 @@ def test_a_contact_that_was_never_saved_is_not_said_to_be_deleted(tmp_path):
     w = inquiry(tmp_path, [(SAVE, LIMIT)], known=False)
     said = missing(w)
     assert f"This execution did not save it: the step '{SAVE}' failed. n8n says: The service is receiving too many requests" in said and "deleted" not in said
-    assert said.endswith("retry this execution in n8n: https://docs.n8n.io/workflows/executions/all-executions/")
+    assert "You can retry this execution in n8n (https://docs.n8n.io/workflows/executions/all-executions/), because " in said
     assert repaired(w)[1:] == (0, 0)
+
+
+def test_the_reason_for_a_contact_that_is_not_there_is_said_once_with_its_cause(tmp_path):
+    w = inquiry(tmp_path, [(SAVE, LIMIT)], known=False)
+    for action in ("inspect", "detect", "plan"):
+        code, said = on(w, action)
+        assert code == EXIT_UNSURE and said.count("This execution did not save it") == 1 and "cause: rate limiting. A person has to look at this" in said, said
+        assert "/." not in said and "Update contact properties" not in said
+    for f in w.look():
+        assert (f.verification, f.failure_class, f.recoverable, f.human_required) == (UNKNOWN, classify.RATE_LIMIT, False, True)
+    w.hubspot.add_contact("555", T0 - MINUTE, email="ada@example.com")
+    assert "Update contact properties: " in on(w, "inspect")[1]
 
 
 def test_the_retry_in_n8n_is_named_only_when_nothing_was_written_before(tmp_path):
@@ -437,7 +449,7 @@ def test_the_retry_in_n8n_is_named_only_when_nothing_was_written_before(tmp_path
 
 
 def test_a_contact_that_the_execution_saved_may_have_been_deleted(tmp_path):
-    assert "deleted or merged" in missing(inquiry(tmp_path, [*FOUND, (DEAL, FULL)], known=False))
+    assert "HubSpot has no such contact. It was never saved, or it was deleted or merged" == missing(inquiry(tmp_path, [*FOUND, (DEAL, FULL)], known=False))
 
 
 @pytest.mark.parametrize("method, path, way", [("POST", "/crm/v3/objects/contacts", "create"), ("POST", "/crm/v3/objects/contacts/batch/upsert", "upsert"), ("POST", "/contacts/v1/contact/createOrUpdate/email/{{ $json.email }}/", "upsert"),

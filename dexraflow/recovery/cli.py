@@ -1,8 +1,8 @@
 """`dexraflow recovery ...`: look, propose, approve, apply.
 
 Exit codes: 0 done, or nothing left to recover; 1 an error, a refused or failed correction, or a policy that does not fit the run;
-4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a workflow id
-that n8n does not know; 5 unfinished outcomes found, leads of a batch still waiting, or the workflow did not run.
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or nobody can
+tell whether the workflow ran as often as the policy expects; 5 unfinished outcomes found, leads of a batch still waiting, or the workflow did not run.
 """
 from __future__ import annotations
 
@@ -231,15 +231,16 @@ def show_evidence(ex: Execution, as_json: bool, out: Out) -> int:
 MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN), NOT_DUE: ("not due", ui.GOOD)}
 
 
-def _found(result: Any, once: bool = False) -> list[str]:
-    """What was found for each change. `once`: the reason is the same for all of them, so it is said without their names."""
+def _found(result: Any, one: bool = True) -> list[str]:
+    """What was found for each change. Without a contact they all have one reason. Then it is said once, without their names. `one`: the execution was about one lead."""
+    once = len({f.reason for f in result.findings}) == 1 and not result.object_id and (len(result.findings) > 1 or not one)
     rows = []
     for f in result.findings[:1] if once else result.findings:
         word, tone = MARK[f.verification]
         rows.append(f"  {ui.status(word.upper(), tone)}  {'' if once else f.label + ': '}{text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
         if f.failure_class and f.verification not in SETTLED:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
-        if f.only_when and f.verification != COMPLETE:
+        if f.only_when and (f.verification == NOT_DUE or f.verification != COMPLETE and result.object_id):        # without a contact it decided nothing
             rows.append(f"        {_rule(f.only_when)}")
         if f.could_stop:
             rows.append(f"        is this step only for some leads? Then say so in the policy, with `only_when` and `decided_at: {text(json.dumps(f.could_stop, ensure_ascii=False), 400)}`")
@@ -332,8 +333,7 @@ def _batch_found(results: list, out: Out) -> None:
     for r in results:
         if any(f.verification not in SETTLED for f in r.findings):
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
-            whys = {f.reason for f in r.findings}           # one reason for all of it is said once
-            out("\n".join(_found(r, once=len(whys) == 1 and not r.object_id)))
+            out("\n".join(_found(r, one=False)))
     if undone := _undone((r.execution.position, r.not_covered, r.failed_elsewhere) for r in results):
         out("\n" + "\n".join(undone))
     out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
@@ -857,7 +857,9 @@ def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: 
         return 0 if plan or not _code([result]) else EXIT_UNSURE
     if plan is None:
         done, seen, lost = _code([result]) == 0, _seen(policy.kinds()), _not_listed(_refused(result.execution))
-        out(ui.verdict(f"Nothing to recover{' for the one lead on the list' if lost else ''}: {_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome{' of it' if lost else ''}." if done
+        off = [f.verification == NOT_DUE for f in result.findings]
+        shown = "nothing that the policy describes was due for this lead" if all(off) else f"{_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome{' of it' if lost else ''}{' that was due' if any(off) else ''}"
+        out(ui.verdict(f"Nothing to recover{' for the one lead on the list' if lost else ''}: {shown}." if done
                        else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done and not lost else ui.WARN))
         for line in lost:
             out(line)

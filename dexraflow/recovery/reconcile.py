@@ -388,18 +388,19 @@ def _failed(execution: Execution, name: str) -> str:
     return ""
 
 
-def _not_saved(execution: Execution) -> str:
-    """HubSpot has no contact with this address: did this execution fail to make it? Empty when it may have made one."""
+def _not_saved(execution: Execution) -> tuple[str, str]:
+    """HubSpot has no contact with this address: did this execution fail to make it? (why, its class). Empty when it may have made one."""
     if any(execution.step(n).state in (REPORTED_SUCCESS, UNKNOWN) for n in execution.saves):
-        return ""
+        return "", ""
     for name, again in execution.saves.items():
         if why := _failed(execution, name):
+            step = execution.step(name) if execution.step(name).error or not execution.whole else execution.whole.step(name)
             return (f"HubSpot has no such contact. This execution did not save it: the step {name!r} failed. n8n says: {why.rstrip('.')}" + (
-                ". It creates or updates, and no step before it wrote anything that n8n shows, so you can retry this execution in n8n: https://docs.n8n.io/workflows/executions/all-executions/"
-                if again and not execution.item else ""))
+                ". You can retry this execution in n8n (https://docs.n8n.io/workflows/executions/all-executions/), because the step creates or updates, and n8n shows no write before it"
+                if again and not execution.item else "")), c.classify_step(step)[0]
         if execution.retry_success_id in (None, execution.id) and (name in execution.due or name in execution.likely):
-            return f"HubSpot has no such contact. This execution did not save it: the step {name!r} never ran"
-    return ""
+            return f"HubSpot has no such contact. This execution did not save it: the step {name!r} never ran", c.UNSUPPORTED
+    return "", ""
 
 
 def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
@@ -472,10 +473,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             out.object_id = match.object_id
             snapshot = destination.read(match.object_id, needed_fields(policy, bool(execution.item)))
         if match.state != "one" or snapshot is None:
-            why = (policy.subject_key == "email" and match.state == "none" and _not_saved(execution)) or match.why or "HubSpot has no such contact"
-            out.subject_problem = why
+            why, cls = _not_saved(execution) if policy.subject_key == "email" and match.state == "none" else ("", "")
+            out.subject_problem = why = why or match.why or "HubSpot has no such contact"
             many = match.state == "many"
-            return all_unknown(why, c.DUPLICATE if many else c.UNSUPPORTED, CONFLICTED if many else UNKNOWN)
+            all_unknown(why, c.DUPLICATE if many else cls or c.UNSUPPORTED, CONFLICTED if many else UNKNOWN)
+            for f in out.findings:
+                f.human_required |= f.verification != NOT_DUE
+            return out
     except Unresolved as e:
         out.subject_problem = e.why
         return all_unknown(f"the contact cannot be identified: {e.why}", e.failure_class)

@@ -11,7 +11,7 @@ from dexraflow.recovery import ledger as L
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.batch import Batches
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
-from dexraflow.recovery.engine import RECORD_CHANGED, Refused
+from dexraflow.recovery.engine import RECORD_CHANGED, RecoveryEngine, Refused
 from dexraflow.recovery.model import COMPLETE, ENROLL, INCOMPLETE, MESSAGE, NONE, NOT_DUE, OWNER, TASK, UNKNOWN, UPDATE, digest
 from dexraflow.recovery.policy import PolicyError
 from dexraflow.testing.recovery_sim import AFTER, Fault
@@ -300,7 +300,7 @@ def test_any_step_that_can_hand_on_nothing_can_be_the_one_that_decides(tmp_path,
     assert seen(w).verification == INCOMPLETE and seen(w).recoverable
 
 
-@pytest.mark.parametrize("change", ["stop", "crash", "rerouted"])
+@pytest.mark.parametrize("change", ["stop", "beside", "crash", "rerouted"])
 def test_it_lifts_nothing_where_n8ns_record_is_no_proof(tmp_path, change):
     w = world(tmp_path)
     e = w.n8n.executions["7001"]
@@ -308,6 +308,13 @@ def test_it_lifts_nothing_where_n8ns_record_is_no_proof(tmp_path, change):
         e["workflowData"]["nodes"][2]["type"] = "n8n-nodes-base.stopAndError"
     elif change == "crash":
         e["status"] = "crashed"
+    elif change == "beside":             # so can one on another branch, which ended this one before it began
+        assert seen(w).recoverable
+        e["workflowData"]["nodes"].append({"name": "Not a lead", "type": "n8n-nodes-base.stopAndError", "parameters": {}})
+        e["workflowData"]["connections"]["Score lead"]["main"][0].insert(0, {"node": "Not a lead", "type": "main", "index": 0})
+        runs = e["data"]["resultData"]["runData"]
+        runs["Not a lead"] = runs.pop("Enrich")
+        e["data"]["resultData"]["lastNodeExecuted"] = "Not a lead"
     else:
         again = json.loads(json.dumps(e))
         again.update(id="7002", retryOf="7001", startedAt=(T0 + timedelta(minutes=1)).isoformat())
@@ -493,6 +500,36 @@ def test_a_message_that_dexraflow_may_have_sent_is_not_closed_by_a_new_rule(tmp_
     w.edit(rule, rule.replace("is: hot", "is: burning"))
     f = seen(w)
     assert (f.verification, f.recoverable, f.human_required) == (UNKNOWN, False, True) and "an earlier write by Dexraflow may have done it" in f.reason
+
+
+def test_after_a_message_was_sent_not_due_any_more_is_not_known(tmp_path):
+    """Nobody may close a plan as "nothing was written" when its message may be in the channel."""
+    w = world(tmp_path)
+    action, plan = w.planned()["body"]["actions"][0], {"body": {"record": {"id": "555"}}}
+    w.edit("is: hot", "is: burning")
+    fresh = w.engine(writes=False).inspect(w.policy, "7001")
+    fresh.findings[0].key, fresh.object_id = action["key"], "555"
+    assert fresh.findings[0].verification == NOT_DUE
+    assert [RecoveryEngine._compare(action, plan, fresh, sent=sent)[0] for sent in (False, True)] == ["changed", "unknown"]
+
+
+def test_nothing_to_recover_says_that_not_every_outcome_was_due(tmp_path):
+    w = world(tmp_path, way="cold", item={"tier": "warm"})
+    said = cli(w, "plan")[1]
+    assert "Nothing to recover: nothing that the policy describes was due for this lead." in said and "every outcome" not in said and "(here: \"warm\")" in said
+    w = world(tmp_path, way="cold", item={"tier": "warm"})
+    w.path.write_text(text_of(UPDATE, MESSAGE).replace("  step: Do it\n  only_when: " + HOT, "  step: Enrich"), encoding="utf-8")
+    w.hubspot.change("555", "lead_score", "87", "INTEGRATION", T0 + timedelta(seconds=5))
+    code, said = cli(w, "plan")
+    assert code == 0 and "Nothing to recover: HubSpot and Slack show every outcome that was due." in said, said
+
+
+def test_the_rule_is_not_repeated_where_it_decided_nothing(tmp_path):
+    w = world(tmp_path)
+    assert "only when source.tier is hot" in cli(w, "inspect")[1]
+    w.hubspot.contacts.clear()
+    said = cli(w, "inspect")[1]
+    assert "no such contact" in said and "only when source.tier" not in said
 
 
 def test_a_program_gets_the_rule_and_the_values(tmp_path):

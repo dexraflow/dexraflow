@@ -32,7 +32,7 @@ from .model import FieldState, Snapshot, Task, when
 
 CONTACT = f"{API}/crm/v3/objects/contacts"
 MAX_TASKS = 500
-GONE = "HubSpot has no such contact. It may have been deleted or merged"
+GONE = "HubSpot has no such contact. It was never saved, or it was deleted or merged"
 
 
 def _documented(read):

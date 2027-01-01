@@ -327,6 +327,7 @@ There are three answers:
 - **Your rule and the workflow do not agree.** The rule says no, and the step ran or failed. Or the rule says yes, and the IF node ran and sent the lead another way. Dexraflow says so and proposes nothing.
 - A value differs only in upper and lower case or in spaces, such as `Hot` and `hot`. n8n can have taken them for the same or not.
 - A value is missing, is of another kind, or looks like a key. An empty value is only an answer for `filled`. The step that gives it failed, or may have failed.
+- "Nobody was found" and "no address" are often a missing field, not an empty one: the step gives `{}`, or no item at all. Then each such run is "not known", with exit code 4. Name a value that the step always gives.
 - `decided_at` leaves out a step that could have kept the workflow from this one, or names one that the workflow does not have.
 - Two steps in `decided_at` decide, one of them had the value that your rule says no to and let the lead go on, and the workflow failed before the other. Your rule and the one in n8n may not be the same.
 
@@ -712,6 +713,7 @@ workflow:
 ```
 
 - **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say. [`only_when`](#a-step-that-is-done-only-for-some-leads) says for which leads it is due: the others are then "not due", and the run counts as fine.
+- **A workflow with two triggers**: a run that the other trigger started did not go through the steps of the policy, so it is "not known" at each look.
 - What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
 - A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
 - A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.

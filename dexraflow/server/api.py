@@ -510,8 +510,10 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX303", f"{target} is over, so it cannot be rejected", reason="closed")
         if key is None or not desk.store.was_noted(who.label, "rejected_by_request", this):        # before the plans are closed: the same request again finds nothing open, and would leave it out
             desk.store.note(who.label, "rejected", target, *([("rejected_by_request", this)] if key is not None else []))
+        away = [p for p in mine if can_be_put_away(desk.engine, p)]
+        listed = {**{p["id"]: [] for p in away}, **asking(desk.engine, desk.store._rows, away)}         # once for all: each question reads every plan of the execution
         for p in mine:
-            end(desk, p, why, cancel=False)
+            end(desk, p, why, cancel=False, listed=listed)
         job = desk.job(CLOSE, {"target": target, "why": why}, key) if any(ledger.plan(p["id"])["status"] == L.APPLYING for p in mine) else None
         confirmed(who, target, every)
         return Plain(job_view(desk, job), 202) if job else show(desk, target)
@@ -528,15 +530,16 @@ def create(settings: Settings) -> FastAPI:
         whole = [{"what": CANCELLED, "target": target, "by": who.label}] if target.startswith("RB-") else []
         settings.journal.add_all(who.tenant, [*whole, *({"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": who.label, **more} for p in plans)])
 
-    def end(desk: Desk, plan: dict, why: str, cancel: bool) -> None:
+    def end(desk: Desk, plan: dict, why: str, cancel: bool, listed: dict[int, list[str]] | None = None) -> None:
         """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal.
-        One that was closed before anybody approved it ends as rejected. Its changes stay as they are noted: a newer plan can hold them."""
+        One that was closed before anybody approved it ends as rejected. Its changes stay as they are noted: a newer plan can hold them.
+        `listed`: for which changes each of those is on the overview now. One that was closed only in this moment is asked about here."""
         for _ in range(3):
             p = desk.engine.ledger.plan(plan["id"])
             now = p["status"]
             if can_be_put_away(desk.engine, p) and not cancel:
-                listed = asking(desk.engine, desk.store._rows, [p]).get(p["id"], [])        # it speaks only for what it was on the overview for
-                desk.engine.ledger.move(p["id"], L.REJECTED, (L.INVALIDATED,), PUT_AWAY + (f": {why}" if why else ""), by=desk.caller.label, listed=listed)
+                mine = (listed if listed and p["id"] in listed else asking(desk.engine, desk.store._rows, [p])).get(p["id"], [])        # it speaks only for what it was on the overview for
+                desk.engine.ledger.move(p["id"], L.REJECTED, (L.INVALIDATED,), PUT_AWAY + (f": {why}" if why else ""), by=desk.caller.label, listed=mine)
                 return
             if now not in (L.WAITING, L.APPROVED):
                 return

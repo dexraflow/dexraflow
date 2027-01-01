@@ -516,6 +516,20 @@ def test_the_closed_proposals_of_a_batch_are_put_away_together(w):
     assert reject(c.approver, batch) == (409, "closed")
 
 
+def test_to_put_a_batch_away_asks_once_what_it_is_listed_for(w, monkeypatch):
+    """Each question reads every plan of the execution. Asked for each plan again, a batch of 400 leads took 24 seconds instead of one, and a batch can have 1,000."""
+    c = w.ready()
+    c.gtm.batch(4, fails=(1, 2, 3, 4))
+    target = c.planned()
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    asked, rows = [], Store._rows
+    monkeypatch.setattr(Store, "_rows", lambda self, sql, args=(): (asked.append(1) if "from recovery_plans" in sql else None, rows(self, sql, args))[1])
+    assert reject(c.approver, target)[0] == 200 and len(asked) == 1
+    monkeypatch.undo()
+    noted = [json.loads(x) for x, in w.pg.sql("select detail from recovery_events where event = 'plan_rejected'")]
+    assert sorted(map(sorted, (d["listed"] for d in noted))) == sorted(sorted(a["key"] for a in p["body"]["actions"]) for p in c.ledger().plans()) and len(noted) == 4
+
+
 @pytest.mark.parametrize("status", ["invalidated", "unresolved", "failed", "recovered", "expired"])
 def test_what_was_approved_or_is_uncertain_cannot_be_put_away(w, status):
     c = w.ready()

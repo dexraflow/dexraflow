@@ -579,6 +579,38 @@ def test_a_token_that_is_renewed_in_the_last_look_leads_to_another_look(w, monke
         assert meanwhile == "cancelled" or c.gtm.hubspot.value("1001", "lead_score") == "7"
 
 
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("nth", [1, 2, 3])
+@pytest.mark.parametrize("fails", [4, 5, 999])
+def test_a_lead_is_not_left_half_done_because_hubspot_does_not_say_whose_the_token_is(w, monkeypatch, status, nth, fails):
+    """A new token in the look before the nth change, and the question about its account fails more often than one request is tried."""
+    c = w.with_login()
+    target, looks, ended, waits, look = one_plan(c), [], [], [], E.RecoveryEngine._last_look
+
+    def last_look(*a):
+        looks.append(True)
+        return look(*a)
+
+    def hook(method, url):
+        if len(looks) == nth and "/contacts/1001" in url and method == "GET" and not ended:
+            ended.append(True)
+            w.hs.end()
+            w.hs.faults += [("GET /account-info", lambda: FakeResponse(status, {}, headers={"Retry-After": "7"} if status == 429 else {}))] * fails
+    monkeypatch.setattr(E.RecoveryEngine, "_last_look", last_look)
+    w.setup.engine["sleep"] = lambda s: waits.append(s)
+    w.hook = hook
+    j = c.apply(target)
+    before, waits = right_before_the_writes(w), [s for s in waits if s >= 2]
+    assert ended and all("/account-info" not in path for _, path in before), before
+    states = [p["status"] for p in c.ledger().plans()]
+    if fails < 999:
+        assert states == ["recovered"] and len(before) == 3 and results(c) == ["accepted"] * 3, j
+        assert waits == ([] if nth == 1 else [7.0 if status == 429 else 2.0])        # before the first change the job is given back in place of a wait
+    else:                                                   # and it does not go on like that for ever
+        assert len(before) == nth - 1 and states == (["approved"] if nth == 1 else ["failed"]), j
+        assert waits == ([] if nth == 1 else [7.0, 7.0, 8.0, 16.0] if status == 429 else list(E.PATIENCE))
+
+
 @pytest.mark.parametrize("times", [1, 99])
 def test_a_token_that_ends_right_before_a_write_sends_nothing_and_the_lead_is_looked_at_again(w, monkeypatch, times):
     """The second line: whatever happened since the look, the write itself does not wait for a new token."""

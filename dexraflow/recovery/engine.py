@@ -96,11 +96,11 @@ def to_look_at(results: list[dict]) -> str:
 
 
 class _NotNow(Exception):
-    """The last look before a write did not give a clear answer, and nothing was sent. `again`: see `NotSent`."""
+    """The last look before a write did not give a clear answer, and nothing was sent. `again`: see `NotSent`. `wait`: not before so many seconds."""
 
-    def __init__(self, why: str, again: bool = False):
+    def __init__(self, why: str, again: bool = False, wait: float = 0.0):
         super().__init__(why)
-        self.again = again
+        self.again, self.wait = again, wait
 
 
 class NotSent(DexraflowError):
@@ -1138,14 +1138,14 @@ class RecoveryEngine:
             return service.prepare()
         except DestinationError as e:
             self.refused = e.kind
-            raise _NotNow(mask(str(e), emails=True)[:200]) from e
+            raise _NotNow(mask(str(e), emails=True)[:200], e.kind in (RATE_LIMITED, UNAVAILABLE), min(MAX_WAIT, e.wait or 0.0)) from e
 
     def _once_more(self, e: _NotNow, plan: dict, times: int) -> None:
         """Nothing was sent, because somebody who has to be asked first gave no answer. The next run can try again, but not when the approval is noted as used:
         then only this one may go on with it, so it waits a while itself. It comes back when everything is to be looked at once more."""
         if not e.again or times > len(PATIENCE) or not (self.spent and self.spent(plan["id"])):
             raise e
-        self.sleep(PATIENCE[times - 1])
+        self.sleep(max(PATIENCE[times - 1], e.wait))
 
     def _doubt_now(self, plan: dict) -> str:
         """`_doubt` for a plan that is being applied: no answer stops it before the next write. It only reads, so after a silence it can be asked again."""

@@ -2,8 +2,10 @@
 import logging
 import re
 import threading
+import time
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -837,6 +839,27 @@ def test_a_worker_that_hangs_in_the_middle_of_a_lead_gives_no_sign(w, monkeypatc
         monkeypatch.setattr(http.time, "sleep", hangs)
     c.apply(target)
     assert seen and not any(seen) and states(c) == ["recovered"]
+
+
+def test_a_service_that_gives_one_more_page_for_ever_is_no_sign_of_work(w, monkeypatch):
+    """Each page of the customer's n8n comes after 20 seconds and names a next one. That holds the worker for hours, and only the health check can free it for the others."""
+    c = w.with_login()
+    target, real, pages = one_plan(c), c.gtm.n8n.request, []
+    given, began = signs(w, c, monkeypatch), c.gtm.now
+    monkeypatch.setattr(W, "time", SimpleNamespace(monotonic=lambda: (c.gtm.now - began).total_seconds(), sleep=lambda s: None, time=time.time))
+
+    def request(method, url, **kw):
+        if not url.split("?")[0].endswith("/executions"):
+            return real(method, url, **kw)
+        pages.append(url)
+        c.gtm.now += timedelta(seconds=20)
+        return FakeResponse(200, {"data": [], "nextCursor": f"m{len(pages)}"})
+    monkeypatch.setattr(c.gtm.n8n, "request", request)
+    c.apply(target)
+    assert (c.gtm.now - began).total_seconds() > 2 * W.MOST_SLOW, len(pages)
+    last = max(x for x in given if (x - began).total_seconds() <= W.MOST_SLOW)
+    assert (last - began).total_seconds() > W.MOST_SLOW - 60            # up to then a slow service is no reason to end the worker
+    assert longest(given, c.gtm.now) > health.SILENT and states(c) == ["approved"]
 
 
 @pytest.mark.parametrize("times", [1, 99])

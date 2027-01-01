@@ -47,6 +47,7 @@ MOST_DEATHS = {APPLY: 25, CLOSE: 25}     # one after the other. A job whose work
 MOST_DEATHS_LOOKING = 5                  # for what only reads: what kills the worker is then probably in what it reads
 AT_MOST = 5 * 60                         # seconds for a look, so that one slow n8n does not hold the worker for the others
 SLOWER = 4                               # after a look that took too long the next one waits so many times longer
+MOST_SLOW = 30 * 60                     # seconds after the last step of a job that writes, for which questions and waits count as a sign of life. A service that gives one more page for ever is no work
 ASK_EVERY = 10                           # seconds, while it looks: does anybody still want it?
 ENDING, PAUSE, CHANGED = "the worker is being restarted", "work for this customer is paused", "where Dexraflow may write was changed"
 SILENT = "the database did not say whether somebody stopped it"
@@ -139,6 +140,7 @@ class Run:
         self.tokens: Tokens | None = None       # the login at HubSpot, when the connection has one
         self.progress = False                   # did this run bring a lead to its end?
         self._until, self._asked, self._asking = time.monotonic() + AT_MOST, time.monotonic(), threading.Lock()
+        self._step = time.monotonic()
 
     def connect(self) -> Connection:
         return Connection(self.setup.dsn, self.tenant, self.setup.schema)
@@ -160,8 +162,18 @@ class Run:
         if why := self.locked():
             raise NotSent(why[0].upper() + why[1:], again=True, reason=qualification.OFF) if why == qualification.UNREADABLE else qualification.refused()
 
-    def before_sending(self, plan: int) -> None:
+    def step(self) -> None:
+        """The job came to its next lead, or to the next change of one."""
+        self._step = time.monotonic()
         self.setup.beat()
+
+    def goes_on(self) -> None:
+        """A question or a wait: a sign of life too, but not for ever."""
+        if time.monotonic() - self._step < MOST_SLOW:
+            self.setup.beat()
+
+    def before_sending(self, plan: int) -> None:
+        self.step()
         if why := self.locked():                # before the approval is noted as used: it stays good
             raise NotSent(why, again=why == qualification.UNREADABLE)
         # A lead can wait for minutes until its first change. Once something of it was written, it is done to its end.
@@ -226,7 +238,7 @@ class Run:
         sleep = self.setup.engine.get("sleep", time.sleep)
 
         def wait(seconds: float) -> None:       # between two tries of a question that got no answer, for example
-            self.setup.beat()
+            self.goes_on()
             sleep(seconds)
         common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine, "sleep": wait}
         if use == STORED:
@@ -258,7 +270,7 @@ class Run:
 
     def stop(self, begun: bool = False) -> str:
         """Asked before each lead, and once more before its first change (`begun`). It asks the database, so that a stop counts at once."""
-        self.setup.beat()
+        self.step()
         answered = self.lease.renew() or self.lease.renew()        # the second time over a new connection
         if why := self.lease.stop():
             return why
@@ -313,7 +325,7 @@ class Run:
     def go(self) -> tuple[str, dict, float | None]:
         # Each question and each round of a wait gives the sign of life: a busy service can hold one lead for longer than `health.SILENT`. Nothing gives it while an answer does not come, so who hangs is silent.
         writes = self.job["kind"] in (APPLY, CLOSE)
-        before = http.limits.set(http.Limits(self.setup.beat if writes else self.may_ask, self.setup.beat))
+        before = http.limits.set(http.Limits(self.goes_on if writes else self.may_ask, self.goes_on))
         try:
             out = self._go()
             if self.over is not None:           # it was swallowed on the way, so what was found is not the whole
@@ -385,6 +397,7 @@ class Run:
         rb, closed, problems = batch_id(target), [], []
         for n in self.ledger.batch(rb)["plans"] if rb is not None else [plan_id(target)]:
             if self.ledger.plan(n)["status"] == L.APPLYING:
+                self.step()
                 try:
                     self.service.close(f"RP-{n}", by, why, cancel=True)
                     closed.append(f"RP-{n}")

@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import sys
 import unicodedata
 from datetime import timedelta
 from pathlib import Path
@@ -165,7 +164,7 @@ def test_a_character_is_spelled_as_python_does(tab, w):
     odd = t.page.evaluate("() => Array.from({length: 0x110000}, (_, n) => n).filter((n) => spelled(String.fromCodePoint(n)) !== String.fromCodePoint(n))")
     mine = {n for n in range(0x110000) if spelled(chr(n)) != chr(n)}
     differ = set(odd) ^ mine
-    assert len(mine) > 100_000 and not [hex(n) for n in differ if unicodedata.category(chr(n)) != "Cn" and n in mine] and all(unicodedata.category(chr(n)) == "Cn" or n not in mine for n in differ) and len(differ) < (10_000 if sys.version_info >= (3, 12) else 20_000)      # Python 3.11 knows the Unicode of 2021
+    assert len(mine) > 100_000 and not [hex(n) for n in differ if unicodedata.category(chr(n)) != "Cn" and n in mine] and all(unicodedata.category(chr(n)) == "Cn" or n not in mine for n in differ) and len(differ) < 25_000      # some thousand a year: Python 3.12 knows the Unicode of 2022, and the browser the newest
     some = [n for n in (0, 9, 10, 13, 0x1B, 0x7F, 0x85, 0xA0, 0xAD, 0x34F, 0x200B, 0x202E, 0x2028, 0x2066, 0x2800, 0x3164, 0xFE0F, 0xFEFF, 0xE000, 0xE0001, 0xE0101, 0x1D173, 0x10FFFF, ord("a"), ord(" "), ord("\\"), 0x5D0, 0x1F600)]
     assert t.page.evaluate("(x) => x.map((n) => spelled(String.fromCodePoint(n)))", some) == [spelled(chr(n)) for n in some]
     assert t.page.evaluate("() => spelled('a\\ud800b')") == spelled("a\ud800b") == "a\\ud800b"

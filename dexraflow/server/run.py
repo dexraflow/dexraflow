@@ -25,7 +25,7 @@ from ..errors import DexraflowError, hide
 from ..logs import Masked
 from . import qualification
 from .admin import _need, worker_key
-from .health import Heartbeat
+from .health import Ending, Heartbeat
 from .journal_s3 import open_file, open_journal
 from .restore import Guard
 from .vault import Opener, Sealer
@@ -367,7 +367,7 @@ def api(port: int, local: bool) -> int:
 def egress(port: int, api_port: int | None = None) -> int:
     from .egress import MOST_LOGINS, Proxy, connected, for_logins
     _logs()
-    at, end = str(_listen()), threading.Event()
+    at, end = str(_listen()), Ending()
     doors = [Proxy((at, port), connected(_need("DEXRAFLOW_EGRESS_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public")))]
     if api_port is not None:
         doors.append(Proxy((at, api_port), for_logins(os.environ.get("DEXRAFLOW_LOGIN_HOSTS", "")), at_once=MOST_LOGINS))
@@ -380,7 +380,7 @@ def egress(port: int, api_port: int | None = None) -> int:
         finally:                                # one door that is shut must not look like a proxy that works
             end.set()
     for s in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(s, lambda *_: end.set())
+        signal.signal(s, end.set)
     for door in doors:
         threading.Thread(target=serve, args=(door,), daemon=True).start()
     end.wait()

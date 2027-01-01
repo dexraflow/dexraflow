@@ -199,6 +199,8 @@ class Live:
     def __init__(self, app, kw):
         import uvicorn
         self.socket = socket.create_server(("127.0.0.1", 0), backlog=1000)
+        # Within one computer Linux takes megabytes of an answer that nobody reads, and then it is out. Over a real network it takes as little as this
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
         self.port, self.server, self.held = self.socket.getsockname()[1], uvicorn.Server(uvicorn.Config(app, **{**kw, "port": 0})), []
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
         self.thread.start()
@@ -559,6 +561,35 @@ def test_a_heartbeat_that_cannot_be_written_does_not_end_the_work(tmp_path, capl
         beat()
     assert caplog.text.count("could not be written") == 1 and caplog.text.count("the worker is at work") == 1
     health.Heartbeat(None)()
+
+
+def test_a_signal_never_waits_for_the_thread_that_it_interrupts():
+    """With a lock in it, as `threading.Event` has one, some of these programs never ended: the signal came while the lock was taken. It was one in thirty here, so 120 show it."""
+    program = ("import signal\nfrom dexraflow.server.health import Ending\nend = Ending()\nend.LOOK = 0\nsignal.signal(signal.SIGTERM, end.set)\n"
+               "print('up', flush=True)\nwhile not end.wait(0.00005): pass\nassert end.is_set()")
+    for _ in range(20):
+        some = [subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE) for _ in range(6)]
+        try:
+            for p in some:
+                p.stdout.readline()
+            for p in some:
+                p.send_signal(signal.SIGTERM)
+            assert [p.wait(20) for p in some] == [0] * 6
+        finally:
+            for p in some:
+                p.kill()
+                p.stdout.close()
+
+
+def test_who_waits_for_the_end_hears_of_it_soon():
+    from dexraflow.server import worker as W
+    end = health.Ending()
+    assert not end.wait(0.01) and not end.is_set() and isinstance(W.Setup.__dataclass_fields__["ending"].default_factory(), health.Ending)
+    threading.Timer(0.2, end.set).start()
+    began = time.monotonic()
+    assert end.wait(30) and time.monotonic() - began < 10
+    end.clear()
+    assert not end.is_set()
 
 
 def test_the_worker_gives_its_sign_between_its_steps_and_not_beside_them(monkeypatch):

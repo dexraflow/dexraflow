@@ -13,7 +13,7 @@ from dexraflow.recovery import ledger as L
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
 from dexraflow.recovery.engine import Refused
-from dexraflow.recovery.model import ENROLL, INCOMPLETE, MESSAGE, UNKNOWN, UPDATE
+from dexraflow.recovery.model import COMPLETE, ENROLL, INCOMPLETE, MESSAGE, UNKNOWN, UPDATE
 from dexraflow.recovery.n8n import _makes, _saves_contact, normalize
 from dexraflow.recovery.policy import PolicyError
 
@@ -410,3 +410,43 @@ def test_a_contact_that_the_execution_saved_may_have_been_deleted(tmp_path):
 def test_which_requests_can_make_a_contact(method, path, way):
     """An update of a contact that is gone fails too, and does not mean that it was never saved."""
     assert _saves_contact({"type": "n8n-nodes-base.httpRequest", "parameters": {"method": method, "url": f"=https://api.hubapi.com{path}"}}) == way
+
+
+# ---------------------------------------------------------------- whose message is it
+def told(w, text, minutes=1):
+    w.slack.add(CHANNEL, text, T0 + minutes * MINUTE)
+
+
+def test_the_message_about_another_lead_of_the_company_is_no_proof_for_this_one(tmp_path):
+    w = inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)])
+    inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)], w=w, eid="7002", email="grace@example.com")
+    told(w, "New deal: Acme - inquiry")                                          # n8n sent it for one of the two
+    for eid in ("7001", "7002"):
+        f = w.look(eid)[-1]
+        assert (f.verification, f.recoverable, f.human_required) == (UNKNOWN, False, True) and "can be about another lead" in f.reason
+    rules(w, about="lead.email")
+    told(w, "New deal: grace@example.com", 2)
+    assert [w.look(eid)[-1].verification for eid in ("7001", "7002")] == [INCOMPLETE, COMPLETE]
+
+
+def test_dexraflows_own_message_for_one_lead_is_no_proof_for_the_other(tmp_path):
+    w = inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)])
+    assert repaired(w)[2] == 1 and w.look()[-1].verification == COMPLETE           # it has the id of this lead's message
+    inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)], w=w, eid="7002", email="grace@example.com")
+    f = w.look("7002")[-1]
+    assert f.verification == UNKNOWN and "can be about another lead" in f.reason
+
+
+def test_slacks_id_in_n8ns_record_is_proof_without_an_address(tmp_path):
+    w = inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, None)])
+    m = w.slack.add(CHANNEL, "New deal: Acme - inquiry", T0 + MINUTE)
+    assert w.look()[-1].verification == UNKNOWN
+    w.n8n.executions["7001"]["data"]["resultData"]["runData"][TELL][0]["data"]["main"][0][0]["json"] = {"ok": True, "channel": CHANNEL, "message_timestamp": m["ts"] if isinstance(m, dict) else m}
+    assert w.look()[-1].verification == COMPLETE
+
+
+def test_the_address_of_somebody_else_is_no_proof(tmp_path):
+    """`about` is an address here, but the one of the owner."""
+    w = inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)], company="sam@example.com")
+    told(w, "New deal: sam@example.com - inquiry")
+    assert w.look()[-1].verification == UNKNOWN

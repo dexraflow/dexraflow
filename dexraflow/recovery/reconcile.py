@@ -310,7 +310,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         detail, unread = "", False
         try:
             key = operation_key(destination.account_id, execution, policy.name, kind)
-            state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous) if kind == MESSAGE else
+            state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous, _addresses(policy, execution)) if kind == MESSAGE else
                                          _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
                                          _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous))
         except DestinationError as e:
@@ -602,8 +602,19 @@ def _of_another(m: Message, expected: dict[str, str], execution: Execution) -> b
     return bool(m.key or marker("") in m.text) and line not in mine and line in execution.told_apart
 
 
+def _addresses(policy: Policy, execution: Execution) -> set[str]:
+    """The email addresses by which this lead is known, as `_plain` writes them."""
+    out = {execution.address}
+    for r in (policy.subject_ref if policy.subject_key == "email" else None, policy.correlation):
+        try:
+            out.add(str(value_of(r, policy, execution)) if r else "")
+        except Unresolved:
+            pass
+    return {_plain(x.strip()) for x in out if _EMAIL.search(x)}
+
+
 def _judge_message(execution: Execution, step: Step, expected: dict[str, str], channel: MessageDestination | None, key: str,
-                   ambiguous: bool) -> tuple[str, str, str, list[Change]]:
+                   ambiguous: bool, addresses: set[str]) -> tuple[str, str, str, list[Change]]:
     if channel is None:
         return UNKNOWN, "no Slack connection is set up here", c.UNSUPPORTED, []
     messages = channel.messages(expected["channel"], execution.baseline - SKEW)
@@ -613,11 +624,16 @@ def _judge_message(execution: Execution, step: Step, expected: dict[str, str], c
     # One message that the workflow sends for all leads together names them all, and tells of each.
     others = set() if step.name in execution.once else {x.removeprefix("lead: ") for x in execution.told_apart} - {_plain(expected["about"]), _plain(execution.address)}
     two = step.name in execution.twins                       # then the one id that is known can be that of another message about this lead
-    there = [m for m in messages if _is_it(m, expected, key, others) == "yes" or (sent and not two and m.id == sent and where in (None, expected["channel"]))]
+    about = _plain(expected["about"])
+    exact = any(_mentions(about, x) for x in addresses) if addresses else bool(_EMAIL.search(about))         # a name, a company or a deal can be another lead's too
+    fits = [m for m in messages if _is_it(m, expected, key, others) == "yes"]
+    there = [m for m in messages if m in fits and (exact or m.key == key or marker(key) in m.text) or (sent and not two and m.id == sent and where in (None, expected["channel"]))]
     if len(there) > 1:
         return CONFLICTED, f"the channel has {len(there)} such messages already", c.DUPLICATE, []
     if there:
         return COMPLETE, "the channel already has the message", "", []
+    if fits:
+        return UNKNOWN, "a message in the channel has these words, but `message.about` is not the lead's email address, so it can be about another lead. A person has to look", c.UNSUPPORTED, []
     if sent and isinstance(where, str) and where != expected["channel"]:
         return UNKNOWN, f"n8n sent a message to the channel {where[:30]}, which is not the one in the policy", c.UNSUPPORTED, []
     if sent and two:

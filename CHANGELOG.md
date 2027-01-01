@@ -50,6 +50,8 @@ All notable changes to this project are recorded here. The format follows
     and never ran. Before, "New deal" could be sent about a deal that was never made. **A plan approved before that is now held waits as a whole, its repair of the contact too**
   - a contact that is not in HubSpot because this execution failed to save it is not said to be "deleted or merged". The step and its error are named, and n8n's own retry where no step before it wrote anything.
     For policies with `subject.key: email`
+  - a message in Slack that only has the policy's words and a name, a company or a deal is not taken as proof any more: it can be about another lead of the same company. A person has to look,
+    unless it has Dexraflow's id for this lead, or n8n kept Slack's. With the lead's own email address in `about` nothing changes
   - a step that did not run is not said to have failed to finish: the workflow may have gone another way
 
 ### Added

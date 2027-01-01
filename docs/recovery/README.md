@@ -245,7 +245,9 @@ read the channel, so nobody could check what is there.
 ```
 
 `text` and `about` do two things. They are the first two lines of the message, and they are how Dexraflow
-recognises the one n8n sent: **a message from an app that has both counts as sent.** So use words and a
+recognises the one n8n sent: **a message from an app that has both counts as sent, when `about` is the lead's
+own email address.** With a name, a company or a deal it can be about another lead, so a person has to look, unless n8n kept
+Slack's id of the message. So use words and a
 value that your n8n message really has. If they differ, Dexraflow may not see that message. An email
 address is the best `about`: a name can be a part of a longer one, and then a person has to look.
 
@@ -253,7 +255,7 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 |---|---|
 | The message is there | Nothing. More than one is reported as a conflict |
 | Not there, and the step never ran, or Slack refused it for its key, permissions or rate limit | Proposes it |
-| One there may be it, for example because a person wrote the same words, or the name goes on | A person has to look |
+| One there may be it, for example because a person wrote the same words, or `about` is not the lead's email address | A person has to look |
 | Not there, but others mention the lead | Proposes it, and says so. One more of them after the approval stops the plan |
 | Not there, and the step timed out, or Slack's answer leaves it open | A person has to look. It is never proposed |
 | n8n says it was sent, and it is not there | A person has to look. Someone may have deleted it |

@@ -169,13 +169,16 @@ def by_name(w, name):
     ("+1 555 010", "New qualified lead\n+1 555 010\nada"), ("https://acme.example", "New qualified lead: https://acme.example"), ("R&D <Lab>", "New qualified lead: R&amp;D &lt;Lab&gt;"),
     ("Foo * Bar", "New qualified lead: Foo * Bar"), ("Pat O'Brien", "New qualified lead: Pat O\u2019Brien"), ("अनिल", "New qualified lead: अनिल, score 87")])
 def test_a_name_is_recognised_however_slack_shows_it(w, name, said):
+    """It is no proof: another lead can have the same name. So nobody is told twice, and nobody calls it done."""
     by_name(w, name)
     ran(w, lead=w.lead)
     plan = w.approved()
     w.slack.add(CHANNEL, said)
-    assert look(w).verification == COMPLETE
-    out = w.engine().apply(plan["id"])
-    assert out["results"][1]["outcome"] == "not_needed" and w.slack.writes == []
+    f = look(w)
+    assert (f.verification, f.recoverable) == (UNKNOWN, False) and "has these words" in f.reason
+    with pytest.raises(Refused, match="can be about another lead"):
+        w.engine().apply(plan["id"])
+    assert w.slack.writes == []
 
 
 @pytest.mark.parametrize("name,said", [

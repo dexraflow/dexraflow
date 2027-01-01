@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import psycopg2
 
@@ -10,6 +10,8 @@ from ..errors import DexraflowError
 from ..recovery import policy as policies
 from ..recovery.model import digest
 from .db import Connection
+from .jobs import REVOKE
+from .tokens import REMOVED, missing
 
 SERVICES = ("n8n", "hubspot", "lemlist", "slack")
 
@@ -17,6 +19,18 @@ SERVICES = ("n8n", "hubspot", "lemlist", "slack")
 def look_key(version: int) -> str:
     """The word by which the look of this version is found. It has a space, so no customer can send the same as an Idempotency-Key."""
     return f"look {version}"
+
+
+class Stored(NamedTuple):
+    """A connection as the worker gets it."""
+    address: str
+    account: str
+    sealed: str
+    at: Any                             # when it was connected. A renewed login does not change that
+    confirmed: bool                     # otherwise the worker has to open the account with it before it uses it
+    kind: str                           # "key", or "oauth" for a login at HubSpot
+    scopes: str
+    broken: str
 
 
 class Store:
@@ -112,9 +126,9 @@ class Store:
 
     # -- connections: a key goes in, and never comes out again here -------------------
     def connections(self) -> list[dict]:
-        """`confirmed` says whether the key has opened that account."""
-        rows = self._rows("select service, address, by_whom, created_at, confirmed_at is not null from connections order by service")
-        return [dict(zip(("service", "address", "by", "at", "confirmed"), r)) for r in rows]
+        """`confirmed` says whether the key has opened that account. For a login at HubSpot also what it was not given, and whether it is over (`broken`)."""
+        rows = self._rows("select service, address, by_whom, created_at, confirmed_at is not null, kind, scopes, broken from connections where broken <> ? order by service", (REMOVED,))
+        return [{**dict(zip(("service", "address", "by", "at", "confirmed", "kind"), r)), "missing": missing(r[6]) if r[5] == "oauth" else [], "broken": r[7]} for r in rows]
 
     def connect_service(self, service: str, address: str, account: str, sealed: str, by: str) -> None:
         """`account` is what can belong to one customer only: for n8n its server, whatever the rest of the address says.
@@ -125,6 +139,27 @@ class Store:
                 run("insert into connections (service, address, account, sealed, by_whom) values (?,?,?,?,?)", (service, address, account, sealed, by))
         self._together(put)
 
+    def pending(self, service: str, person: int, session: str) -> dict | None:
+        """The account that this person opened in this session of the browser, and did not say yes to yet."""
+        rows = self._rows("select service, account, shown, scopes, ends_at from pending_connections where service=? and person=? and session=? and ends_at > clock_timestamp()", (service, person, session))
+        return {**dict(zip(("service", "account", "shown"), rows[0])), "scopes": rows[0][3].split(), "missing": missing(rows[0][3]), "ends_at": rows[0][4]} if rows else None
+
+    def put_pending(self, service: str, account: str, shown: str, scopes: str, sealed: str, person: int, session: str, minutes: int) -> None:
+        def put(run: Callable[..., Any]) -> None:
+            run("delete from pending_connections where service=?", (service,))
+            run("insert into pending_connections (service, account, shown, scopes, sealed, person, session, ends_at) values (?,?,?,?,?,?,?, clock_timestamp() + make_interval(mins => ?))",
+                (service, account, shown, scopes, sealed, person, session, minutes))
+        self._together(put)
+
+    def take_pending(self, service: str, account: str, person: int, session: str, by: str) -> bool:
+        """It becomes the connection, when it is the account that this person was shown. False when there is nothing to say yes to."""
+        def take(run: Callable[..., Any]) -> bool:
+            got = run("select connection_take(?, ?, ?, ?)", (service, person, session, by)).fetchone()[0]
+            if got is not None and got != account:          # and with this error nothing of it happened
+                raise DexraflowError("DX602", "This is not the account that was opened at HubSpot", fix="Look at the account that is shown, and connect it again if it is not yours.", reason="other_account")
+            return got is not None
+        return self._together(take)
+
     def confirm(self, service: str, at: Any) -> bool:
         """For the worker: the key opened the account. From now on it is this customer's. False when that connection is not there any more:
         it was exchanged or removed in the meantime, so nobody knows whose the account is."""
@@ -134,20 +169,38 @@ class Store:
             raise DexraflowError("DX602", f"This {service} account cannot be used here", "An account belongs to one customer of this server.", "Write to Dexraflow if it is yours.",
                                  reason="account_taken") from e
 
-    def disconnect(self, service: str) -> bool:
-        return bool(self._write("delete from connections where service=?", (service,)))
+    def disconnect(self, service: str, by: str = "Dexraflow") -> bool:
+        return bool(self.leave(service, by))
 
-    def sealed(self) -> dict[str, tuple[str, str, Any]]:
-        """For the worker: service -> (address, sealed key, when it was connected if the worker has to open it before it uses it). In one
-        question: a connection can be exchanged between two. The API's user is refused by the database."""
-        return {s: (a, k, new) for s, a, k, new in self._rows("select service, address, sealed, case when confirmed_at is null then created_at end from connections")}
+    def leave(self, service: str, by: str = "Dexraflow") -> str:
+        """Remove a connection: "" when there is none, else which kind it was. A key is gone at once. A login at HubSpot has to be withdrawn there first, which
+        only the worker can: from now on nobody sees or uses it, and the job that takes it away is made in the same step."""
+        def end(run: Callable[..., Any]) -> str:
+            if run("update connections set broken=?, created_at=clock_timestamp() where service=? and kind='oauth' and broken <> ?", (REMOVED, service, REMOVED)).rowcount:
+                run("insert into jobs (kind, request, by_whom, request_digest) values (?,?,?,'')", (REVOKE, json.dumps({"service": service}), by))
+                return "oauth"
+            return "key" if run("delete from connections where service=? and broken <> ?", (service, REMOVED)).rowcount else ""
+        return self._together(end)
+
+    def forget(self, service: str, at: Any) -> None:
+        """For the worker: the login of a removed connection was withdrawn. Its row goes, unless something new was connected in its place."""
+        self._write("delete from connections where service=? and created_at=? and broken=?", (service, at, REMOVED))
+
+    def taken(self, service: str, account: str) -> bool:
+        """For the worker, before it sends anything there: does it belong to somebody else? The database says yes or no, and not to whom."""
+        return bool(self._rows("select taken(?, ?)", (service, account))[0][0])
+
+    def sealed(self, removed: bool = False) -> dict[str, Stored]:
+        """For the worker, in one question: a connection can be exchanged between two. The API's user is refused by the database."""
+        rows = self._rows("select service, address, account, sealed, created_at, confirmed_at is not null, kind, scopes, broken from connections where (broken = ?) = ?", (REMOVED, removed))
+        return {r[0]: Stored(*r[1:]) for r in rows}
 
     def allowed(self, service: str) -> set[str]:
         return {r[0] for r in self._rows("select target from allowed_targets where service=?", (service,))}
 
     def reach(self) -> tuple:
         """Everything that decides where a job may write. When it changes, a job that runs has to begin anew with what counts now."""
-        return (self._rows("select service, target from allowed_targets order by 1, 2"), self._rows("select service, address, created_at from connections order by 1"))
+        return (self._rows("select service, target from allowed_targets order by 1, 2"), self._rows("select service, address, created_at from connections where broken <> ? order by 1", (REMOVED,)))
 
     def paused(self) -> bool:
         return bool(self._rows("select 1 from tenants where paused"))

@@ -220,8 +220,9 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
         remote.saved()
 
 
-# n8n itself, whatever watches the server, and a browser.
-NOT_FOR_THE_SDK = {"/v1/executions/events", "/healthz", "/auth/login", "/auth/callback", "/auth/logout", "/v1/session"}
+# n8n itself, whatever watches the server, and a browser: the last ones need its session and its cookies.
+NOT_FOR_THE_SDK = {"/v1/executions/events", "/healthz", "/auth/login", "/auth/callback", "/auth/logout", "/v1/session",
+                   "/v1/connections/hubspot/login", "/v1/connections/hubspot/pending", "/v1/connections/hubspot/confirm"}
 
 
 def test_the_sdk_knows_every_address_of_the_api(w):

@@ -316,6 +316,10 @@ class Connections:
     def remove(self, service: str) -> dict[str, Any]:
         return self._c._send("DELETE", f"/v1/connections/{quote(service, safe='')}")
 
+    def check(self, service: str) -> "Job[dict[str, Any]]":
+        """Open this one connection, whatever else is connected. Nothing is written there. `wait()` gives what was found."""
+        return Job(self._c, self._c._start(f"/v1/connections/{quote(service, safe='')}/check", None), lambda j: j["result"])
+
 
 class Keys:
     """The API keys of the project. Only a person with the role admin can use this: a program never makes or switches off a key."""

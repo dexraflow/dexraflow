@@ -337,7 +337,8 @@ grant execute on function session_open(text, text, text, text, integer), session
   flow_start(text, text, text, text, text, text, bigint, bigint, text, integer), flow_take(text, text, text), project_new(text, text, text, text, text),
   key_new(bigint, text, text[], integer), key_seal(bigint, text), key_off(bigint), connection_take(text, bigint, text, text) to {API};
 grant select (kind, scopes, token_ends, renewed_at, broken), insert (kind, scopes), update (kind, scopes, token_ends, renewed_at, broken) on connections to {API};
-grant update (sealed, token_ends, renewed_at, broken) on connections to {WORKER};
+grant update (sealed, token_ends, renewed_at, broken), delete on connections to {WORKER};
+create policy only_removed on connections as restrictive for delete to {WORKER} using (broken = 'removed');      -- what a customer removed, after its login was withdrawn at HubSpot
 grant select (tenant, service, account, shown, scopes, person, session, created_at, ends_at), insert (service, account, shown, scopes, sealed, person, session, ends_at), delete on pending_connections to {API};
 grant select on audit_log, dexraflow_meta to {AUDIT};
 grant execute on function customers() to {AUDIT};

@@ -155,7 +155,7 @@ def test_a_connection_that_changes_while_its_key_is_checked_is_not_used(w, how):
         c.planned()
     plan = f"RP-{b.ledger().plans()[0]['id']}"
     assert b.approver.approve(plan).status_code == 200
-    theirs, mine = (f"https://n8n{c.tenant}.example.com/api/v1" for c in (a, b))
+    theirs, mine = "https://nobodys.example.com/api/v1", f"https://n8n{b.tenant}.example.com/api/v1"        # one of A's would not even be asked
     assert b.admin.call("POST", "/v1/connections", {"service": "n8n", "address": theirs, "key": "another-made-up-key"}).status_code == 201
     real, once, used = w.services, [1], []
 

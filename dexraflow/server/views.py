@@ -89,7 +89,7 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
     newest: dict[str, Any] = {}                 # the version of each policy that counts now
     holders: dict[Any, list[tuple[dict, str]]] = {}         # what a change is known by -> the plans that hold it, and under which key
     names: dict[Any, list[dict]] = {}           # a change that is not fixed because of a conflict -> the plans that say so
-    known: dict[tuple[int, str], list] = {}
+    known: dict[tuple[int, str], set] = {}
 
     def needs(p: dict) -> list[dict]:
         """Which of its changes a person has to look at, when nothing else speaks for them. Those of a plan that somebody approved all, whatever the policy says by now."""
@@ -134,32 +134,37 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         return ([when(q, L.APPROVED, q["approval"]["at"])] if q["approval"] else []) + \
             ([when(q, q["status"], q["updated_at"])] if q["status"] in (L.REJECTED, L.CANCELLED) and not (q["result"] or "").startswith(PUT_AWAY) else [])
 
-    def spoken(p: dict, a: dict) -> list:
-        """What speaks for this change of a plan that ended without success. Nothing: then it is listed. What was said holds for an older plan too, if it was said after the end of that one."""
+    def spoken(p: dict, a: dict) -> set:
+        """What speaks for this change of a plan that ended without success. Nothing: then it is listed. What was said holds for an older plan too, if it was said after the end of that one.
+        An older plan hears the words of all newer ones, so only those that can make a difference are kept: the last by its number and the last by its time. Else each plan had twice as many as the one after it."""
         if (at := (p["id"], a["key"])) in known:
             return known[at]
         b, (right, conflict) = p["body"], found.get(a["key"], (False, False))
-        out = known[at] = [when(p, "created", p["created_at"])] if right else []       # it was not right when the plan was made
+        out = {when(p, "created", p["created_at"])} if right else set()       # it was not right when the plan was made
         for q, key in {(q["id"], key): (q, key) for x in _names(b, a) for q, key in holders.get(x, ()) if q is not p}.values():
             status, newer = stand(engine, q)["status"], q["id"] > p["id"]
-            said = decided(q)
+            said = set(decided(q))
             if p["status"] != L.UNRESOLVED:
                 if status in (L.DONE, L.NOT_NEEDED):
-                    said.append(when(q, status, q["updated_at"]))
+                    said.add(when(q, status, q["updated_at"]))
                 elif status == L.REJECTED and (q["result"] or "").startswith(PUT_AWAY):
                     if newer and key in json.loads(noted.get((q["id"], f"plan_{L.REJECTED}"), (0, "{}"))[1]).get("listed", ()):
-                        said.append(when(q, status, q["updated_at"], away=True))
+                        said.add(when(q, status, q["updated_at"], away=True))
                 elif newer and status in (L.WAITING, L.APPROVED, L.APPLYING):
-                    out.append(ALWAYS)
+                    out.add(ALWAYS)
                 elif newer and status in ENDED and not q["body"].get("purged"):
-                    said += spoken(q, next(x for x in q["body"]["actions"] if x["key"] == key)) or [ALWAYS]
-            out += [x for x in said if x is ALWAYS or since(x, p)]
+                    said |= spoken(q, next(x for x in q["body"]["actions"] if x["key"] == key)) or {ALWAYS}
+            out |= {ALWAYS} if ALWAYS in said else {x for x in said if since(x, p)}
         for q in names.get((_lead(b), a["label"]), ()) if conflict and p["status"] != L.UNRESOLVED else ():
             if q["id"] > p["id"]:
                 status = stand(engine, q)["status"]
                 there = status in (L.WAITING, L.APPROVED, L.APPLYING) or status in ENDED and not q["body"].get("purged") and not all(spoken(q, x) for x in needs(q))
-                out += [ALWAYS] if there else [x for x in decided(q) if since(x, p)]
-        return out
+                out |= {ALWAYS} if there else {x for x in decided(q) if since(x, p)}
+        alike: dict[Any, list] = {}
+        for x in out - {ALWAYS}:
+            alike.setdefault((x[2], x[0] is None), []).append(x)
+        known[at] = {ALWAYS} if ALWAYS in out else {max(xs, key=lambda x: x[i] or 0) for xs in alike.values() for i in (0, 1)}
+        return known[at]
     for p in sorted(near.values(), key=lambda p: -p["id"]):         # the newest first, so that no chain of plans is followed down to its end at once
         if stand(engine, p)["status"] in ENDED and not p["body"].get("purged"):
             for a in needs(p):

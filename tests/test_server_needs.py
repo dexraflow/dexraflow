@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import random
+import tracemalloc
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -199,6 +200,21 @@ def test_three_and_four_plans_of_two_policies_in_any_order():
         plans = [plan(i, *x, name, hours=when) for i, (x, name, when) in enumerate(zip(row, names, hours), 1)]
         assert needs(plans, right, changed, now) == remembered(row, hours, right, changed, now, names), (row, names, hours, right, changed, now)
         BODY.clear()
+
+
+@pytest.mark.parametrize("how, end", [(CLOSED, CLOSED), (CLOSED, PUT_AWAY), (RAN_OUT_NOTED, L.REJECTED)])
+def test_many_plans_for_one_lead_take_no_more_than_their_share(how, end):
+    """Somebody tries out a policy, and each new version closes the plan that the last look made. What was said about the newest must not be handed down twice as often with each plan: at 30 of them the page took a minute and all memory."""
+    for many in range(4, 31, 2):                    # step by step, so that it fails before it takes the memory
+        plans = [*(plan(n, how, "ab") for n in range(1, many)), plan(many, end, "ab")]
+        needs(plans)                                # so that only what it remembers itself is measured
+        tracemalloc.start()
+        try:
+            listed = needs(plans)
+            most = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert listed == ([many] if end == CLOSED else []) and most < 20_000 * many, (many, most)
 
 
 @pytest.mark.parametrize("how", [WAITS, L.DONE, L.REJECTED, L.CANCELLED, OFF, "put back", "given up", CLOSED, ONCE, LAPSED])

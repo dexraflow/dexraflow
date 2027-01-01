@@ -3,6 +3,7 @@ import logging
 import re
 import threading
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -22,6 +23,7 @@ from dexraflow.server import web  # noqa: E402
 from dexraflow.server import worker as W  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
 from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
+from dexraflow.util import parse_ts  # noqa: E402
 
 LOGIN, PENDING, CONFIRM = (f"/v1/connections/hubspot/{x}" for x in ("login", "pending", "confirm"))
 COOKIE = "__Host-dexraflow-hubspot"
@@ -609,6 +611,148 @@ def test_a_lead_is_not_left_half_done_because_hubspot_does_not_say_whose_the_tok
     else:                                                   # and it does not go on like that for ever
         assert len(before) == nth - 1 and states == (["approved"] if nth == 1 else ["failed"]), j
         assert waits == ([] if nth == 1 else [7.0, 7.0, 8.0, 16.0] if status == 429 else list(E.PATIENCE))
+
+
+def away(w, c, monkeypatch, begins, ends, answer, where="GET /account-info"):
+    """The made-up clock goes on with each wait and between two runs. `begins` says for a request whether HubSpot falls silent now, for `ends` seconds.
+    Gives the job at its end, and how often it was put off. The first time it is taken again at once."""
+    target, silent, off = c.planned(), [], []
+    assert c.approver.approve(target).status_code == 200
+
+    def sleep(seconds):
+        if seconds >= 1:                                    # not `subprocess`, which waits for ssh-keygen
+            c.gtm.now += timedelta(seconds=seconds)
+
+    def hook(method, url):
+        if not silent and begins(method, url):
+            silent.append(c.gtm.now)
+            w.hs.end()
+        w.hs.faults[:] = [(where, answer)] if silent and (c.gtm.now - silent[0]).total_seconds() < ends else []
+    monkeypatch.setattr(http.time, "sleep", sleep)
+    w.setup.engine["sleep"], w.hook = sleep, hook
+    kind = "plans" if target.startswith("RP") else "batches"
+    job = c.operator.call("POST", f"/v1/recovery/{kind}/{target}/apply").json()["id"]
+    for _ in range(W.MOST_SILENT + 5):
+        w.work()
+        status, later = w.pg.sql(f"select status, extract(epoch from not_before - clock_timestamp()) from jobs where id={job}")[0]
+        if status != "waiting":
+            break
+        off.append(float(later))
+        c.gtm.now += timedelta(seconds=60)
+        w.pg.sql("update jobs set not_before = clock_timestamp() where status = 'waiting'")
+    assert silent
+    assert all(50 < s <= W.STAND_BACK for s in off), off
+    return c.operator.call("GET", f"/v1/jobs/{job}").json(), len(off)
+
+
+def first_look(method, url):
+    """In the look at the contact before anything is written."""
+    return method == "GET" and "/contacts/" in url
+
+
+def busy(status):
+    return lambda: FakeResponse(status, {}, headers={"Retry-After": "30"} if status == 429 else {})
+
+
+def states(c):
+    return [p["status"] for p in c.ledger().plans()]
+
+
+@pytest.mark.parametrize("leads", [1, 3])
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("seconds", [200, 10 ** 6])
+def test_a_job_waits_for_a_hubspot_that_does_not_say_whose_the_token_is(w, monkeypatch, leads, status, seconds):
+    """Before the first change the next run asks the same again, as its first question. It ended the job for good, and nobody went on with what was approved."""
+    c = w.with_login()
+    c.gtm.batch(leads, fails=tuple(range(1, leads + 1)))
+    monkeypatch.setattr(W, "MOST_SILENT", 6)                # so that the approval lasts longer
+    j, off = away(w, c, monkeypatch, first_look, seconds, busy(status))
+    if seconds < 1000:
+        assert j["status"] == "finished" and not j["result"]["problems"] and "silent" not in j["result"] and states(c) == ["recovered"] * leads, j
+        assert len(c.gtm.hubspot.writes) == 3 * leads and results(c) == ["accepted"] * 3 * leads
+        assert off >= 1
+    else:                                                   # and it does not go on like that for ever. What was approved stays so
+        assert j["status"] == "failed" and states(c) == ["approved"] * leads and not c.gtm.hubspot.writes, j
+        assert off == W.MOST_SILENT - 1
+
+
+def test_in_the_middle_of_a_batch_the_leads_that_are_left_wait_for_hubspot(w, monkeypatch):
+    c = w.with_login()
+    c.gtm.batch(3, fails=(1, 2, 3))
+    j, off = away(w, c, monkeypatch, lambda m, u: first_look(m, u) and u.split("?")[0].endswith("/1002"), 200, busy(503))
+    assert off and states(c) == ["recovered"] * 3 and results(c) == ["accepted"] * 9, (off, j)
+
+
+@pytest.mark.parametrize("leads", [1, 3])
+def test_an_approval_that_ends_while_hubspot_is_silent_is_not_used(w, monkeypatch, leads):
+    c = w.with_login()
+    c.gtm.batch(leads, fails=tuple(range(1, leads + 1)))
+    ended, real = [], W.Run.later
+
+    def later(self, *a):
+        ended[:] = [next(iter(self.ledger.plan(n)["approval"]["expires_at"] for n in self.plans()))]
+        c.gtm.now = max(c.gtm.now, parse_ts(ended[0]) - timedelta(seconds=90))
+        return real(self, *a)
+    monkeypatch.setattr(W.Run, "later", later)
+    j, off = away(w, c, monkeypatch, first_look, 10 ** 9, busy(503))
+    assert parse_ts(ended[0]) <= c.gtm.now and off < 5 and j["status"] == "finished", (off, j)             # and nobody waits for an approval that is over
+    w.hook = None
+    w.hs.faults.clear()
+    target = "RB-1" if leads > 1 else "RP-1001"
+    c.operator.call("POST", f"/v1/recovery/{'batches' if leads > 1 else 'plans'}/{target}/apply")
+    w.work()
+    assert states(c) == ["expired"] * leads and not c.gtm.hubspot.writes and not results(c)
+
+
+@pytest.mark.parametrize("what, where, answer", [
+    ("another account", "GET /account-info", lambda: FakeResponse(200, {"portalId": 999})), ("no account", "GET /account-info", lambda: FakeResponse(200, {})),
+    ("refused", "GET /account-info", lambda: FakeResponse(401, {})), ("forbidden", "GET /account-info", lambda: FakeResponse(403, {})),
+    ("moved", "GET /account-info", lambda: FakeResponse(302, {})), ("the lead", "/contacts/", busy(503)), ("no new token", "/oauth/2026-09/token", busy(503)), ("login over", "/oauth/2026-09/token", lambda: FakeResponse(400, {"error": "invalid_grant"}))])
+@pytest.mark.parametrize("leads", [1, 3])
+def test_any_other_answer_ends_the_job_like_before(w, monkeypatch, what, where, answer, leads):
+    c = w.with_login()
+    c.gtm.batch(leads, fails=tuple(range(1, leads + 1)))
+    j, off = away(w, c, monkeypatch, lambda m, u: "/account-info" in u if what != "the lead" else first_look(m, u), 10 ** 6, answer, where)
+    assert j["status"] in ("finished", "failed") and off == 0 and not c.gtm.hubspot.writes and states(c) == ["approved"] * leads, (off, j)
+
+
+@pytest.mark.parametrize("answer, waits", [(busy(503), True), (busy(429), True), (lambda: FakeResponse(401, {}), False), (lambda: FakeResponse(200, {}), False)])
+@pytest.mark.parametrize("leads", [1, 3])
+def test_a_new_login_whose_account_is_not_said_is_asked_about_later_too(w, monkeypatch, answer, waits, leads):
+    """HubSpot's login service gives a new token without saying whose it is, and then does not say it either."""
+    c = w.with_login()
+    c.gtm.batch(leads, fails=tuple(range(1, leads + 1)))
+    w.hs.says_whose = w.hs.introspects = False
+    planned = c.planned
+    monkeypatch.setattr(c, "planned", lambda: (planned(), w.pg.sql("update connections set token_ends = clock_timestamp() where service='hubspot'"))[0])
+    j, off = away(w, c, monkeypatch, lambda m, u: "/account-info" in u, 200, answer)
+    assert states(c) == (["recovered"] if waits else ["approved"]) * leads and len(c.gtm.hubspot.writes) == (3 * leads if waits else 0), (off, j)
+    assert bool(off) == waits
+
+
+def test_the_first_question_about_a_connection_that_was_made_anew_waits_too(w, monkeypatch):
+    c = w.with_login()
+    c.gtm.batch(1, fails=(1,))
+    planned = c.planned
+    monkeypatch.setattr(c, "planned", lambda: (planned(), w.pg.sql("update connections set confirmed_at = null where service='hubspot'"))[0])
+    j, off = away(w, c, monkeypatch, lambda m, u: "/account-info" in u, 200, busy(503))
+    assert off and states(c) == ["recovered"] and len(c.gtm.hubspot.writes) == 3 and w.row(c.tenant, "confirmed_at"), (off, j)
+
+
+@pytest.mark.parametrize("how", ["stopped", "rejected"])
+def test_what_waits_for_hubspot_can_still_be_ended(w, monkeypatch, how):
+    c = w.with_login()
+    c.gtm.batch(1, fails=(1,))
+    real = W.Run.later
+
+    def later(self, why, result):
+        if (self.job["result"] or {}).get("silent") == 2:
+            r = c.operator.call("POST", f"/v1/jobs/{self.job['id']}/cancel") if how == "stopped" else c.approver.call("POST", "/v1/recovery/plans/RP-1001/reject", {"why": "no"})
+            assert r.status_code in (200, 202), r.text
+        return real(self, why, result)
+    monkeypatch.setattr(W.Run, "later", later)
+    j, off = away(w, c, monkeypatch, first_look, 400, busy(503))
+    assert states(c) == ["approved" if how == "stopped" else "cancelled"] and not c.gtm.hubspot.writes and off == 2, (off, j)
 
 
 @pytest.mark.parametrize("times", [1, 99])

@@ -121,6 +121,7 @@ WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE = "worker_replace
 # had ended or was interrupted before: CLOSED, PLAN_CHANGED, PURGED and NOT_WAITING. The history says so
 REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED = "worker_replaced_after_a_write", "policy_changed_while_applying", "interrupted_before"
 POLICY_ELSEWHERE, TOO_OLD = "policy_elsewhere", "too_old"
+ACCOUNT_SILENT = "account_silent"          # not a refusal: HubSpot was busy or away when it was asked whose the token is. That comes before everything else, and can be over in a minute
 REASONS = (PURGED, PLAN_CHANGED, READ_ONLY, NOT_WAITING, WRONG_CODE, PLAN_EXPIRED, DECIDED, POLICY_UNREADABLE, POLICY_CHANGED, NOT_APPROVED, CLOSED,
            OTHER_ACCOUNT, NOT_CONFIRMED, RECORD_CHANGED, WORKER_REPLACED, OTHER_APPROVAL, APPROVAL_EXPIRED, NOT_GENUINE,
            REPLACED_LATE, POLICY_CHANGED_LATE, INTERRUPTED, POLICY_ELSEWHERE, TOO_OLD)
@@ -131,6 +132,14 @@ class Refused(DexraflowError):
 
     def __init__(self, what: str, fix: str = "This command wrote nothing. Run `dexraflow recovery plan` again and review the new proposal.", *, reason: str):
         super().__init__("DX303", what, "An approval covers one exact plan, for a limited time, on an unchanged record.", fix, reason)
+
+
+def not_said(e: DestinationError) -> DexraflowError:
+    """When HubSpot was asked whose the token is. A token of another account, or one that is refused, is an answer, and no silence. When there was
+    no token to ask with, whoever gives them knows why."""
+    none = getattr(e.__cause__, "__cause__", None)
+    silent = none.reason == ACCOUNT_SILENT if isinstance(none, DexraflowError) else e.kind in (RATE_LIMITED, UNAVAILABLE)
+    return DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:], None, None, ACCOUNT_SILENT if silent else "")
 
 
 class RecoveryEngine:
@@ -409,7 +418,7 @@ class RecoveryEngine:
             try:
                 self.destination.check_account()
             except DestinationError as e:
-                raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+                raise not_said(e) from e
             self._account_ok = True
 
     def _other(self, kind: str) -> OutreachDestination | MessageDestination | None:
@@ -956,9 +965,9 @@ class RecoveryEngine:
                     elif a["kind"] == ENROLL:
                         self._outreach().check_writable(ENROLL, a["expected"]["campaign"])
                     else:
-                        self.destination.check_writable(a["kind"])
+                        self.destination.check_writable(a["kind"])          # and this may ask HubSpot the same
                 except DestinationError as e:
-                    raise DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
+                    raise not_said(e) if a["kind"] not in HELD else DexraflowError(e.code, str(e)[:1].upper() + str(e)[1:]) from e
             self._looked = self.clock()
             fresh = self.inspect(policy, plan["body"]["workflow"]["execution_id"], plan["body"]["workflow"].get("item", ""), True)
             if self._kept is not None:

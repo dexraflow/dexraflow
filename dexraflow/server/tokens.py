@@ -24,6 +24,7 @@ import psycopg2
 
 from .. import http
 from ..errors import DexraflowError, hide
+from ..recovery.engine import ACCOUNT_SILENT
 from .db import Connection
 
 log = logging.getLogger("dexraflow.server")
@@ -40,6 +41,10 @@ REMOVED = "removed"                      # in `connections.broken`: nobody sees 
 
 class Over(DexraflowError):
     """HubSpot does not take this code or this login any more."""
+
+
+class Away(DexraflowError):
+    """HubSpot is busy, or gives no answer. It did not say no."""
 
 
 @dataclass(frozen=True)
@@ -82,17 +87,17 @@ class App:
         try:
             r = http.send(ask, repeatable=False, attempts=3, most=self.wait)
         except http.Unreachable as e:
-            raise DexraflowError("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
+            raise Away("DX501", f"HubSpot's login service did not answer: {e.reason}", fix="Try again.", reason="service_silent") from None
         except OSError as e:                    # what `requests` raises, when an answer breaks off
-            raise DexraflowError("DX501", f"HubSpot's login service did not answer whole ({type(e).__name__})", fix="Try again.", reason="service_silent") from None
+            raise Away("DX501", f"HubSpot's login service did not answer whole ({type(e).__name__})", fix="Try again.", reason="service_silent") from None
         try:
             said = http.answer(r) if r.text else {}
         except ValueError:
             said = None
         if r.status_code == 429:
-            raise DexraflowError("DX401", "HubSpot's login service is limiting requests", fix="Try again in a minute.", reason="service_silent")
+            raise Away("DX401", "HubSpot's login service is limiting requests", fix="Try again in a minute.", reason="service_silent")
         if r.status_code >= 500 or 300 <= r.status_code < 400 or r.status_code < 300 and not isinstance(said, dict):
-            raise DexraflowError("DX501", f"HubSpot's login service had a problem (HTTP {r.status_code})", fix="Try again.", reason="service_silent")
+            raise (Away if r.status_code >= 500 else DexraflowError)("DX501", f"HubSpot's login service had a problem (HTTP {r.status_code})", fix="Try again.", reason="service_silent")
         if r.status_code >= 400:
             word = str((said if isinstance(said, dict) else {}).get("error") or "")
             word = word if re.fullmatch(r"[a-z_]{1,40}", word) else "no reason"
@@ -226,8 +231,10 @@ class Tokens:
         after = {"refresh": new.refresh or secrets["refresh"]}
         try:
             account = new.account or self._app.account(new.access)
-        except DexraflowError:
+        except DexraflowError as e:
             self._store(c, address, sealed, after, None)      # the second secret can be a new one, and the old one worth nothing
+            if isinstance(e, Away):
+                raise DexraflowError(e.code, str(e), e.cause, e.fix, ACCOUNT_SILENT) from e
             raise
         if account != address:
             self._broken(c, sealed, "HubSpot's new login is for another account")

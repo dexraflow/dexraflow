@@ -144,7 +144,8 @@ Do this before you trust a policy. Choose a run in which every step worked and w
 - whether the values pass the policy's own limits and routes
 - whether each [`only_when`](#a-step-that-is-done-only-for-some-leads) says the same as n8n did in this run, and whether `decided_at` leaves out a step that decides too
 - which step of the policy n8n left out on purpose, when the policy has no `only_when` for it
-- whether HubSpot has each property, whether each owner is active, and whether the Slack channel and the lemlist campaign can be read
+- which values the run does not have, and no step that was due needs: that is `look at`. Compare a run in which the step was due too
+- whether the contact of the run is in HubSpot, whether HubSpot has each property, whether each owner is active, and whether the Slack channel and the lemlist campaign can be read
 - whether the message is a [question that waits for an answer](#send-a-missing-slack-message), which Dexraflow does not send
 - which steps that the policy covers go on after an error while [`workflow.check_successful`](#runs-that-n8n-calls-successful) is off
 - which other steps can write, as far as their settings tell. Dexraflow does not check those. What code in a step does is not known

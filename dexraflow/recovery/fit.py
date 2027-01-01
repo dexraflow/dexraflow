@@ -138,12 +138,17 @@ def _near(name: str, names: Iterable[str]) -> str:
 
 
 # ------------------------------------------------------------ the values
+def _taken(policy: Policy) -> dict[str, list[Ref]]:
+    """What each change takes from the run. Which contact it is about is needed by all of them."""
+    out: dict[str, list[Any]] = {UPDATE: [f.ref for f in policy.fields], OWNER: [policy.owner and policy.owner.ref], TASK: [*(policy.task.parts if policy.task else ())],
+                                 ENROLL: [policy.enrollment.email, *(r for _, r in policy.enrollment.include)] if policy.enrollment else [],
+                                 MESSAGE: [policy.message.about, *(r for _, r in policy.message.include)] if policy.message else []}
+    return {k: [r for r in (policy.subject_ref, policy.correlation, *out[k]) if r and not r.fixed] for k in policy.kinds()}
+
+
 def _refs(policy: Policy) -> dict[str, Ref]:
     """Every value the policy takes from the run, once. One that is needed in one place is needed."""
-    out = [policy.subject_ref, policy.correlation, *(f.ref for f in policy.fields), policy.owner and policy.owner.ref, *(policy.task.parts if policy.task else ())]
-    for rule, first in ((policy.enrollment, "email"), (policy.message, "about")):
-        out += [getattr(rule, first), *(r for _, r in rule.include)] if rule else []
-    found = [r for r in out if r and not r.fixed]
+    found = [r for refs in _taken(policy).values() for r in refs]
     needed = {r.text() for r in found if not r.may_be_empty}
     return {r.text(): r for r in found if not r.may_be_empty or r.text() not in needed}
 
@@ -152,20 +157,31 @@ def _conditions(policy: Policy) -> list[Condition]:
     return [x for k in policy.kinds() if (rule := policy.only_when_for(k)) for x in rule.all]
 
 
+def _wanted(kind: str, policy: Policy, lead: Execution) -> bool:
+    """Not when the policy's rule and n8n's own decision both say that it was not due. Then nobody misses its values."""
+    asked, rule = _asked(kind, policy, lead), policy.only_when_for(kind)
+    return not asked or not rule or asked.answer is not False or not any(n in lead.steps for n in rule.decided_at)
+
+
 def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
-    refs, conditions = _refs(policy), _conditions(policy)
+    refs, conditions, taken = _refs(policy), _conditions(policy), _taken(policy)
+    rules, wanted = {x.ref.text() for x in conditions}, [{r.text() for k in taken if _wanted(k, policy, lead) for r in taken[k]} for lead in leads]
     for ref in (refs | {x.ref.text(): refs.get(x.ref.text(), x.ref) for x in conditions}).values():
         name, kinds, missing, renamed, empty, doubt = policy.sources[ref.source], [], [], [], 0, ""
+        spare: list[str] = []
         if name not in leads[0].known_steps:             # said already
             continue
-        for lead in leads:
-            step = lead.step(name)
+        for lead, needs in zip(leads, wanted):
+            step, idle = lead.step(name), ref.text() not in needs and ref.text() not in rules
             if step.state != REPORTED_SUCCESS:
+                spare += [f"{ref.text()}: the step {name!r} did not finish"] if idle else []
                 continue
             try:
                 kinds.append(_type(value_of(ref, policy, lead)))
             except Unresolved as e:
-                if e.gap == EMPTY:
+                if idle and not ref.may_be_empty:
+                    spare.append(str(e))
+                elif e.gap == EMPTY:
                     empty += 1
                     doubt = doubt or ref.may_be_empty and _refused(_or_none, ref, policy, lead, ref.text(), [])
                 elif e.gap == SEVERAL and ref.text() not in refs and all(x.how == "filled" for x in conditions if x.ref == ref):
@@ -188,6 +204,8 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
             yield Check(FITS, "value", f"{ref.text()} is empty in this run, and the policy leaves it out")
         elif empty and ref.text() in refs:               # `_due` says what an empty one means for a condition
             yield Check(NOT_CHECKED, "value", f"{ref.text()} is there, but empty in this run")
+        elif spare and not renamed:
+            yield Check(LOOK_AT, "value", f"{spare[0]}{of(len(spare))}. Nothing that was due in this run needs it. Compare a run in which it was due too")
         elif not renamed and not empty:
             yield Check(NOT_CHECKED, "value", f"{ref.text()}: the step {name!r} did not finish in this run. Choose a run in which it did")
 
@@ -210,17 +228,10 @@ def _elsewhere(item: Any, path: tuple[str, ...]) -> str:
 
 def _rules(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
     """What the policy itself asks of the values: limits, routes, an address. Only what does not pass is said."""
-    asked: list[tuple[list[Ref], Callable[[Execution], object]]] = [([f.ref], partial(_field, f, policy)) for f in policy.fields if not f.ref.fixed]
-    if policy.owner:
-        asked.append(([policy.owner.ref], partial(expected_of, OWNER, policy)))
-    if policy.task:
-        asked.append((list(policy.task.parts), partial(expected_of, TASK, policy)))
-    if policy.enrollment:
-        asked.append(([policy.enrollment.email, *(r for _, r in policy.enrollment.include)], partial(expected_of, ENROLL, policy)))
-    if policy.message:
-        asked.append(([policy.message.about, *(r for _, r in policy.message.include)], partial(expected_of, MESSAGE, policy)))
-    for refs, ask in asked:
-        there = [x for x in leads if not any(_refused(_or_none, r, policy, x, "", []) for r in refs)]       # of the others it was said already
+    asked: list[tuple[str, list[Ref], Callable[[Execution], object]]] = [(UPDATE, [f.ref], partial(_field, f, policy)) for f in policy.fields if not f.ref.fixed]
+    asked += [(k, refs, partial(expected_of, k, policy)) for k, refs in _taken(policy).items() if k != UPDATE]
+    for kind, refs, ask in asked:
+        there = [x for x in leads if _wanted(kind, policy, x) and not any(_refused(_or_none, r, policy, x, "", []) for r in refs)]       # of the others it was said already
         whys = [why for x in there if (why := _refused(ask, x))]
         if whys:
             yield Check(WRONG, "value", whys[0] + (f" ({len(whys)} of {len(leads)} leads)" if len(leads) > 1 else ""))

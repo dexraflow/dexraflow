@@ -383,6 +383,40 @@ def test_an_empty_value_is_an_answer_when_the_rule_asks_for_it(tmp_path):
     assert about(w, "only_when") == [(fit.NOT_CHECKED, "'Do it': whether this was due for this lead is not known: source.tier is empty")] and told(w)[0] == 4
 
 
+FOUND = rules.rule_of("{value: source.person, filled: true}")
+
+
+@pytest.mark.parametrize("way, person, state, code", [("cold", "", fit.LOOK_AT, 0), ("hot", {"name": "Ada"}, fit.WRONG, 1), ("early", "", fit.WRONG, 1)])
+def test_a_value_that_only_a_step_needs_that_was_not_due_is_not_wrong(tmp_path, way, person, state, code):
+    """Nobody was found, so the workflow left the message out, and the run has no address of this person. Only n8n's own decision excuses it."""
+    w = rules.world(tmp_path, way=way, item={"person": person}, rule=FOUND)
+    w.edit("about: lead.email", "about: source.person.email")
+    found = [(c.state, c.said) for c in checks(w) if "source.person.email" in c.said]
+    assert [s for s, _ in found] == [state] and told(w)[0] == code, told(w)[1]
+    assert (". Nothing that was due in this run needs it. Compare a run in which it was due too" in found[0][1]) == (state == fit.LOOK_AT)
+
+
+def test_what_a_step_asks_of_its_values_counts_only_where_it_was_due(tmp_path):
+    w = rules.world(tmp_path, way="cold", item={"tier": "warm", "email": "x"})
+    w.edit("about: lead.email", "about: source.short")
+    for x in ("Webhook", "Score lead"):
+        w.n8n.executions["7001"]["data"]["resultData"]["runData"][x][0]["data"]["main"][0][0]["json"]["short"] = "A"
+    assert not [x for x in said(w, fit.WRONG) if "too short" in x]
+    w = rules.world(tmp_path, way="hot", item={"short": "A"})
+    w.edit("about: lead.email", "about: source.short")
+    assert [x for x in said(w, fit.WRONG) if "too short" in x]
+
+
+def test_a_value_in_a_batch_is_looked_for_only_in_the_leads_that_need_it(tmp_path):
+    w = rules.batch(tmp_path, ["hot", "warm"], "healthy")
+    w.edit("about: lead.email", "about: lead.extra")
+    for rows in w.n8n.executions["7001"]["data"]["resultData"]["runData"].values():
+        for item in (x for row in rows for out in row["data"]["main"] for x in out):
+            if item["json"].get("tier") == "hot":
+                item["json"]["extra"] = "Ada Example"
+    assert not [x for x in said(w, fit.WRONG) if "lead.extra" in x] and told(w)[0] == 0, told(w)[1]
+
+
 @pytest.mark.parametrize("more, tier, state, words", [
     (", when_empty: leave_out", "", fit.FITS, "source.tier is empty in this run, and the policy leaves it out"), ("", "", fit.NOT_CHECKED, "source.tier is there, but empty in this run"),
     (", when_empty: leave_out", "hot", fit.FITS, "source.tier is there: text"), ("", "hot", fit.FITS, "source.tier is there: text")])

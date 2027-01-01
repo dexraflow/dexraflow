@@ -146,7 +146,7 @@ message. Dexraflow removes a lock by itself when its process is gone, or after
 |---|---|---|---|
 | <a id="dx103"></a>DX103 | configuration | A connector, source or notifier name is not known. | `dexraflow connector list` shows the names you can use. Check `DEXRAFLOW_CRM`, `DEXRAFLOW_NOTIFIER` and `sources` in `rules.yaml`. |
 | <a id="dx105"></a>DX105 | configuration | This Python version is too old. | Install Python 3.10 or newer and install Dexraflow again in a new virtual environment. |
-| <a id="dx106"></a>DX106 | configuration | The recovery policy is not valid. | `dexraflow recovery validate <file>` names the line and the field. Examples: [docs/recovery](docs/recovery/README.md). |
+| <a id="dx106"></a>DX106 | configuration | The recovery policy is not valid, or there is no such file. | Check the file's name first. `dexraflow recovery validate <file>` names the line and the field. Examples: [docs/recovery](docs/recovery/README.md). |
 | <a id="dx202"></a>DX202 | credentials | The HubSpot key belongs to another account. | Set `HUBSPOT_PORTAL_ID` to the account the key was created in, or use that account's key. |
 | <a id="dx205"></a>DX205 | credentials | The AI provider rejected the key. | Create a new key and put it in `ANTHROPIC_API_KEY`. |
 | <a id="dx206"></a>DX206 | credentials | n8n rejected the API key, or the key may not read executions. | Create a key with `execution:read` and `execution:list` only and put it in `N8N_API_KEY`. |

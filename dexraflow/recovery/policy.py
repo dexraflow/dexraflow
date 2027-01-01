@@ -50,6 +50,7 @@ TOP = ("policy", "version", "mode", "workflow", "sources", "subject", "outcome",
 
 class PolicyError(ConfigError):
     code = "DX106"
+    cause = fix = ""                          # empty: what the catalog says for the code
 
 
 @dataclass(frozen=True)
@@ -240,7 +241,12 @@ def load(path: Path | str) -> Policy:
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
-        raise PolicyError(f"The recovery policy {path} cannot be read ({type(e).__name__})") from e
+        gone = isinstance(e, FileNotFoundError)
+        err = PolicyError(f"There is no recovery policy {path}" if gone else f"The recovery policy {path} cannot be read ({type(e).__name__})")
+        err.cause = "No file has this name. A name without a folder is looked for in the folder you are in." if gone else "It is a folder, you may not open it, or it is not text in UTF-8."
+        err.fix = ("Check the name and the folder. To write a policy, start from one of the examples in docs/recovery/README.md." if gone else
+                   "Check that it is a text file in UTF-8 that you may read.")
+        raise err from e
     return parse(text, str(path))
 
 

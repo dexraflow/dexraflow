@@ -39,10 +39,10 @@ DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "re
 
 
 class _Once(argparse.Action):
-    """Of two policies one would be left out without a word."""
+    """Of two policies one would be left out without a word, and its workflow would look healthy."""
     def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
         if getattr(namespace, self.dest) is not None:
-            parser.error(f"{option_string} can be given once: run the command again for the other one")
+            parser.error(f"{option_string} can be given once, so name one policy. Each is for one workflow: run the command once for each")
         setattr(namespace, self.dest, values)
 
 
@@ -110,6 +110,8 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
         from ..remote import approve
         return approve(a.target, a.signing_key, out=out, ask=ask)
     if a.action == "validate":
+        if a.target and a.policy:
+            raise DexraflowError("DX602", "Name one policy file", cause="Two were given, and only one would be checked.", fix="dexraflow recovery validate policy.yaml")
         return cmd_validate(a.target or a.policy, a.json, out)
     if a.action == "inspect" and not a.policy:
         _need(a, "execution_id")

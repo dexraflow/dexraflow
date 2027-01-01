@@ -17,7 +17,7 @@ from ..errors import mask
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE,
-                    Change, Execution, FieldState, Finding, Message, Snapshot, Step, at_path, operation_key, place)
+                    Change, Execution, FieldState, Finding, Message, Snapshot, Step, Task, at_path, operation_key, place)
 from .policy import Condition, Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
@@ -483,11 +483,13 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             c.classify_step(e.step(step.name), kind)[1] or e.step(step.name).batch and e.step(step.name).state == FAILED for e in execution.earlier)     # a retry inherits every doubt, and an error of several items is about one of them
         ambiguous |= any(e.retry_success_id not in (None, execution.id) for e in (execution, *execution.earlier))     # n8n says another run finished it
         detail, unread = "", False
+        others: list[Task] = []
         try:
             key = operation_key(destination.account_id, execution, policy.name, kind)
             state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous, _addresses(policy, execution)) if kind == MESSAGE else
                                          _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
-                                         _judge(kind, policy, execution, step, expected, snapshot, destination, key, ambiguous, left, ours))
+                                         _judge_task(execution, step, expected, snapshot, destination, key, ambiguous, others) if kind == TASK else
+                                         _judge(kind, policy, execution, step, expected, snapshot, destination, left, ours))
         except DestinationError as e:
             unread = True
             state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
@@ -497,6 +499,9 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail, unread=unread, left_out=[x for x in left if state in (COMPLETE, INCOMPLETE) or x["because"] in (EMPTY, MISSING)])
         f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous or bool(rule and rule.conflict)
         if state == INCOMPLETE:
+            f.other_tasks = [t.created_at for t in others if t.created_at and marker("") not in t.body]
+            if others:
+                f.evidence.append(f"please check: {_others(others)}, with another title. It can be for the same work")
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
             maybe = execution.likely.get(step.name, "") if kind not in CREATES and step.name not in execution.steps else ""
@@ -593,7 +598,7 @@ def _said(kind: str, step: str, expected: dict[str, str], covered: set[str], exe
                 if kind == TASK:
                     old = x.get("metadata") if isinstance(x.get("engagement"), dict) else None                 # as HubSpot's older API and n8n's own node have it
                     values = old if isinstance(old, dict) else x.get("properties") if x.get("id") and isinstance(x.get("properties"), dict) else {}
-                    if str(values.get("subject" if values is old else "hs_task_subject") or "").strip().casefold() == expected["subject"].strip().casefold():
+                    if _title(str(values.get("subject" if values is old else "hs_task_subject") or "")) == _title(expected["subject"]):
                         return n
                 if kind == MESSAGE and (x.get("ts") or x.get("message_timestamp")) and x.get("channel") in (None, expected["channel"]) and isinstance(x.get("message"), dict) \
                         and _about(_plain(str(x["message"].get("text") or "")), _plain(expected["about"])):
@@ -636,10 +641,8 @@ def _task_owner(out: Reconciliation, destination: Destination) -> None:
 
 
 def _judge(kind: str, policy: Policy, execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot,
-           destination: Destination, key: str, ambiguous: bool, left: list[dict[str, str]], ours: Collection[str]) -> tuple[str, str, str, list[Change]]:
+           destination: Destination, left: list[dict[str, str]], ours: Collection[str]) -> tuple[str, str, str, list[Change]]:
     """(verification, reason, class or "", changes). `left` gets the fields whose value in HubSpot the policy keeps."""
-    if kind == TASK:
-        return _judge_task(execution, expected, snapshot, destination, key, ambiguous)
     changes, corrected = [], False
     rules = {f.name: f for f in policy.fields}
     for name, want in expected.items():
@@ -679,20 +682,48 @@ def _by(fs: FieldState) -> str:
     return f" ({fs.changed_by})" if fs.changed_by else ""
 
 
-def _judge_task(execution: Execution, expected: dict[str, str], snapshot: Snapshot, destination: Destination, key: str,
-                ambiguous: bool) -> tuple[str, str, str, list[Change]]:
-    tasks = destination.tasks(snapshot.object_id)
+def _title(text: str) -> str:
+    """For comparing only: without case, with one space between two words, and with one kind of apostrophe."""
+    return " ".join(unicodedata.normalize("NFKC", text).replace("\u2019", "'").replace("\u2018", "'").split()).casefold()
+
+
+def _task_ids(execution: Execution, step: str) -> set[str]:
+    """The ids that HubSpot gave this step for what it made, as n8n kept its answer: also from HubSpot's older API, which n8n's own node uses.
+    Of a batch those of every lead: which contact a task belongs to is for HubSpot to say."""
+    out = set()
+    for e in (execution, *execution.earlier):
+        for item in (e.whole or e).step(step).items:
+            for x in (item, item.get("body")):
+                if isinstance(x, dict) and not x.get("error"):
+                    old = x.get("engagement")
+                    out.add(str((old if isinstance(old, dict) else x).get("id") or ""))
+    return out - {""}
+
+
+def _others(tasks: list[Task]) -> str:
+    n = len(tasks)
+    return f"the contact has {n} other task{'s' if n > 1 else ''} from after this execution began"
+
+
+def _judge_task(execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot, destination: Destination, key: str,
+                ambiguous: bool, others: list[Task]) -> tuple[str, str, str, list[Change]]:
+    """`others` gets the tasks that were made since the execution began, and that nothing shows to be this one."""
+    tasks, named, since = destination.tasks(snapshot.object_id), _task_ids(execution, step.name), execution.baseline - SKEW
     ours = [t for t in tasks if marker(key) in t.body]
-    alike = [t for t in tasks if t not in ours and t.subject.strip().casefold() == expected["subject"].strip().casefold()]
-    if any(t.created_at is None for t in alike):
+    fits = [t for t in tasks if t not in ours and (t.id in named or _title(t.subject) == _title(expected["subject"]))]
+    if any(t.created_at is None for t in fits):
         return UNKNOWN, "HubSpot did not say when a task with this subject was created", c.UNSUPPORTED, []
-    recent = ours + [t for t in alike if t.created_at >= execution.baseline - SKEW]
+    recent = ours + [t for t in fits if t.created_at >= since]
     if len(recent) > 1:
         return CONFLICTED, f"the contact has {len(recent)} such tasks already", c.DUPLICATE, []
     if recent:
-        return COMPLETE, "the contact already has the task", "", []
+        return COMPLETE, "the contact already has the task" + ("" if recent == ours or _title(recent[0].subject) == _title(expected["subject"]) else
+                                                              ", by the id in n8n's record. Its title is not the one in the policy"), "", []
+    others += [t for t in tasks if t.created_at is None or t.created_at >= since]
     if ambiguous:
-        return UNKNOWN, ("n8n may have created the task, and HubSpot shows none on the contact. "
+        gone = execution.whole is None and named and not any(t.id in named for t in tasks)         # of a batch the ids are also those of other leads
+        return UNKNOWN, (("n8n's record has the id of the task, and the contact has no such task now. Someone may have deleted it, or it was never linked to the contact. " if gone else
+                          "n8n may have created the task, and HubSpot shows none on the contact. ") + (f"Please check: {_others(others)}, with another title. " if others else "") +
                          "Creating it could make a second one, so a person has to look"), c.AMBIGUOUS, []
     return INCOMPLETE, "the contact has no such task, and the step of the workflow did not create it", "", [Change("task", None, expected["subject"])]
 

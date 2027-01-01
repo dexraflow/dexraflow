@@ -290,6 +290,7 @@ class Finding:
     only_when: dict[str, Any] = field(default_factory=dict)                  # the policy's `only_when` and what it saw: {decided_at, all: [{value, rule, saw}]}
     could_stop: list[str] = field(default_factory=list)                      # the workflow may have skipped it on purpose: the steps that can have decided that, for `only_when.decided_at`
     left_out: list[dict[str, str]] = field(default_factory=list)             # what the policy does not write here: {field, because, why}. Without the value
+    other_tasks: list[datetime] = field(default_factory=list)                # when each task with another title was made on the contact since the execution began. Without Dexraflow's own
 
 
 def operation_key(account: str, execution: Execution, policy_name: str, kind: str) -> str:

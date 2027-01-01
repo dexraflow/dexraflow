@@ -1087,6 +1087,8 @@ class RecoveryEngine:
             return "changed", f"{WHERE[f.kind]} is not as it was when the plan was made: {f.reason}"
         if f.kind == TASK and fresh.owner_id not in (action["task_owner"], *(() if strict else (action["owner_before"],))):
             return "changed", "the contact has another owner than the one the task is planned for"
+        if f.kind == TASK and not strict and not sent and any(at > parse_ts(plan["created_at"]) for at in f.other_tasks):        # only before the first write, which can make HubSpot itself add a task
+            return "changed", "another task was made on the contact after the plan was made. Look at it first: it can be for the same work"
         return "ready", ""
 
     def _look(self, action: dict, plan: dict, policy: Policy, execution: Execution, strict: bool = False) -> tuple[str, str]:

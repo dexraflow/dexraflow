@@ -56,6 +56,7 @@ All notable changes to this project are recorded here. The format follows
   - a message in Slack that only has the policy's words and a name, a company or a deal is not taken as proof any more: it can be about another lead of the same company. A person has to look,
     unless it has Dexraflow's id for this lead, or n8n kept Slack's. With the lead's own email address in `about` nothing changes
   - a step that did not run is not said to have failed to finish: the workflow may have gone another way
+  - a Slack step that asks a question and waits for the answer ("send and wait for response") is not replaced by a message without buttons any more. A person has to look. **A plan approved before stops at `apply`**
   - a follow-up task that n8n made under another title is found by the id in n8n's record. Before, the lead stayed open, and its Slack message and lemlist enrollment with it
   - another task on the contact, made after the execution began, is no longer passed over in silence: the plan says "please check". When one comes after the plan was made, `apply` writes nothing.
     **This holds for plans that are approved already, too**
@@ -80,25 +81,21 @@ All notable changes to this project are recorded here. The format follows
   Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan, their policy does not cover them any more, or an approver puts them away. What nobody approved within its 24 hours ends as `expired` and does not come back.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
-- Each field of a recovery policy by itself (experimental, tested with simulated services): `when_empty: leave_out`, `when_changed: keep_theirs` and `when_filled: keep_theirs` on a property leave that one as it
-  is, and the others are still repaired. `value: "..."` gives every lead the same value. `include` of a Slack message or a lemlist enrollment can have `when_empty` and `value` too.
-  The plan names what it leaves out, and that is a part of what is approved. It is not written later: when the plan is done, the contact counts as finished.
-  A failed step is never taken for an empty value. A policy and a plan without the new words keep their digest. [How it works](docs/recovery/README.md#each-field-by-itself)
-- `only_when` in a recovery policy (experimental, tested with simulated services): the team's own rule for a step that is done only for some leads, such as a Slack message about hot leads. For the message,
-  the follow-up task, the lemlist enrollment, the owner and the properties. When the workflow failed before its IF node, the missing step can now be proposed, and the plan shows the rule with the values of the lead.
-  A lead for whom it is not due gets the new answer `NOT_DUE` ("not due"): exit code 0, no alert, no plan. When the rule and the workflow do not agree, or a value is not clear, a person has to look.
-  A policy and a plan without it keep their digest. [How it works](docs/recovery/README.md#a-step-that-is-done-only-for-some-leads)
-- More ways to describe a team's handoff in a recovery policy (experimental, tested with simulated services): `subject_parts` makes the title of the follow-up task from fixed texts and values of the lead,
-  `due_in_days` gives it a due date, `otherwise` names the owner for a value that no route names, and a path can have a field name with single spaces, such as `lead.First name`.
-  The plan shows each of them, and they are a part of what is approved. A policy and a plan without them keep their digest. [How it works](docs/recovery/README.md#the-follow-up-task)
-- `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
-  its approvals. Tested with simulated services.
-- `dexraflow recovery validate policy.yaml --execution-id 7001` (experimental) compares a policy with a real run before you trust it: the steps, the values and
-  their types, the HubSpot properties, the owners, the Slack channel and the lemlist campaign, steps that go on after an error, and steps that can write and are not covered. It only
-  reads and stores nothing. What it could not look at is "not checked" (exit code 4). Tested with simulated services.
-- `workflow.expect_run_every_hours: 24` in a recovery policy (experimental): `detect` says when no run of the workflow started for that long, with exit code 5,
-  and with `--notify` tells your channel. When n8n does not keep successful runs or does not show enough, it says that this cannot be told (exit code 4). An existing policy keeps its
-  approvals. Tested with simulated services.
+- New words for a recovery policy (experimental, tested with simulated services). [Which ones you need](docs/recovery/README.md#write-a-policy). Everything they do or leave out is in the plan, and a part of what is approved.
+  A policy and a plan without them keep their digest and their approvals:
+  - [each field by itself](docs/recovery/README.md#each-field-by-itself): `when_empty: leave_out`, `when_changed: keep_theirs` and `when_filled: keep_theirs` leave one property as it is, and the others are still repaired.
+    `value: "..."` gives every lead the same value. `include` of a Slack message or a lemlist enrollment can have `when_empty` and `value` too. What was left out is not written later. A failed step is never taken for an empty value
+  - [`only_when`](docs/recovery/README.md#a-step-that-is-done-only-for-some-leads): the team's own rule for a step that is done only for some leads, such as a Slack message about hot leads. It can stand at the message, the task, the lemlist
+    enrollment, the owner and the properties. A step that is missing because the workflow failed before its IF node can now be proposed. A lead for whom it is not due gets the new answer `NOT_DUE` ("not due"): exit code 0,
+    no alert, no plan. When the rule and the workflow do not agree, or a value is not clear, a person has to look
+  - [the follow-up task](docs/recovery/README.md#the-follow-up-task): `subject_parts` makes its title from fixed texts and values of the lead, and `due_in_days` gives it a due date
+  - [`otherwise`](docs/recovery/README.md#an-owner-for-all-other-values) names the owner for a value that no route names, and a path can have a [field name with single spaces](docs/recovery/README.md#names-of-fields-with-spaces), such as `lead.First name`
+  - [`workflow.accept_failures_of`](docs/recovery/README.md#steps-that-the-policy-does-not-cover): steps outside of the policy that may fail without anybody having to look
+  - [`workflow.expect_run_every_hours: 24`](docs/recovery/README.md#a-workflow-that-stopped-running): `detect` says when no run of the workflow started for that long, with exit code 5, and with `--notify` tells your channel.
+    When n8n does not keep successful runs or does not show enough, it says that this cannot be told (exit code 4)
+- `dexraflow recovery validate policy.yaml --execution-id 7001` (experimental, tested with simulated services) [compares a policy with a real run](docs/recovery/README.md#compare-a-policy-with-a-real-run) before you trust it: the steps,
+  the values and their types, each `only_when` with what n8n did, the HubSpot properties, the owners, the Slack channel and the lemlist campaign. It names steps that go on after an error, and steps that can write and are not covered.
+  It only reads and stores nothing. What it could not look at is "not checked" (exit code 4).
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

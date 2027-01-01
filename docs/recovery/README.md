@@ -116,16 +116,36 @@ dexraflow recovery validate policy.yaml                        # is the file rig
 dexraflow recovery validate policy.yaml --execution-id 7001    # does it fit this real run?
 ```
 
+The examples are short. Most workflows need one or two words more:
+
+| Your workflow | The words for it |
+|---|---|
+| tells only some people, or about some leads only | [`only_when`](#a-step-that-is-done-only-for-some-leads) |
+| has form fields or data about a person that are sometimes empty | [`when_empty: leave_out`](#each-field-by-itself) |
+| must not overwrite what a sales rep wrote | [`when_changed` or `when_filled: keep_theirs`](#each-field-by-itself) |
+| writes the same value for every lead | [`value`](#each-field-by-itself) |
+| makes a task with the lead's name, or with a due date | [`subject_parts`, `due_in_days`](#the-follow-up-task) |
+| gives all other regions to one owner | [`otherwise`](#an-owner-for-all-other-values) |
+| has a step that may fail, such as a row in a sheet | [`accept_failures_of`](#steps-that-the-policy-does-not-cover) |
+| goes on after an error, so that n8n calls the run successful | [`check_successful`](#runs-that-n8n-calls-successful) |
+| runs every day, and nobody would see it stop | [`expect_run_every_hours`](#a-workflow-that-stopped-running) |
+
+A policy is always about one contact in HubSpot. It has at most one Slack message, one task and one enrollment. For a second
+channel write a second policy, with another name. It cannot describe an email, a deal, a company, a note or a row in a sheet.
+
 ### Compare a policy with a real run
 
-Do this before you trust a policy. Choose a run in which every step worked and whose contact is still in HubSpot. The
-command only reads. It makes no plan, and it stores nothing. It says, line by line:
+Do this before you trust a policy. Choose a run in which every step worked and whose contact is still in HubSpot. With
+`only_when`, compare one run of each kind: a hot lead and a cold one. The command only reads. It makes no plan, and it stores nothing. It says, line by line:
 
 - whether the run is of this workflow, and whether each step is there, with names that are near
 - whether each value is there and what it is (text, a number, an email address), never the value itself. If it is in
   another place, such as `body.email`, it says where
 - whether the values pass the policy's own limits and routes
+- whether each [`only_when`](#a-step-that-is-done-only-for-some-leads) says the same as n8n did in this run, and whether `decided_at` leaves out a step that decides too
+- which step of the policy n8n left out on purpose, when the policy has no `only_when` for it
 - whether HubSpot has each property, whether each owner is active, and whether the Slack channel and the lemlist campaign can be read
+- whether the message is a [question that waits for an answer](#send-a-missing-slack-message), which Dexraflow does not send
 - which steps that the policy covers go on after an error while [`workflow.check_successful`](#runs-that-n8n-calls-successful) is off
 - which other steps can write, as far as their settings tell. Dexraflow does not check those. What code in a step does is not known
 
@@ -249,7 +269,7 @@ What `due_in_days` does not do:
 
 - It counts from the moment of the write, not from when the lead came in, and not from your approval.
 - It knows no time of day, no time zone, no weekend and no holiday. A task made on Friday with `due_in_days: 1` is due on Saturday.
-- Dexraflow reads back that the task is there. It does not compare the due date, and does not correct that of a task that exists.
+- Dexraflow reads back that the task is there. It does not compare the due date or the owner, and does not correct those of a task that exists. **A task that n8n made without an owner counts as done.**
 
 ### An owner for all other values
 
@@ -311,6 +331,7 @@ There are three answers:
 **What to take care of:**
 
 - **The rule is a copy.** When somebody changes the IF node in n8n, change the policy too. Dexraflow does not read what the IF node asks. It only sees when the two do not agree about a run.
+  So [compare the policy](#compare-a-policy-with-a-real-run) with a run of a hot lead and one of a cold lead, now and after each change of the workflow.
 - **A wrong rule can send a real message or start a real email** for a lead that should have none, after a failure before the IF node. Your approval is the last stop: read the line "For this lead".
 - A step before it that writes to a CRM and that the policy does not cover [still holds the message back](#nobody-is-told-about-a-record-that-was-not-written), also behind the same IF node.
 - A failed step that the policy does not cover still needs a person, also when nothing is due for the lead.
@@ -438,6 +459,7 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 | One there may be it, for example because a person wrote the same words, or `about` is not the lead's email address | A person has to look |
 | Not there, but others mention the lead | Proposes it, and says so. One more of them after the approval stops the plan |
 | Not there, and the step timed out, or Slack's answer leaves it open | A person has to look. It is never proposed |
+| Not there, and the step of n8n is "send and wait for response" | A person has to look. A message from Dexraflow has no buttons, and the workflow would not go on after it. Run the workflow again in n8n |
 | n8n says it was sent, and it is not there | A person has to look. Someone may have deleted it |
 | The channel cannot be read completely | Nothing is proposed for the message. The contact can still be repaired |
 | A step before it that writes to a CRM failed, and the policy does not cover it | The message waits: [nobody is told about a record that was not written](#nobody-is-told-about-a-record-that-was-not-written) |

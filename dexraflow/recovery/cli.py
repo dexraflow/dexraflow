@@ -1,7 +1,8 @@
 """`dexraflow recovery ...`: look, propose, approve, apply.
 
-Exit codes: 0 done, or nothing left to recover; 1 an error, or a refused or failed correction;
-4 not enough evidence, or an outcome that could not be confirmed; 5 unfinished outcomes found, or the workflow did not run.
+Exit codes: 0 done, or nothing left to recover; 1 an error, a refused or failed correction, or a policy that does not fit the run;
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a workflow id
+that n8n does not know; 5 unfinished outcomes found, leads of a batch still waiting, or the workflow did not run.
 """
 from __future__ import annotations
 

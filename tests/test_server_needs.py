@@ -3,7 +3,7 @@
 stack of the plans that still ask for a person. What each kind of plan does to that stack is written down in `DOES`, word by word, and not worked out."""
 import itertools
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +14,7 @@ from dexraflow.recovery import ledger as L  # noqa: E402
 from dexraflow.recovery.model import CONFLICTED, INCOMPLETE, RECOVERED, UNKNOWN  # noqa: E402
 from dexraflow.server import views  # noqa: E402
 
-NOW = datetime(2026, 12, 1, 10, tzinfo=UTC)
+NOW = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
 YES = {"at": (NOW - timedelta(minutes=1)).isoformat(), "expires_at": (NOW + timedelta(minutes=29)).isoformat()}
 LATE = {"at": (NOW - timedelta(hours=1)).isoformat(), "expires_at": (NOW - timedelta(minutes=30)).isoformat()}
 ENGINE = SimpleNamespace(clock=lambda: NOW)

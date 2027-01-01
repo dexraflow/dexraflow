@@ -223,7 +223,12 @@ class Run:
         return FINISHED, {"service": service, "withdrawn": True}, None
 
     def engine(self, use: str) -> RecoveryEngine:
-        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine}
+        sleep = self.setup.engine.get("sleep", time.sleep)
+
+        def wait(seconds: float) -> None:       # between two tries of a question that got no answer, for example
+            self.setup.beat()
+            sleep(seconds)
+        common: dict[str, Any] = {"clock": self.setup.clock, "policy_store": self.store.versions(), "genuine": self.approvals.genuine, "spent": self.approvals.spent, "still": self.still, "start": self.store.start, **self.setup.engine, "sleep": wait}
         if use == STORED:
             nothing: Any = None
             return RecoveryEngine(nothing, nothing, self.ledger, **common)
@@ -306,9 +311,9 @@ class Run:
 
     # ------------------------------------------------------------ what a job does: (status, result, seconds until it goes on or None)
     def go(self) -> tuple[str, dict, float | None]:
-        if self.job["kind"] in (APPLY, CLOSE):
-            return self._go()
-        before = http.limits.set(http.Limits(self.may_ask))
+        # Each question and each round of a wait gives the sign of life: a busy service can hold one lead for longer than `health.SILENT`. Nothing gives it while an answer does not come, so who hangs is silent.
+        writes = self.job["kind"] in (APPLY, CLOSE)
+        before = http.limits.set(http.Limits(self.setup.beat if writes else self.may_ask, self.setup.beat))
         try:
             out = self._go()
             if self.over is not None:           # it was swallowed on the way, so what was found is not the whole

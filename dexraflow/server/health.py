@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 PORTS = {"api": 8710, "egress": 8711}
-SILENT = 15 * 60                         # seconds without a sign of the worker. One question to a slow service can take five minutes with its repeats, and a lead needs several
+SILENT = 15 * 60                         # seconds without a sign of the worker. It gives one before each question that only reads and each wait, so a slow service alone is about two minutes of silence
 SIGN_EVERY, SAY_EVERY = 5, 5 * 60        # seconds: into the file, and into the log, where an alarm can miss it
 WAIT = 5
 log = logging.getLogger("dexraflow.server")

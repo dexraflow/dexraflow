@@ -16,7 +16,7 @@ from dexraflow import http  # noqa: E402
 from dexraflow.errors import DexraflowError, mask, own_secrets  # noqa: E402
 from dexraflow.recovery import engine as E  # noqa: E402
 from dexraflow.server import admin as A  # noqa: E402
-from dexraflow.server import db  # noqa: E402
+from dexraflow.server import db, health  # noqa: E402
 from dexraflow.server import hubspot_login as H  # noqa: E402
 from dexraflow.server import tokens as T  # noqa: E402
 from dexraflow.server import web  # noqa: E402
@@ -753,6 +753,90 @@ def test_what_waits_for_hubspot_can_still_be_ended(w, monkeypatch, how):
     monkeypatch.setattr(W.Run, "later", later)
     j, off = away(w, c, monkeypatch, first_look, 400, busy(503))
     assert states(c) == ["approved" if how == "stopped" else "cancelled"] and not c.gtm.hubspot.writes and off == 2, (off, j)
+
+
+def signs(w, c, monkeypatch):
+    """When the worker gave its sign of life, by the made-up clock, which goes on with each wait. And no wait begins without a sign since the last request."""
+    given, asked = [c.gtm.now], [0]
+
+    def beat():
+        given.append(c.gtm.now)
+        asked[0] = len(w.wire)
+
+    def sleep(seconds):
+        if seconds >= 1:
+            assert asked[0] == len(w.wire), seconds
+            c.gtm.now += timedelta(seconds=seconds)
+    monkeypatch.setattr(http.time, "sleep", sleep)
+    w.setup.engine["sleep"], w.setup.beat = sleep, beat
+    return given
+
+
+def longest(given, now):
+    return max((b - a).total_seconds() for a, b in zip(given, [*given[1:], now]))
+
+
+@pytest.mark.parametrize("nth", [1, 2, 3])
+@pytest.mark.parametrize("says_whose", [True, False])
+def test_the_worker_gives_its_sign_in_each_round_of_waiting_for_hubspot(w, monkeypatch, nth, says_whose):
+    """HubSpot limits the question whose the new token is, for an hour, and says to wait a minute each time. Before the second change that was 17 minutes
+    without a sign. After 15 the health check has the worker ended, with a lead half done."""
+    c = w.with_login()
+    target, looks, look, ended = one_plan(c), [], E.RecoveryEngine._last_look, []
+    w.hs.says_whose = says_whose
+
+    def last_look(*a):
+        looks.append(True)
+        return look(*a)
+
+    def hook(method, url):
+        if len(looks) == nth and first_look(method, url) and not ended:
+            ended.append(True)
+            w.hs.end()
+        if ended:
+            w.hs.faults[:] = [(where, lambda: FakeResponse(429, {}, headers={"Retry-After": "60"})) for where in ("/account-info", "/introspect")]
+    monkeypatch.setattr(E.RecoveryEngine, "_last_look", last_look)
+    w.hook, began, given = hook, c.gtm.now, signs(w, c, monkeypatch)
+    j = c.apply(target)
+    assert ended and (c.gtm.now - began).total_seconds() > (health.SILENT if nth > 1 and says_whose else 120), (c.gtm.now - began, j)
+    assert longest(given, c.gtm.now) <= 60
+
+
+@pytest.mark.parametrize("kind", ["plan", "revoke"])
+def test_other_jobs_give_their_sign_while_they_wait_for_hubspots_login_service(w, monkeypatch, kind):
+    c = w.with_login()
+    one_plan(c)
+    w.pg.sql("update connections set token_ends = clock_timestamp() where service='hubspot'")
+    given = signs(w, c, monkeypatch)
+    w.hook = lambda *a: w.hs.faults.__setitem__(slice(None), [("/oauth/", lambda: FakeResponse(429, {}, headers={"Retry-After": "60"}))])
+    began = c.gtm.now
+    if kind == "revoke":
+        assert c.admin.call("DELETE", "/v1/connections/hubspot").status_code in (200, 202)
+    else:
+        assert c.operator.call("POST", "/v1/recovery/plans", {"policy": c.policy, "execution": "7001"}).status_code == 202
+    w.work()
+    assert (c.gtm.now - began).total_seconds() >= 120 and longest(given, c.gtm.now) <= 60
+
+
+@pytest.mark.parametrize("where", ["a question", "a wait"])
+def test_a_worker_that_hangs_in_the_middle_of_a_lead_gives_no_sign(w, monkeypatch, where):
+    """Nothing beside the work gives the sign, also not the thread that renews the lease."""
+    c = w.with_login()
+    target, seen = one_plan(c), []
+    given = signs(w, c, monkeypatch)
+    monkeypatch.setattr("dexraflow.server.jobs.RENEW_SECONDS", 0.05)
+
+    def hangs(*_):
+        before = len(given)
+        threading.Event().wait(0.5)
+        seen.append(len(given) - before)
+    if where == "a question":
+        w.hook = lambda m, u: hangs() if first_look(m, u) and len(seen) < 3 else None
+    else:
+        w.hs.faults.append(("GET /account-info", busy(503)))
+        monkeypatch.setattr(http.time, "sleep", hangs)
+    c.apply(target)
+    assert seen and not any(seen) and states(c) == ["recovered"]
 
 
 @pytest.mark.parametrize("times", [1, 99])

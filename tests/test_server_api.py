@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("psycopg2")
 pytest.importorskip("fastapi")
 import psycopg2  # noqa: E402
+import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld  # noqa: E402
@@ -515,6 +516,20 @@ def test_the_closed_proposals_of_a_batch_are_put_away_together(w):
     assert reject(c.approver, batch) == (409, "closed")
 
 
+def test_to_put_a_batch_away_asks_once_what_it_is_listed_for(w, monkeypatch):
+    """Each question reads every plan of the execution. Asked for each plan again, a batch of 400 leads took 24 seconds instead of one, and a batch can have 1,000."""
+    c = w.ready()
+    c.gtm.batch(4, fails=(1, 2, 3, 4))
+    target = c.planned()
+    assert c.admin.call("POST", "/v1/policies", {"text": other(c)}).status_code == 201
+    asked, rows = [], Store._rows
+    monkeypatch.setattr(Store, "_rows", lambda self, sql, args=(): (asked.append(1) if "from recovery_plans" in sql else None, rows(self, sql, args))[1])
+    assert reject(c.approver, target)[0] == 200 and len(asked) == 1
+    monkeypatch.undo()
+    noted = [json.loads(x) for x, in w.pg.sql("select detail from recovery_events where event = 'plan_rejected'")]
+    assert sorted(map(sorted, (d["listed"] for d in noted))) == sorted(sorted(a["key"] for a in p["body"]["actions"]) for p in c.ledger().plans()) and len(noted) == 4
+
+
 @pytest.mark.parametrize("status", ["invalidated", "unresolved", "failed", "recovered", "expired"])
 def test_what_was_approved_or_is_uncertain_cannot_be_put_away(w, status):
     c = w.ready()
@@ -592,6 +607,30 @@ def test_a_no_to_the_second_plan_says_nothing_about_what_became_of_the_first_one
     status = {"uncertain": "unresolved", "ran out": "approved", "closed": "invalidated"}[end]
     lost = {f"RP-{p['id']}": status for p in c.ledger().plans() if p["id"] <= plans[leads - 1]["id"] and p["status"] == status}
     assert lost and listed(c) == (lost if said == "before" else {})
+
+
+def test_an_approval_that_runs_out_while_a_worker_is_at_it_ends_when_the_worker_stops(w, monkeypatch):
+    """HubSpot is out of reach, so the worker stops before the first request, and by then the approval is over. A no to the second plan from the minutes before was no word about that: the plan was still being applied."""
+    c = w.ready()
+    c.gtm.batch(1, fails=(1,), wrote=[])
+    first = asked(c, c.policy)
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace(c.policy, "renamed", 1)}).status_code == 201
+    double = asked(c, "renamed")
+    assert c.approver.approve(first).status_code == 200
+    n, answer, said = int(first[3:]), c.gtm.hubspot.request, []
+    c.gtm.now = parse_ts(c.ledger().plan(n)["approval"]["expires_at"]) - timedelta(minutes=1)
+    def request(method, url, **more):
+        if c.ledger().plan(n)["status"] != "applying":
+            return answer(method, url, **more)
+        if not said:
+            c.gtm.now += timedelta(minutes=3)
+            said.append(reject(c.approver, double)[0])
+            c.gtm.now += timedelta(minutes=1)
+        raise requests.ConnectionError("made up: out of reach")
+    monkeypatch.setattr(c.gtm.hubspot, "request", request)
+    c.apply(first)
+    assert said == [200] and not c.gtm.hubspot.writes and "apply_stopped" in {e["event"] for e in c.ledger().events(n)}
+    assert listed(c) == {first: "approved"}
 
 
 def test_to_put_a_closed_proposal_away_hides_nothing_that_somebody_had_approved(w):

@@ -85,11 +85,11 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         for n, status, made, ended_at, data, given, why in rows("select id, status, created_at, updated_at, data, approval, result from recovery_plans where (data::json->'workflow'->'execution_id')::text = any(?) order by id", (sorted(new),)):
             near.setdefault(n, {"id": n, "status": status, "created_at": made, "updated_at": ended_at, "approval": json.loads(given) if given else None, "result": why, "body": json.loads(data)})
         look(near.values())
-    noted = {(n, event): (number, detail) for n, event, number, detail in rows("select distinct on (plan_id, event) plan_id, event, id, detail from recovery_events where plan_id = any(?) and left(event, 5) = 'plan_' order by plan_id, event, id desc", (sorted(near),))}
+    noted = {(n, event): (number, detail) for n, event, number, detail in rows("select distinct on (plan_id, event) plan_id, event, id, detail from recovery_events where plan_id = any(?) and (left(event, 5) = 'plan_' or event = 'apply_stopped') order by plan_id, event, id desc", (sorted(near),))}
     newest: dict[str, Any] = {}                 # the version of each policy that counts now
     holders: dict[Any, list[tuple[dict, str]]] = {}         # what a change is known by -> the plans that hold it, and under which key
     names: dict[Any, list[dict]] = {}           # a change that is not fixed because of a conflict -> the plans that say so
-    known: dict[tuple[int, str], list] = {}
+    known: dict[tuple[int, str], set] = {}
 
     def needs(p: dict) -> list[dict]:
         """Which of its changes a person has to look at, when nothing else speaks for them. Those of a plan that somebody approved all, whatever the policy says by now."""
@@ -107,12 +107,13 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         return noted.get((p["id"], f"plan_{status}"), (None,))[0], parse_ts(at), away
 
     def since(said: tuple[int | None, datetime, bool], p: dict) -> bool:
-        """Was it said after this plan came to the end for which it is listed? An approval is over when its time is, whenever that was noted. In doubt it was not.
+        """Was it said after this plan came to the end for which it is listed? An approval is over when its time is, whenever that was noted, but not while a worker is at the plan: it can stop before
+        the first request, and then the plan is an approved one again. In doubt it was not.
         That something was put away says nothing about a plan that somebody had approved, or whose end nobody knows, also not by way of a third plan."""
         if said[2] and (p["status"] != L.INVALIDATED or p["approval"]):
             return False
         if p["approval"] and p["status"] in (L.APPROVED, L.EXPIRED, L.INVALIDATED) and said[1] > parse_ts(p["approval"]["expires_at"]):
-            return True
+            return not (stopped := noted.get((p["id"], "apply_stopped"))) or bool(said[0] and said[0] > stopped[0])
         end = when(p, p["status"], p["updated_at"])
         return p["status"] != L.APPROVED and (said[0] > end[0] if said[0] and end[0] else said[1] > end[1])
 
@@ -134,32 +135,37 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         return ([when(q, L.APPROVED, q["approval"]["at"])] if q["approval"] else []) + \
             ([when(q, q["status"], q["updated_at"])] if q["status"] in (L.REJECTED, L.CANCELLED) and not (q["result"] or "").startswith(PUT_AWAY) else [])
 
-    def spoken(p: dict, a: dict) -> list:
-        """What speaks for this change of a plan that ended without success. Nothing: then it is listed. What was said holds for an older plan too, if it was said after the end of that one."""
+    def spoken(p: dict, a: dict) -> set:
+        """What speaks for this change of a plan that ended without success. Nothing: then it is listed. What was said holds for an older plan too, if it was said after the end of that one.
+        An older plan hears the words of all newer ones, so only those that can make a difference are kept: the last by its number and the last by its time. Else each plan had twice as many as the one after it."""
         if (at := (p["id"], a["key"])) in known:
             return known[at]
         b, (right, conflict) = p["body"], found.get(a["key"], (False, False))
-        out = known[at] = [when(p, "created", p["created_at"])] if right else []       # it was not right when the plan was made
+        out = {when(p, "created", p["created_at"])} if right else set()       # it was not right when the plan was made
         for q, key in {(q["id"], key): (q, key) for x in _names(b, a) for q, key in holders.get(x, ()) if q is not p}.values():
             status, newer = stand(engine, q)["status"], q["id"] > p["id"]
-            said = decided(q)
+            said = set(decided(q))
             if p["status"] != L.UNRESOLVED:
                 if status in (L.DONE, L.NOT_NEEDED):
-                    said.append(when(q, status, q["updated_at"]))
+                    said.add(when(q, status, q["updated_at"]))
                 elif status == L.REJECTED and (q["result"] or "").startswith(PUT_AWAY):
                     if newer and key in json.loads(noted.get((q["id"], f"plan_{L.REJECTED}"), (0, "{}"))[1]).get("listed", ()):
-                        said.append(when(q, status, q["updated_at"], away=True))
+                        said.add(when(q, status, q["updated_at"], away=True))
                 elif newer and status in (L.WAITING, L.APPROVED, L.APPLYING):
-                    out.append(ALWAYS)
+                    out.add(ALWAYS)
                 elif newer and status in ENDED and not q["body"].get("purged"):
-                    said += spoken(q, next(x for x in q["body"]["actions"] if x["key"] == key)) or [ALWAYS]
-            out += [x for x in said if x is ALWAYS or since(x, p)]
+                    said |= spoken(q, next(x for x in q["body"]["actions"] if x["key"] == key)) or {ALWAYS}
+            out |= {ALWAYS} if ALWAYS in said else {x for x in said if since(x, p)}
         for q in names.get((_lead(b), a["label"]), ()) if conflict and p["status"] != L.UNRESOLVED else ():
             if q["id"] > p["id"]:
                 status = stand(engine, q)["status"]
                 there = status in (L.WAITING, L.APPROVED, L.APPLYING) or status in ENDED and not q["body"].get("purged") and not all(spoken(q, x) for x in needs(q))
-                out += [ALWAYS] if there else [x for x in decided(q) if since(x, p)]
-        return out
+                out |= {ALWAYS} if there else {x for x in decided(q) if since(x, p)}
+        alike: dict[Any, list] = {}
+        for x in out - {ALWAYS}:
+            alike.setdefault((x[2], x[0] is None), []).append(x)
+        known[at] = {ALWAYS} if ALWAYS in out else {max(xs, key=lambda x: x[i] or 0) for xs in alike.values() for i in (0, 1)}
+        return known[at]
     for p in sorted(near.values(), key=lambda p: -p["id"]):         # the newest first, so that no chain of plans is followed down to its end at once
         if stand(engine, p)["status"] in ENDED and not p["body"].get("purged"):
             for a in needs(p):
@@ -184,13 +190,13 @@ def _covers(policy: Any, b: dict, a: dict) -> bool:
 
 
 def _lead(b: dict) -> tuple[str, ...]:
-    """As far as one policy goes: another one for the same workflow can call its own change the same."""
-    return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["policy"]["name"]
+    """As far as one policy goes: another one for the same workflow can call its own change the same. With the contact: another n8n with the same workflow has the same numbers of executions, for other leads."""
+    return b["workflow"]["id"], b["workflow"]["execution_id"], b["workflow"].get("item", ""), b["record"]["account"], b["record"]["id"], b["policy"]["name"]
 
 
 def _names(b: dict, a: dict) -> list[Any]:
     """What a change is known by: its key, and, for a policy that got another name, which gives another key, exactly what it does for whom."""
-    return [a["key"], (*_lead(b)[:3], json.dumps([a["kind"], a.get("step"), a.get("expected")], sort_keys=True))]
+    return [a["key"], (*_lead(b)[:-1], json.dumps([a["kind"], a.get("step"), a.get("expected")], sort_keys=True))]
 
 
 def _joined(lines: list[str]) -> str:

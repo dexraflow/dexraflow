@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import random
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -52,7 +53,7 @@ BODY = {}
 MOST = 20                                       # so many things can happen in one row, each an hour after the one before
 
 
-def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key=None, purged=False, also="", hours=None):
+def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key=None, purged=False, also="", hours=None, contact="1001", account="4242"):
     """`hours` says in which hour each thing happened to it. Without it everything about it came after everything about the plans before it."""
     (status, steps, why), (ops, *left) = HOW[how], ops.split(", not ")
     hours = dict(zip(steps, hours or range(4 * n - 3, 4 * n + 1)))
@@ -61,7 +62,7 @@ def plan(n, how, ops, policy="one", execution="7001", item="", workflow="w", key
     given = {"at": at(hours[YES]), "expires_at": at(hours[OUT] if OUT in hours else MOST + 1)} if YES in hours else None
     last = max(x for step, x in hours.items() if step != OUT)
     actions = [{"key": f"{key or policy} {o}", "kind": KIND[o], "label": f"Change {o}", **({} if purged else {"step": o, "expected": {o: also}})} for o in ops]
-    body = {"workflow": {"id": workflow, "execution_id": execution, "item": item}, "policy": {"name": policy, "mode": "read_only" if how == LOOKS else ASKS}, "actions": actions,
+    body = {"workflow": {"id": workflow, "execution_id": execution, "item": item}, "record": {"account": account, "id": contact}, "policy": {"name": policy, "mode": "read_only" if how == LOOKS else ASKS}, "actions": actions,
             **({"purged": True} if purged else {"remaining": [{"label": f"Change {o}", "state": CONFLICTED if o == "a" else UNKNOWN, "why": "made up"} for o in [*left, "c"]]})}
     events = {"plan_created": (hours[MADE], {}), **({"plan_approved": (hours[YES], {})} if YES in hours else {}), **({"plan_invalidated": (hours[END], {})} if how in PUT else {}),
               **({f"plan_{status}": (last, {"listed": [a["key"] for a in actions]} if how == PUT_AWAY else {"listed": []} if how == UNSEEN else {})} if last not in (hours[MADE], hours.get(YES)) else {})}
@@ -201,6 +202,31 @@ def test_three_and_four_plans_of_two_policies_in_any_order():
         BODY.clear()
 
 
+@pytest.mark.parametrize("how, hours", [(RAN_OUT, (1, 2, 4)), (RAN_OUT_NOTED, (1, 2, 4, 12)), (RAN_OUT_CLOSED, (1, 2, 4, 12))])
+def test_an_approval_does_not_run_out_while_a_worker_is_at_it(how, hours):
+    """It began in time, in hour 3, and stopped in hour 8 before the first request. Until then the plan was being applied, whatever the time of the approval."""
+    for policy in ("one", "two"):
+        for no, listed in ((6, [1]), (9, [])):
+            first = plan(1, how, "a", hours=hours)
+            first["events"].update(plan_applying=(3, {}), apply_stopped=(8, {}))
+            assert needs([first, plan(2, L.REJECTED, "a", policy, hours=(5, no))]) == listed, (policy, no)
+
+
+@pytest.mark.parametrize("how, end", [(CLOSED, CLOSED), (CLOSED, PUT_AWAY), (RAN_OUT_NOTED, L.REJECTED)])
+def test_many_plans_for_one_lead_take_no_more_than_their_share(how, end):
+    """Somebody tries out a policy, and each new version closes the plan that the last look made. What was said about the newest must not be handed down twice as often with each plan: at 30 of them the page took a minute and all memory."""
+    for many in range(4, 31, 2):                    # step by step, so that it fails before it takes the memory
+        plans = [*(plan(n, how, "ab") for n in range(1, many)), plan(many, end, "ab")]
+        needs(plans)                                # so that only what it remembers itself is measured
+        tracemalloc.start()
+        try:
+            listed = needs(plans)
+            most = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert listed == ([many] if end == CLOSED else []) and most < 20_000 * many, (many, most)
+
+
 @pytest.mark.parametrize("how", [WAITS, L.DONE, L.REJECTED, L.CANCELLED, OFF, "put back", "given up", CLOSED, ONCE, LAPSED])
 def test_a_plan_says_nothing_about_a_change_that_it_does_not_hold(how):
     """The case of the review: the answer to a new task was lost, and the next plan held only the owner. Whatever became of that one, nobody said a word about the task."""
@@ -235,6 +261,14 @@ def test_the_fields_of_a_closed_proposal_are_covered_one_by_one():
         assert needs([p], now=engine(fields=fields)) == listed, fields
 
 
+def test_the_same_execution_number_in_another_n8n_is_another_lead():
+    """The workflow was moved with its id, and the new n8n counts from the beginning. A no to the lead of number 7001 there, or what was in conflict for that one, is no word about the lead that was lost here."""
+    for old in NEEDS:
+        for new in (L.REJECTED, L.DONE, WAITS, "approved"):
+            assert 1 in needs([plan(1, old, "a"), plan(2, new, "a", key="other n8n", contact="1002")]), (old, new)
+            assert 1 in needs([plan(1, old, "a"), plan(2, new, "b, not a", key="other n8n", contact="1002")], changed=("one a",)), (old, new)
+
+
 @pytest.mark.parametrize("how", [LAPSED, "expired", LATE_CLOSED, REPLACED])
 def test_nothing_brings_a_proposal_back_that_nobody_approved_in_time(how):
     assert needs([plan(1, how, "a")]) == [] and needs([plan(1, L.FAILED, "a"), plan(2, how, "a")]) == [1]
@@ -261,6 +295,8 @@ OLD = plan(1, ONCE, "ab")
     (plan(2, L.REJECTED, "c"), [1]), (plan(2, L.REJECTED, "ab"), []),     # a no is one to what was asked
     (plan(2, L.DONE, "b, not a", "another"), [1]),
     (plan(2, L.REJECTED, "ab", item="2", key="other lead"), [1]), (plan(2, L.DONE, "ab", execution="7002", key="other lead"), [1]), (plan(2, L.DONE, "ab", workflow="v", key="other lead"), [1]),
+    (plan(2, L.REJECTED, "ab", "renamed"), []),
+    (plan(2, L.REJECTED, "ab", key="other n8n", contact="1002"), [1]), (plan(2, L.REJECTED, "ab", key="other account", account="4343"), [1]),        # the same numbers in another n8n, or the same contact number in another account
     (plan(2, L.DONE, "ab", purged=True), []),                            # what was removed still has its keys
 ])
 def test_what_belongs_to_the_same_lead(newer, listed):

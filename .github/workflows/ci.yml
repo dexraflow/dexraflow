@@ -151,7 +151,7 @@ jobs:
         run: docker build --pull -f docker/server.Dockerfile -t dexraflow-server .
       - name: Run it as a cloud would
         run: |
-          run() { docker run --rm --read-only --tmpfs /work:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges --network none "$@"; }
+          run() { docker run --rm --read-only --tmpfs /work:rw,noexec,nosuid,size=16m,uid=10001,gid=10001,mode=700 --cap-drop ALL --security-opt no-new-privileges --network none "$@"; }
           run dexraflow-server --help
           for what in api worker egress health users; do run dexraflow-server "$what" --help > /dev/null; done
           test "$(run --entrypoint id dexraflow-server -u)" = 10001

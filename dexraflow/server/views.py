@@ -75,6 +75,7 @@ def settled(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: l
         if (name := b["policy"]["name"]) not in newest:
             newest[name] = _counts(engine, b["policy"])
         return [a for a in b["actions"] if _covers(newest[name], b, a)]
+
     for n, status, made, ended_at, data, given, why in rows("select id, status, created_at, updated_at, data, approval, result from recovery_plans where id > ? and (data::json->'workflow'->'execution_id')::text = any(?) order by id", (min(asked), sorted(executions))):
         b, given = json.loads(data), json.loads(given) if given else None
         p = {"status": status, "created_at": made, "updated_at": ended_at, "approval": given, "result": why, "body": b}

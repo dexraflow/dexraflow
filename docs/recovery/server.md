@@ -92,7 +92,7 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
 | Viewer | see plans, jobs, policies, connections and the history |
 | Operator | look at an execution, apply an approved plan, stop a job |
 | Admin | connect tools, write policies, make and turn off keys |
-| Approver | reject a plan or batch, or take an approval back. **Not approve** |
+| Approver | reject a plan or batch, take an approval back, or put a closed proposal away. **Not approve** |
 
 **Nobody can approve in the browser.** The page shows what would change and the command to approve it, because only the approver's own computer has the key that signs. Where Dexraflow may write, and who is an approver, is set by the operator of the server.
 

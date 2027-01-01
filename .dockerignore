@@ -1,0 +1,12 @@
+# Nothing gets into an image but what is named here: no .env, no .git, no tests, no file that somebody left in the folder.
+*
+!dexraflow
+!docker/server-requirements.txt
+!pyproject.toml
+!README.md
+!LICENSE
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.key
+**/*.db

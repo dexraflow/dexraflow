@@ -136,3 +136,34 @@ jobs:
           for i in 0 1 2 3; do python -m pytest -q $(awk "NR%4==$i" all.txt) > "fast$i.txt" 2>&1 & pids="$pids $!"; done
           bad=0; for p in $pids; do wait "$p" || bad=1; done
           tail -n 40 fast?.txt; exit $bad
+
+  # The server's image (docker/server.Dockerfile): that it can be built, and that it runs as nobody special, without a file system to write to and
+  # without a network. It is thrown away afterwards: nothing here has the right to push it anywhere.
+  server-image:
+    name: server image
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leave a secret in the folder, as somebody might
+        run: echo "MADE_UP=secret" > .env && echo "made-up" > dexraflow/worker.key
+      - name: Build it
+        run: docker build --pull -f docker/server.Dockerfile -t dexraflow-server .
+      - name: Run it as a cloud would
+        run: |
+          run() { docker run --rm --read-only --tmpfs /work:rw,noexec,nosuid,size=16m,uid=10001,gid=10001,mode=700 --cap-drop ALL --security-opt no-new-privileges --network none "$@"; }
+          run dexraflow-server --help
+          for what in api worker egress health users; do run dexraflow-server "$what" --help > /dev/null; done
+          test "$(run --entrypoint id dexraflow-server -u)" = 10001
+          run --entrypoint python dexraflow-server -c "import boto3, uvicorn, dexraflow.server.api, dexraflow.server.worker, dexraflow.server.run"
+          run --entrypoint sh dexraflow-server -c 'ssh-keygen -q -t ed25519 -N "" -f k && echo x > m && ssh-keygen -Y sign -q -f k -n x m'
+          docker run --rm --read-only --network none --entrypoint sh dexraflow-server -c 'echo x > /work/x'       # its own folder is writable, also when nothing is mounted there
+          run --entrypoint grep dexraflow-server -c "BEGIN CERTIFICATE" /etc/ssl/rds-global-bundle.pem
+          if run --entrypoint touch dexraflow-server /opt/dexraflow/x /tmp/x; then echo "it can write into itself"; exit 1; fi
+          # without settings it says what is missing, and does not start
+          code=0; run -e DEXRAFLOW_ENVIRONMENT=production dexraflow-server api > out.txt 2>&1 || code=$?; cat out.txt; test "$code" -eq 2; grep -q "is not set" out.txt
+      - name: Nothing is in it that does not belong there
+        run: |
+          docker create --name look dexraflow-server > /dev/null && docker export look | tar -t > files.txt && docker rm look > /dev/null
+          if grep -E '(^|/)(\.env|\.git|worker\.key|tests/server_programs\.py)(/|$)' files.txt; then exit 1; fi
+          docker history --no-trunc dexraflow-server | tee history.txt; if grep -i "made_up" history.txt; then exit 1; fi

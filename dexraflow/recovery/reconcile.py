@@ -551,6 +551,10 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                             "So the rule of the policy and the one in n8n are not the same. A person has to look which one is right")
             if f.verification == UNKNOWN:
                 pass
+            elif kind == MESSAGE and step.name in execution.asks:
+                f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
+                f.reason = (f"{place(kind)} shows it is missing, but {step.name!r} asks a question and waits for the answer. A message from Dexraflow has no buttons, "
+                            "and the workflow would not go on after it. Run the workflow again in n8n, after a look at what it did already")
             elif together or step.name not in execution.steps and step.name not in execution.due and not maybe and not (rule and rule.lifts):
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED

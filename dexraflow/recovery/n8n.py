@@ -717,6 +717,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
+        ex.asks = {str(n.get("name")) for n in nodes if _ASKS.search(str(_parameters(n).get("operation") or ""))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
         by_name = {str(n.get("name")): n for n in nodes}
         ex.before = _before(by_name, _links(workflow))
@@ -730,7 +731,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
                 ex.steps[str(n.get("name"))].opaque = True
             # A disabled step, and a "send and wait" one whose time ran out, hand on what they were given. An error in it
             # may be that of an earlier step, so it does not say that this one did nothing.
-            if (n.get("disabled") or _ASKS.search(str(_parameters(n).get("operation") or ""))) and str(n.get("name")) in ex.steps \
+            if (n.get("disabled") or str(n.get("name")) in ex.asks) and str(n.get("name")) in ex.steps \
                     and not any(r.get("error") or r.get("redactedError") for r in runs[str(n.get("name"))]):
                 ex.steps[str(n.get("name"))].opaque = True
             s = ex.steps.get(str(n.get("name")))

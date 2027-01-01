@@ -118,6 +118,8 @@ def _steps(policy: Policy, run: Execution) -> Iterator[Check]:
         node = nodes.get(name, {})
         if not policy.check_successful and name in run.known_steps and (node.get("onError") in ("continueRegularOutput", "continueErrorOutput") or node.get("continueOnFail") is True):
             yield Check(LOOK_AT, "step", f"{name!r} goes on after an error, and `workflow.check_successful` is off. When it fails, n8n can still call the run successful, and `detect` does not look at it")
+    if policy.message and policy.message.step in run.asks:
+        yield Check(LOOK_AT, "step", f"{policy.message.step!r} asks a question and waits for the answer. Dexraflow can say that it is missing, but does not send it: its message has no buttons")
     others = [name for name, n in nodes.items() if name in run.known_steps and name not in covered and name not in policy.accept_failures_of and _can_write(n)]
     if others:
         yield Check(LOOK_AT, "step", f"not covered by this policy, and can write: {', '.join(map(repr, others))}. Dexraflow does not check what they did")

@@ -262,6 +262,14 @@ def test_a_channel(tmp_path):
     assert requests(w) == []
 
 
+def test_a_message_step_that_waits_for_an_answer(tmp_path):
+    w = World(tmp_path, "slack-message.yaml")
+    w.ran(nodes=[*NODES[:5], "Tell the sales channel"])
+    assert not [x for x in said(w, fit.LOOK_AT) if "waits for the answer" in x]
+    w.n8n.executions["7001"]["workflowData"]["nodes"][5]["parameters"] = {"operation": "sendAndWait"}
+    assert [x for x in said(w, fit.LOOK_AT) if x.startswith("'Tell the sales channel' asks a question and waits for the answer")]
+
+
 def test_a_campaign(tmp_path):
     w = World(tmp_path, "lemlist-enrollment.yaml")
     w.ran()

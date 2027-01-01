@@ -158,6 +158,7 @@ class Execution:
     beside: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)       # step -> other steps that ran, are not known to be another way for it, and may be -> what each can have made
     before: dict[str, dict[str, bool]] = field(default_factory=dict)                 # step -> the steps before it that write -> is it a record of a CRM?
     saves: dict[str, bool] = field(default_factory=dict)                             # steps that can make a contact in HubSpot -> can it be sent again: it creates or updates in one, and no other step that writes ran
+    asks: set[str] = field(default_factory=set)               # steps that ask somebody and wait for the answer: "send and wait for response"
     on_error: bool = False               # it failed, and the tool then started another workflow, whose record is not read
     ended_by: str = ""                   # the step that ended it, where that can have been the purpose: "stop and error", or code that throws
     several: set[str] = field(default_factory=set)            # steps in a loop, or behind one that was handed several items

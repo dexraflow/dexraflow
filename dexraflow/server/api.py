@@ -43,7 +43,7 @@ from .db import Connection
 from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .views import batch_view, ends_at, leads_view, plan_view, settled
+from .views import SWITCHED_OFF, batch_view, ends_at, leads_view, plan_view, settled
 from .web import FOR_PEOPLE, SENDER, SENDERS, UNTIL_SENT, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
@@ -603,7 +603,7 @@ def create(settings: Settings) -> FastAPI:
         if settings.too_many(desk.caller.tenant, len(what.text) / 1000):       # reading one holds up everybody on this server: about 30 ms for each KB
             raise DexraflowError("DX401", "Too many policies were sent to Dexraflow", fix="Wait a minute.", reason="too_many_requests")
         found = desk.store.add_policy(what.text, desk.caller.label, what.instead_of)
-        close_open(desk, found["name"], "its policy was changed", found["digest"])     # each time: whoever sends the same again may do so because this failed
+        close_open(desk, found["name"])         # each time: whoever sends the same again may do so because this failed
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     @app.post("/v1/policies/{name}/disable", tags=["setup"])
@@ -612,26 +612,32 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX602", f"There is no policy {name}", reason="not_found")
         settings.journal.add(POLICY_OFF, desk.caller.tenant, policy=name, by=desk.caller.label)
         found = desk.store.disable_policy(name, desk.caller.label)
-        close_open(desk, name, "its policy was switched off")
+        close_open(desk, name)
         desk.store.note(desk.caller.label, "policy_off", name)
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
     def open_plans(desk: Desk, name: str) -> list[dict]:
         return [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
 
-    def close_open(desk: Desk, name: str, why: str, now: str = "") -> None:
-        """With `now`, the digest of the version that counts, its own plans stay open. The others only do not fit any more: nobody decided about their leads, so the
-        next look can propose them anew. A policy that was switched off is a decision."""
-        mine = [p for p in open_plans(desk, name) if p["body"]["policy"]["digest"] != now]
-        if mine:                                # what a try before this one noted just now covers what this one would, for as long as an approval can begin ahead of its time
-            since = settings.clock() - AHEAD
-            known = {(e.get("target"), e.get("plan")) for e in settings.journal.entries(desk.caller.tenant) if e["what"] == CANCELLED and parse_ts(e["at"]) >= since}
-            cancelled(desk.caller, [p for p in mine if (f"RP-{p['id']}", digest(p["body"])) not in known])
+    def close_open(desk: Desk, name: str) -> None:
+        """Close the open plans that are not of the version that counts now. A new version decides nothing about their leads: the next look can propose them anew, and until somebody does the
+        overview lists them. To switch a policy off is a decision. A plan whose cancellation is noted already can never be applied, so it is closed whatever its version: somebody can have gone
+        back to the old text after a try that failed half-way."""
+        plans = open_plans(desk, name)          # before the version is read: what somebody stores and proposes in between is not among them
+        if not plans:
+            return
+        newest, since = desk.store.policy(name), settings.clock() - AHEAD
+        now = newest["digest"] if newest and newest["enabled"] else ""
+        notes = {(e.get("target"), e.get("plan")): parse_ts(e["at"]) for e in settings.journal.entries(desk.caller.tenant) if e["what"] == CANCELLED}
+        noted_at = {p["id"]: notes.get((f"RP-{p['id']}", digest(p["body"]))) for p in plans}
+        mine = [p for p in plans if noted_at[p["id"]] or p["body"]["policy"]["digest"] != now]
+        cancelled(desk.caller, [p for p in mine if not (at := noted_at[p["id"]]) or at < since])       # a note of just now covers what this one would, for as long as an approval can begin ahead of its time
         for p in mine:
             if now:
+                why = "its policy was changed" if p["body"]["policy"]["digest"] != now else "it was cancelled before"
                 desk.engine.ledger.move(p["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), why, operations=NONE, by=desk.caller.label)
             else:
-                end(desk, p, why, cancel=True)
+                end(desk, p, SWITCHED_OFF, cancel=True)
 
     @app.get("/v1/connections", tags=["setup"])
     def connection_list(desk: Viewer) -> dict:

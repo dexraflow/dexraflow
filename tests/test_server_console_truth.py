@@ -24,6 +24,7 @@ from dexraflow import remote  # noqa: E402
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
 from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
+from dexraflow.util import parse_ts  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
 FINE = "Nothing that this policy covers was found undone."
@@ -896,7 +897,9 @@ def test_a_word_about_the_lead_of_another_customer_counts_nowhere(w, c):
     other = w.ready("The other customer")
     cols = ",".join(r[0] for r in w.pg.sql("select column_name from information_schema.columns where table_schema=current_schema() and table_name='recovery_plans' and column_name not in ('id', 'tenant', 'status', 'data')"))
     body = json.loads(w.pg.sql("select data from recovery_plans where id=%s", (first,))[0][0])
-    add = lambda tenant, n, it: w.pg.sql(f"insert into recovery_plans (id,tenant,status,data,{cols}) select %s,%s,'rejected',%s,{cols} from recovery_plans where id=%s", (n, tenant, json.dumps(it), first))  # noqa: E731
+    def add(tenant, n, it):                                 # somebody refused it now, after the first one ran out
+        w.pg.sql(f"insert into recovery_plans (id,tenant,status,data,{cols}) select %s,%s,'rejected',%s,{cols} from recovery_plans where id=%s", (n, tenant, json.dumps(it), first))
+        w.pg.sql("update recovery_plans set updated_at=%s where id=%s", ((c.gtm.now + timedelta(minutes=1)).isoformat(), n))
     add(other.tenant, first + 1, body)
     assert left(c) == [first]
     again = {**body, "workflow": {**body["workflow"], "execution_id": "7001 again"}}
@@ -1042,6 +1045,11 @@ def test_a_proposal_that_nobody_approved_in_time_does_not_come_back(tab, w, c):
     assert "Open plans 0" in words(t.go("policies/" + c.policy))
     store(c, c.gtm.path.read_text().replace("max_attempts: 2", "max_attempts: 3"))
     assert "RP-" not in needing(t) and "expired" in words(t.go("recovery/" + second))
+    t = tab(c.approver)                                     # and there is nothing to put away
+    for status, why, hours in (("invalidated", "a newer plan replaced it", 1), ("invalidated", "its policy was changed", 25), ("invalidated", "its policy was changed", 1)):
+        w.pg.sql("update recovery_plans set status=%s, result=%s, updated_at=%s where id=%s", (status, why, (parse_ts(c.ledger().plan(int(second[3:]))["created_at"]) + timedelta(hours=hours)).isoformat(), int(second[3:])))
+        t.open("overview")
+        assert second in words(t.go("recovery/" + second)) and t.page.get_by_role("button", name="Put it away").count() == (why != "a newer plan replaced it" and hours == 1), (why, hours)
 
 
 def test_an_approver_puts_a_closed_proposal_away(tab, w, c):
@@ -1056,7 +1064,7 @@ def test_an_approver_puts_a_closed_proposal_away(tab, w, c):
     t.open("recovery/" + second)
     t.press("Put it away")
     said = words(t.page.get_by_role("dialog"))
-    assert "nothing of it was written" in said and "An older plan whose end nobody knows stays listed" in said
+    assert "nothing of it was written" in said and "An older plan that somebody had approved, or whose end nobody knows, stays listed" in said
     t.yes("Put it away", "the owner is set by hand")
     expect(t.page.locator("#said")).to_contain_text(f"{second} is closed.")
     assert "put away after it was closed: the owner is set by hand" in words(t.page.locator("main")) and t.page.get_by_role("button", name="Put it away").count() == 0

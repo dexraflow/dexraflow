@@ -513,7 +513,7 @@ function howToApprove(target, view, plans, policy, fourEyes, writes) {
 }
 
 /** Closed before anybody approved it, and not put away yet. */
-const unseen = (x) => x.status === "invalidated" && !x.approval;
+const unseen = (x) => x.can_be_put_away;
 function decide(target, plans, writes) {
   const now = counted(plans.filter((x) => !overdue(x)).map((x) => x.status)), out = [], sent = now.applying || 0, ready = now.approved || 0, wait = now.awaiting_approval || 0, go = writes ? ready : 0;
   if (go || sent) out.push(may("operator") ? button(go ? "Apply what was approved" : "Look what became of it", async () => {
@@ -531,7 +531,7 @@ function decide(target, plans, writes) {
   if (wait || ready || sent) out.push(may("approver") ? button(wait ? "Reject" : ready ? "Cancel the approval" : "Close it as uncertain", () => close(`${wait ? "Reject" : ready ? "Cancel" : "Close"} ${target}?`, [p("Nothing more of it is written, and it cannot be opened again."), away > 0 && p(`${many(away, "plan")} of it that nobody approved ${away === 1 ? "was" : "were"} closed before. ${away === 1 ? "It is" : "They are"} put away too.`),
       sent > 0 && p(h("b", null, `${many(sent, "plan was", "plans were")} sent and never verified.`), " Look at the services first. It stays noted as uncertain, because nobody knows whether it was written.")], wait ? "Reject" : ready ? "Cancel it" : "Close it"), "danger") : only("approver", "reject it"));
   else if (away) out.push(may("approver") ? button("Put it away", () => close(`Put ${target} away?`, [p(`It was closed before anybody approved it, so nothing of ${away === 1 ? "it" : `these ${away} plans`} was written. It leaves "Needs a person", and is noted as rejected. Dexraflow proposes the same again only when somebody asks for it.`),
-    p("An older plan whose end nobody knows stays listed.")], "Put it away")) : only("approver", "put it away"));
+    p("An older plan that somebody had approved, or whose end nobody knows, stays listed.")], "Put it away")) : only("approver", "put it away"));
   return out.length ? h("div", {class: "row"}, out) : null;
 }
 

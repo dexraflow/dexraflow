@@ -13,10 +13,10 @@ import psycopg2
 from ..errors import DexraflowError, mask
 from ..recovery import ledger as L
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import NONE, digest
+from ..recovery.model import NONE, RECOVERY_FAILED, digest
 from ..recovery.service import within
 from ..util import parse_ts, utcnow
-from .approvals import CANCELLED, FORGOTTEN
+from .approvals import CANCELLED, FORGOTTEN, SENT
 from .db import Connection, _name, open_to
 from .jobs import CLOSE, FINISHED, Jobs, Lease, me
 from .ledger import PostgresLedger
@@ -44,12 +44,17 @@ class Upkeep:
             x.close()
 
     def close_plans(self, plans: list[dict], why: str) -> tuple[int, list[str]]:
-        """(how many are closed, those that are not). In the journal first, so that no approval of theirs counts any more, whatever happens to the database."""
+        """(how many are closed, those that are not). In the journal first, so that no approval of theirs counts any more, whatever happens to the database.
+        The journal can know that a request of a plan was sent, while the database, put back to an earlier state, calls the plan open. Then nobody knows how that ended."""
         plans = [p for p in plans if p["status"] in (L.WAITING, L.APPROVED, L.APPLYING)]
         self.journal.add_all(self.tenant, [{"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": self.who} for p in plans])
+        sent = {e.get("plan") for e in self.journal.entries(self.tenant) if e["what"] == SENT}
         done, left = 0, []
         for p in plans:
-            if self.ledger.move(p["id"], L.CANCELLED, (L.WAITING, L.APPROVED), why, operations=NONE, by=self.who) or self._end_interrupted(p["id"], why):
+            if digest(p["body"]) in sent and self.ledger.move(p["id"], L.UNRESOLVED, (L.WAITING, L.APPROVED), f"{why}, after something of it was sent. Whether it was written is not known", operations=RECOVERY_FAILED, by=self.who,
+                                                              outcomes={a["key"]: "unresolved" for a in p["body"]["actions"]}):
+                done += 1
+            elif self.ledger.move(p["id"], L.CANCELLED, (L.WAITING, L.APPROVED), why, operations=NONE, by=self.who) or self._end_interrupted(p["id"], why):
                 done += 1
             else:
                 left.append(f"RP-{p['id']}")

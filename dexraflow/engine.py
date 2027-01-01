@@ -7,8 +7,8 @@ check whether it is due, then follows the mode in rules.yaml:
   auto     do it, log it, tell people
 
 Every action is one row in the action log, at most one per (lead, check), so nothing is
-ever done twice. A lead is one email address; a reminder also covers the contact's other
-addresses (`once_per_contact`). Owner changes can be undone.
+ever done twice. A lead is one email address; a reminder or an escalation also covers the
+contact's other addresses (`once_per_contact`). Owner changes can be undone.
 
 When something outside fails, the run does not stop halfway: the item is skipped, recorded
 and reported, and the rest continues. An action is marked "applying" before the CRM is

@@ -51,7 +51,7 @@ dexraflow-server = "dexraflow.server.admin:main"
 include = ["dexraflow*"]
 
 [tool.setuptools.package-data]
-dexraflow = ["default_rules.yaml", "assets/*.svg"]
+dexraflow = ["default_rules.yaml", "assets/*.svg", "server/console/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

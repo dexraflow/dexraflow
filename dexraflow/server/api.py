@@ -42,7 +42,7 @@ from .db import Connection
 from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .views import batch_view, leads_view, plan_view
+from .views import batch_view, ends_at, leads_view, plan_view
 from .web import FOR_PEOPLE, SENDER, SENDERS, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
@@ -209,7 +209,7 @@ class Parts:
     auth: Auth
     needs: Callable[..., Any]                   # needs(ADMIN): the desk of whoever has this role. needs(): of anybody who belongs to a project
     there: Callable[[Desk, str], dict]
-    job_view: Callable[[Desk, dict], dict]
+    job_view: Callable[..., dict]               # job_view(desk, job), and with leads=False without how each lead stands
     needed: Callable[[str | None], str]
     open_plans: Callable[[Desk, str], list[dict]]       # of a policy
     door: Door                                  # the limits for whoever is not known yet
@@ -347,10 +347,10 @@ def create(settings: Settings) -> FastAPI:
         except DexraflowError as e:
             raise not_there() if e.code == "DX602" else e from e
 
-    def job_view(desk: Desk, job: dict) -> dict:
+    def job_view(desk: Desk, job: dict, leads: bool = True) -> dict:
         out = {"id": job["id"], "kind": job["kind"], "status": job["status"], "request": job["request"], "started_by": job["by_whom"], "created_at": job["created_at"].isoformat(),
                "finished_at": job["finished_at"].isoformat() if job["finished_at"] else None, "stop_asked_by": job["stop_asked"], "result": job["result"]}
-        if job["kind"] == APPLY:
+        if leads and job["kind"] == APPLY:
             out["leads"] = leads_view(desk.engine, job["request"]["target"])
         return out
 
@@ -375,12 +375,14 @@ def create(settings: Settings) -> FastAPI:
         return job_view(desk, desk.job(PLAN, what.model_dump(), needed(key)))
 
     @app.get("/v1/recovery/plans", tags=["recovery"])
-    def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200) -> dict:
-        """The newest plans, or those with this status, such as `awaiting_approval`. `next` is the value of `before` for the page after this one."""
+    def plans(desk: Viewer, status: str | None = None, before: Annotated[int | None, Field(ge=1, lt=2**62)] = None, limit: Annotated[int, Field(ge=1, le=200)] = 200, alone: bool = False) -> dict:
+        """The newest plans, or those with this status, such as `awaiting_approval`. `next` is the value of `before` for the page after this one.
+        With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same."""
         rows = desk.engine.ledger.plans(status, before, limit + 1)
         more, rows = len(rows) > limit, rows[:limit]
         in_batch = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}
-        return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"])} for p in rows],
+        return {"plans": [{"id": f"RP-{p['id']}", "status": p["status"], "created_at": p["created_at"], "execution": p["body"]["workflow"]["execution_id"], "batch": in_batch.get(p["id"]),
+                           "policy": p["body"]["policy"]["name"], **ends_at(desk.engine, p["status"], p["created_at"], p["approval"])} for p in rows if not (alone and p["id"] in in_batch)],
                 "next": rows[-1]["id"] if more else None}
 
     @app.get("/v1/recovery/plans/{target}", tags=["recovery"])
@@ -647,9 +649,9 @@ def create(settings: Settings) -> FastAPI:
     def connectors(desk: Viewer) -> dict:
         return {"connectors": [c for c in RECOVERY if settings.local or c["hosted"]]}
 
-    from . import hubspot_login, projects, reads, web
+    from . import hubspot_login, pages, projects, reads, web
     parts = Parts(app, settings, auth, allowed, there, job_view, needed, open_plans, door)
-    for module in (web, projects, hubspot_login, reads):
+    for module in (web, projects, hubspot_login, reads, pages):
         module.add(parts)
     return app
 

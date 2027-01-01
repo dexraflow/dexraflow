@@ -247,6 +247,16 @@ class Recovery:
         """The newest 200, or those with this status."""
         return self._c._get("/v1/recovery/plans", **({"status": status} if status else {}))["plans"]
 
+    def batches(self, waiting: bool = False) -> Iterator[dict[str, Any]]:
+        """The newest first, page after page. With `waiting` only those of which a person can still approve a plan."""
+        before = None
+        while True:
+            page = self._c._get("/v1/recovery/batches", **({"waiting": "true"} if waiting else {}), **({"before": before} if before else {}))
+            yield from page["batches"]
+            before = page["next"]
+            if not before:
+                return
+
     def waiting(self) -> list[str]:
         """What a person can approve now: batches once, and single plans. Also what was found without anybody asking."""
         found, before = dict[str, None](), None
@@ -287,6 +297,10 @@ class Jobs:
     def get(self, number: int) -> Job[dict[str, Any]]:
         return Job(self._c, self._c._get(f"/v1/jobs/{int(number)}"), lambda j: j)
 
+    def list(self, status: str = "", kind: str = "", target: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        """The newest ones, such as `dx.jobs.list(kind="apply", target="RB-7")`. Without how each lead stands: `get` tells that."""
+        return self._c._get("/v1/jobs", limit=limit, **{k: v for k, v in (("status", status), ("kind", kind), ("target", target)) if v})["jobs"]
+
 
 class Policies:
     def __init__(self, client: "Dexraflow"):
@@ -294,6 +308,14 @@ class Policies:
 
     def list(self) -> list[dict[str, Any]]:
         return self._c._get("/v1/policies")["policies"]
+
+    def get(self, name: str) -> dict[str, Any]:
+        """With its text, its versions, and how many plans of it are open."""
+        return self._c._get(f"/v1/policies/{quote(name, safe='')}")
+
+    def check(self, text: str) -> dict[str, Any]:
+        """What is wrong with it, and how many open plans it would close. Stores nothing."""
+        return self._c._post("/v1/policies/check", {"text": text})
 
     def store(self, text: str) -> dict[str, Any]:
         return self._c._post("/v1/policies", {"text": text})

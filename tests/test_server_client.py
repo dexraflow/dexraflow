@@ -220,6 +220,17 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
         remote.saved()
 
 
+def test_the_lists_and_a_policy_from_python(w, c):
+    dx = Dexraflow(HERE, token=c.admin.token(), session=Wire(w))
+    c.gtm.batch(3, fails=(2, 3))
+    target = c.planned()
+    c.approver.approve(target)
+    c.apply(target)
+    assert [b["id"] for b in dx.recovery.batches()] == [target] and list(dx.recovery.batches(waiting=True)) == []
+    assert [j["kind"] for j in dx.jobs.list(target=target)] == ["apply"] and dx.jobs.list(status="failed") == [] and len(dx.jobs.list(limit=1)) == 1
+    assert dx.policies.get(c.policy)["text"] == c.gtm.path.read_text() and dx.policies.check(c.gtm.path.read_text())["ok"]
+
+
 # n8n itself, whatever watches the server, and a browser: the last ones need its session and its cookies.
 NOT_FOR_THE_SDK = {"/v1/executions/events", "/healthz", "/auth/login", "/auth/callback", "/auth/logout", "/v1/session",
                    "/v1/connections/hubspot/login", "/v1/connections/hubspot/pending", "/v1/connections/hubspot/confirm"}

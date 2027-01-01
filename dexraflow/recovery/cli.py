@@ -518,6 +518,10 @@ def _in_part(plans: list[dict]) -> list[dict]:
     return [p for p in plans if p["body"].get("remaining")]
 
 
+EACH_ALONE = ["  Each lead is written by itself: what goes wrong with one stops none of the others, and the email address",
+              "  of the HubSpot contact has to be the lead's own."]
+
+
 def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int, list[str]] | None = None) -> list[str]:
     """Every value that would be written, lead by lead. What holds for all of them is said once."""
     whole = [p for p in plans if not p["body"].get("purged")]
@@ -552,8 +556,7 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
             out += [f"  {a['label']}: {a['side_effects']}", f"    Reversible: {a['reversible']}"]
         every = {"actions": list(kinds.values()), **{k: True for k in ("channel", "outreach") if any(p["body"].get(k) for p in whole)}}
         out += ["", ui.heading("Why this is considered safe, for each lead")] + _safe(every)
-        out += ["  Each lead is written by itself: what goes wrong with one stops none of the others, and the email address",
-                "  of the HubSpot contact has to be the lead's own."]
+        out += EACH_ALONE
         needed = {f"{k} = {text(v)}" for p in whole for k, v in p["body"]["preconditions"]}
         out += [f"  It also requires: {', '.join(sorted(needed))}."] if needed else []
         out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for p in whole for a in p["body"]["actions"])]

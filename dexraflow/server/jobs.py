@@ -95,6 +95,16 @@ class Jobs:
             raise DexraflowError("DX602", f"There is no job {job}", reason="not_found")
         return _job(r)
 
+    def listed(self, status: str | None, kind: str | None, target: str | None, before: int | None, limit: int) -> list[dict]:
+        """The newest first, those with a smaller number than `before`."""
+        with self._lock:
+            try:
+                rows = self._c.execute(f"select {FIELDS} from jobs where (status = ? or ? = '') and (kind = ? or ? = '') and (request::json ->> 'target' = ? or ? = '') and id < ? order by id desc limit ?",
+                                       (status or "", status or "", kind or "", kind or "", target or "", target or "", before or 2**62, limit)).fetchall()
+            except psycopg2.Error as e:
+                raise DexraflowError("DX502", f"The server's jobs are not available ({type(e).__name__})", fix="Try again.") from e
+        return [_job(r) for r in rows]
+
     def last_look(self, version: int) -> dict | None:
         """What the look that belongs to this version of a policy last said."""
         r = self._one("select result from jobs where kind=? and idempotency_key=?", (DETECT, f"look {version}"))

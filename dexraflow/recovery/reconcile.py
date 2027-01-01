@@ -195,6 +195,20 @@ def _failed(execution: Execution, name: str) -> str:
     return ""
 
 
+def _not_saved(execution: Execution) -> str:
+    """HubSpot has no contact with this address: did this execution fail to make it? Empty when it may have made one."""
+    if any(execution.step(n).state in (REPORTED_SUCCESS, UNKNOWN) for n in execution.saves):
+        return ""
+    for name, again in execution.saves.items():
+        if why := _failed(execution, name):
+            return (f"HubSpot has no such contact. This execution did not save it: the step {name!r} failed. n8n says: {why.rstrip('.')}" + (
+                ". It creates or updates, and no step before it wrote anything that n8n shows, so you can retry this execution in n8n: https://docs.n8n.io/workflows/executions/all-executions/"
+                if again and not execution.item else ""))
+        if execution.retry_success_id in (None, execution.id) and (name in execution.due or name in execution.likely):
+            return f"HubSpot has no such contact. This execution did not save it: the step {name!r} never ran"
+    return ""
+
+
 def reconcile(policy: Policy, execution: Execution, destination: Destination, now: datetime, channel: MessageDestination | None = None,
               skip: tuple[str, ...] = (), outreach: OutreachDestination | None = None) -> Reconciliation:
     """One finding per operation the policy describes, except those in `skip`."""
@@ -250,7 +264,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             out.object_id = match.object_id
             snapshot = destination.read(match.object_id, needed_fields(policy, bool(execution.item)))
         if match.state != "one" or snapshot is None:
-            why = match.why or "HubSpot has no such contact"
+            why = (policy.subject_key == "email" and match.state == "none" and _not_saved(execution)) or match.why or "HubSpot has no such contact"
             out.subject_problem = why
             many = match.state == "many"
             return all_unknown(why, c.DUPLICATE if many else c.UNSUPPORTED, CONFLICTED if many else UNKNOWN)

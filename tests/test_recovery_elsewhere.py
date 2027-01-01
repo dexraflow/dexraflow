@@ -14,7 +14,7 @@ from dexraflow.recovery import policy as policies
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
 from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.model import ENROLL, INCOMPLETE, MESSAGE, UNKNOWN, UPDATE
-from dexraflow.recovery.n8n import _makes, normalize
+from dexraflow.recovery.n8n import _makes, _saves_contact, normalize
 from dexraflow.recovery.policy import PolicyError
 
 HUBSPOT = {"authentication": "appToken"}
@@ -376,3 +376,37 @@ def test_in_a_batch_only_the_lead_whose_deal_failed_waits(tmp_path):
         w.hubspot.change(str(1000 + i), "qualification_status", "qualified", "INTEGRATION", T0 + MINUTE)
     found = w.engine(writes=False).survey(w.policy, "7001")
     assert [(r.findings[-1].held, r.findings[-1].recoverable) for r in found] == [(False, True), (True, False), (False, True)], [r.findings[-1].reason for r in found]
+
+
+# ---------------------------------------------------------------- a contact that was never saved
+def missing(w, eid="7001"):
+    return w.look(eid)[0].reason
+
+
+def test_a_contact_that_was_never_saved_is_not_said_to_be_deleted(tmp_path):
+    w = inquiry(tmp_path, [(SAVE, LIMIT)], known=False)
+    said = missing(w)
+    assert f"This execution did not save it: the step '{SAVE}' failed. n8n says: The service is receiving too many requests" in said and "deleted" not in said
+    assert said.endswith("retry this execution in n8n: https://docs.n8n.io/workflows/executions/all-executions/")
+    assert repaired(w)[1:] == (0, 0)
+
+
+def test_the_retry_in_n8n_is_named_only_when_nothing_was_written_before(tmp_path):
+    f = Flow(("Webhook", "webhook"), ("Prepare", "code"), ("Log", "googleSheets"), (SAVE, "hubspot"), (TELL, "slack"), Log={"parameters": {"operation": "append"}}, Save_the_contact={"parameters": HUBSPOT})
+    lead = {"email": "ada@example.com", "status": "qualified", "deal": "Acme"}
+    f.link("Webhook", "Prepare", "Log", SAVE, TELL).ran("Webhook", [lead]).ran("Prepare", [lead], "Webhook").ran("Log", [{}], "Prepare").fails(SAVE, "Log", 0, error=LIMIT)
+    w = rules(World(tmp_path))
+    del w.hubspot.contacts["555"]
+    w.n8n.executions["7001"] = f.raw()
+    assert "did not save it" in missing(w) and "retry" not in missing(w)
+
+
+def test_a_contact_that_the_execution_saved_may_have_been_deleted(tmp_path):
+    assert "deleted or merged" in missing(inquiry(tmp_path, [*FOUND, (DEAL, FULL)], known=False))
+
+
+@pytest.mark.parametrize("method, path, way", [("POST", "/crm/v3/objects/contacts", "create"), ("POST", "/crm/v3/objects/contacts/batch/upsert", "upsert"), ("POST", "/contacts/v1/contact/createOrUpdate/email/{{ $json.email }}/", "upsert"),
+                                               ("PATCH", "/crm/v3/objects/contacts/{{ $json.id }}", ""), ("POST", "/crm/v3/objects/contacts/search", ""), ("POST", "/crm/v3/objects/contacts/batch/update", ""), ("GET", "/crm/v3/objects/contacts", "")])
+def test_which_requests_can_make_a_contact(method, path, way):
+    """An update of a contact that is gone fails too, and does not mean that it was never saved."""
+    assert _saves_contact({"type": "n8n-nodes-base.httpRequest", "parameters": {"method": method, "url": f"=https://api.hubapi.com{path}"}}) == way

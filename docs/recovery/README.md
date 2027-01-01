@@ -720,7 +720,8 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | `DX209` | lemlist rejected the API key | Create a new one and put it into `LEMLIST_API_KEY` |
 | `DX305` | lemlist does not allow this | The key's user needs the permission to create contacts, or another plan is needed |
 | `DX304` | The app may not use the channel | Invite it, and check its scopes and the channel's id |
-| "nobody is told yet", "the lead is not added yet" | Something about the contact is not settled | Settle that first, then plan again |
+| "nobody is told yet", "the lead is not added yet" | Something about the contact is not settled, or [a record before it was not written](#nobody-is-told-about-a-record-that-was-not-written) | Settle that first, then plan again |
+| "This execution did not save it" | HubSpot has no contact with this address, because the step that makes it failed or never ran. Dexraflow never creates a contact | Correct the cause, then save the contact by hand. When the text names n8n's own retry, no step before it wrote anything that n8n shows, and you can [retry the execution](https://docs.n8n.io/workflows/executions/all-executions/) |
 | "sent, but not verified yet" | HubSpot could not be read back | Run the same `apply` again: it only reads |
 | "The outcome is uncertain" | The write's answer was lost and nothing shows | Look at the contact in HubSpot |
 

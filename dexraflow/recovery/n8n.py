@@ -164,6 +164,17 @@ def _writes(node: dict) -> bool | None:
     return False if (_WRITES.match(how) or how == "executeQuery" if how else _WRITERS.get(kind)) or _makes(node) else None
 
 
+def _saves_contact(node: dict) -> str:
+    """Can this node make a contact in HubSpot? "", "create", or "upsert", which makes no second one when it is sent again."""
+    if _kind(node) == "hubspot":
+        return "upsert" if _does(node) == ("contact", "upsert") else ""
+    at, p = _address(node) if _kind(node) == "httpRequest" else None, _parameters(node)
+    if not at or not _at(at[0], ("hubapi.com",)) or str(p.get("method") or p.get("requestMethod") or "").upper() != "POST":
+        return ""
+    way = re.fullmatch(r"/(?:crm/v\d+/objects/(?:contacts|0-1)(/batch/create|/batch/upsert)?|contacts/v1/contact(/createOrUpdate/.+)?)/?", at[1])
+    return "" if not way else "upsert" if way[2] or way[1] == "/batch/upsert" else "create"
+
+
 def _starts(node: dict) -> bool:
     kind = str(node.get("type") or "").rpartition(".")[2]
     return kind == "webhook" or kind.endswith("Trigger")
@@ -688,7 +699,10 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
-        ex.before = _before({str(n.get("name")): n for n in nodes}, _links(workflow))
+        by_name = {str(n.get("name")): n for n in nodes}
+        ex.before = _before(by_name, _links(workflow))
+        wrote = {n for n in ex.steps if n in by_name and (_writes(by_name[n]) is not None or _makes(by_name[n]))}
+        ex.saves = {n: way == "upsert" and not wrote - {n} for n, x in by_name.items() if (way := _saves_contact(x))}
         ex.on_error = status in ("error", "crashed") and bool(settings.get("errorWorkflow"))
         for name in ex.several & set(ex.steps):
             ex.steps[name].several = True

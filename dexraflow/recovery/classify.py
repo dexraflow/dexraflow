@@ -128,10 +128,12 @@ def may_have_added(step: Step) -> bool:
 
 
 def _refusal(step: Step, kind: str) -> str | None:
-    """Why Slack or lemlist did not do it, when that is certain. Only the policy says which of them a step talks to."""
-    if kind not in PLACE or step.state != FAILED or not step.error:
+    """Why the service did not do it, when that is certain. Only the policy says which of them a step talks to."""
+    if step.state != FAILED or not step.error:
         return None
     said = step.error.message.strip()
+    if kind not in PLACE:                   # n8n's own HubSpot node can leave out the number of a 429 too
+        return RATE_LIMIT if step.error.http_status is None and said.startswith(next(iter(_SAYS_STATUS))) else None
     if kind == ENROLL and (_IN_CAMPAIGN.search(said) or _TAKEN.search(said)):
         return DUPLICATE
     if step.error.http_status is not None:

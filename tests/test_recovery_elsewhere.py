@@ -7,9 +7,10 @@ from n8n_flow import ON
 from recovery_world import ERROR_429, NODES, T0, World
 from test_recovery_batches import run
 
+from dexraflow.recovery import classify
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
-from dexraflow.recovery.n8n import normalize
+from dexraflow.recovery.n8n import _makes, normalize
 from dexraflow.recovery.policy import PolicyError
 
 HUBSPOT = {"authentication": "appToken"}
@@ -166,3 +167,32 @@ def test_what_may_fail_is_a_list_of_steps_that_the_policy_does_not_cover(tmp_pat
 def test_a_missing_field_still_decides_the_exit_code(tmp_path):
     w = sheet(tmp_path, saved=False)
     assert on(w, "detect")[0] == EXIT_FOUND
+
+
+# ---------------------------------------------------------------- sentences that were wrong
+def test_hubspots_rate_limit_is_understood_without_its_number():
+    from dexraflow.recovery.model import FAILED, TASK, Step, StepError
+    step = Step("Create contact", FAILED, error=StepError("The service is receiving too many requests from you"))
+    assert classify.classify_step(step) == (classify.RATE_LIMIT, False) == classify.classify_step(step, TASK)
+    step.retried = True                                                          # an earlier try may have worked
+    assert classify.classify_step(step, TASK) == (classify.RATE_LIMIT, True)
+
+
+def test_what_cannot_be_put_right_is_not_called_none(tmp_path):
+    w = World(tmp_path)
+    w.ran(failing={"!error": {"message": "Bad request - please check your parameters", "httpCode": "400"}})
+    said = on(w, "inspect")[1]
+    assert "Invalid or missing input: Dexraflow does not guess a value" in said and "None" not in said, said
+
+
+@pytest.mark.parametrize("kind, there", [("@n8n/n8n-nodes-langchain.lmChatOpenAi", False), ("@n8n/n8n-nodes-langchain.outputParserStructured", False), ("@n8n/n8n-nodes-langchain.memoryBufferWindow", False),
+                                         ("@n8n/n8n-nodes-langchain.agent", True), ("@n8n/n8n-nodes-langchain.toolHttpRequest", True), ("n8n-nodes-langchain-lm.lmAnything", True)])
+def test_the_model_and_the_parser_of_an_agent_make_nothing(kind, there):
+    assert bool(_makes({"type": kind, "parameters": {}})) == there
+
+
+def test_two_policies_in_one_command_are_refused(tmp_path, capsys):
+    w = World(tmp_path)
+    with pytest.raises(SystemExit):
+        on(w, "inspect", "--policy", w.path)
+    assert "--policy can be given once" in capsys.readouterr().err

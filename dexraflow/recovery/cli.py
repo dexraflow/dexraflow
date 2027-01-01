@@ -37,11 +37,19 @@ DOES = {"HubSpot": "repairs the HubSpot record", "lemlist": "adds the missing le
 DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "report", "purge")
 
 
+class _Once(argparse.Action):
+    """Of two policies one would be left out without a word."""
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} can be given once: run the command again for the other one")
+        setattr(namespace, self.dest, values)
+
+
 def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("action", choices=ACTIONS, help="what to do; `demo` needs no account")
     p.add_argument("target", nargs="?", metavar="RP-ID|RB-ID|FILE", help="the plan, such as RP-1001, or all plans of a batch, such as RB-1; for validate, the policy file")
     p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at")
-    p.add_argument("--policy", metavar="FILE", help="the recovery policy")
+    p.add_argument("--policy", action=_Once, metavar="FILE", help="the recovery policy")
     p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
     p.add_argument("--remote", action="store_true", help="approve: a plan of the server you are logged in to (`dexraflow login`), signed on this computer. In development")

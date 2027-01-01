@@ -327,7 +327,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
                 f.reason = f"the execution is more than {TOO_OLD.days} days old, " + ("and Slack may no longer show a message from then" if kind == MESSAGE else "and a person has to say whether to start writing to this lead now")
             elif not f.recoverable:
-                f.reason += f". {c.CLASSES[cls].title}: {c.CLASSES[cls].strategy}"
+                f.reason += f". {c.CLASSES[cls].title}: {c.CLASSES[cls].strategy.removeprefix('None. ')}"
             elif wrong:
                 f.recoverable, f.human_required = False, True
                 f.reason = f"{place(kind)} shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"

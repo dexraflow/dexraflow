@@ -43,6 +43,9 @@ All notable changes to this project are recorded here. The format follows
   - **a run in which a step outside of the policy failed is not called complete any more.** `inspect`, `detect` and `plan` name the step with n8n's error,
     and end with exit code 4 where they ended with 0. So do plans, batches, the server's daily look and the console. This is about runs that are looked at: one that
     n8n calls successful still needs `check_successful` or `--include-success`
+  - n8n's sentence for HTTP 429 is understood for HubSpot without the number, so the cause is "Rate limiting" and a missing task can be proposed
+  - "None." is not printed any more where Dexraflow has nothing to propose. The model, memory and output parser of an AI agent are no longer named as steps that can have done the work
+  - two `--policy` options in one command are refused. Before, the first one was left out without a word
   - a step that did not run is not said to have failed to finish: the workflow may have gone another way
 
 ### Added

@@ -223,6 +223,7 @@ _MADE_AT = ((TASK, "hubapi.com", "task|0-27|engagement|automation|webhook"), (TA
 # HubSpot's own records, where only the number of one is an expression, and who is on a list.
 _NO_TASK = re.compile(r"/crm/v\d+/(objects/(contacts|companies|deals|tickets)(/[\w\0-]+)?|lists/[\w\0-]+/memberships(/[a-z-]+)*)/?")
 _ONLY_TEXT = ("chainllm", "chainsummarization", "chainretrievalqa", "informationextractor", "textclassifier", "sentimentanalysis")        # a model without tools
+_PART_OF_IT = ("lm", "outputparser", "memory", "embeddings", "textsplitter", "document", "reranker")          # the model of an agent, and what reads or keeps its text. Not its tools
 
 
 def _makes(node: dict) -> frozenset[str]:
@@ -249,7 +250,7 @@ def _makes(node: dict) -> frozenset[str]:
     if kind in ("executeWorkflow", "executeCommand", "ssh"):
         return every
     own = str(node.get("type", "")).lower()             # a community node, or an agent with tools
-    if own.rpartition(".")[2] in _ONLY_TEXT and "langchain" in own:
+    if own.startswith("@n8n/n8n-nodes-langchain.") and own.rpartition(".")[2].startswith(_PART_OF_IT) or own.rpartition(".")[2] in _ONLY_TEXT and "langchain" in own:
         return frozenset()
     return every if "langchain" in own else frozenset(made for made, of in ((TASK, "hubspot"), (MESSAGE, "slack"), (ENROLL, "lemlist")) if of in own) if not kind else frozenset()
 

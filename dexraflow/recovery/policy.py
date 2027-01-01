@@ -22,7 +22,7 @@ from ..rules_check import Problem
 from .model import ACTIONS, ENROLL, MESSAGE, OWNER, TASK, UPDATE, digest
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,99}")
-PATH = re.compile(r"([a-z][a-z0-9_]*)((?:\.[A-Za-z0-9_-]+)+)")
+PATH = re.compile(r"([a-z][a-z0-9_]*)((?:\.[A-Za-z0-9_-]+(?: [A-Za-z0-9_][A-Za-z0-9_-]*)*)+)")          # a field of a form can have a name such as First name
 SUBJECT_KEYS = ("hubspot_contact_id", "email", "contact_property")
 MODES = ("approval_required", "read_only")
 LEAVE_OUT, KEEP_THEIRS = "leave_out", "keep_theirs"
@@ -36,6 +36,7 @@ VARIABLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
 NOT_VARIABLES = {"email", "campaign", "campaignid", "contactid", "contactowner", "crmid", "linkedinurl", "salesnavurl", "linkedinurlsalesnav", "picture",
                  "ispaused", "state", "status", "dexraflowrecovery"}
 MAX_WORDS, MAX_LINES = 200, 10
+MOST_DAYS = 365                               # until a task is due
 MOST_NESTED = 12                              # lists and settings inside of each other. A policy needs 5, and reading takes ever longer with each
 LONGEST_NAME = 300                           # characters of the name of one setting. Each name holds those around it, so long ones take all the memory
 MOST_PROBLEMS = 100                          # that are told about one text
@@ -101,14 +102,17 @@ class OwnerRule:
     ref: Ref                                  # the owner id itself, or the value to route by
     routes: tuple[tuple[str, str], ...] = ()  # value -> owner id; empty when ref is the owner id
     only_when: OnlyWhen | None = None
+    otherwise: str = ""                       # the owner id for a value that no route names
 
 
 @dataclass(frozen=True)
 class TaskRule:
     step: str
-    subject: str
+    subject: str                              # fixed words, or "" with `parts`
     body: str = ""
     only_when: OnlyWhen | None = None
+    parts: tuple[Ref, ...] = ()               # `subject_parts`: fixed words and values of the lead, in this order
+    due_in_days: int | None = None            # counted from the moment it is made. None: the policy does not say, and it is due at once
 
 
 @dataclass(frozen=True)
@@ -392,7 +396,10 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             return Ref("", ("",))
         if m.group(1) not in sources:
             bad(where, f"`{m.group(1)}` is not listed under `sources`")
-        return Ref(m.group(1), tuple(m.group(2)[1:].split(".")))
+        path = tuple(m.group(2)[1:].split("."))
+        if any(" " in x and x.split(" ")[-1] in sources for x in path[:-1]):           # lead.mobile or lead.phone
+            bad(where, f"must be one source and one field, not {v!r}. Expressions are not supported")
+        return Ref(m.group(1), path)
 
     def chosen(where: str, v: Any, word: str) -> bool:
         """A setting that has one word for an answer. Is it given?"""
@@ -554,7 +561,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
 
     owner = None
     if o.get("owner") is not None:
-        w = section("outcome.owner", ("step", "only_when", "expected_from", "route_by", "routes"), ("step",), o["owner"])
+        w = section("outcome.owner", ("step", "only_when", "expected_from", "route_by", "routes", "otherwise"), ("step",), o["owner"])
         if bool(w.get("expected_from")) == bool(w.get("route_by")):
             bad("outcome.owner", "needs either `expected_from` (the owner id) or `route_by` with `routes`, not both")
         routes: list[tuple[str, str]] = []
@@ -565,17 +572,14 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
                 routes = [(str(a), words(f"outcome.owner.routes.{a}", b)) for a, b in w["routes"].items()]
         elif w.get("routes"):
             bad("outcome.owner.routes", "is only used with `route_by`")
+        otherwise = words("outcome.owner.otherwise", w["otherwise"]) if "otherwise" in w else ""
+        if "otherwise" in w and not w.get("route_by"):
+            bad("outcome.owner.otherwise", "is only used with `route_by`")
+        elif otherwise and not otherwise.isdigit():
+            bad("outcome.owner.otherwise", "must be one HubSpot owner id, such as \"103\"")
         src = w.get("expected_from") or w.get("route_by")
         if src and w.get("step"):
-            owner = OwnerRule(words("outcome.owner.step", w["step"]), ref("outcome.owner.route_by" if routes else "outcome.owner.expected_from", src), tuple(routes), only_when("outcome.owner", w))
-
-    task = None
-    if o.get("task") is not None:
-        t = section("outcome.task", ("step", "only_when", "subject", "body"), ("step", "subject"), o["task"])
-        if t.get("step") and t.get("subject"):
-            if "{{" in str(t["subject"]) + str(t.get("body", "")):
-                bad("outcome.task.subject", "must be fixed text: templates and expressions are not supported")
-            task = TaskRule(words("outcome.task.step", t["step"]), words("outcome.task.subject", t["subject"]), str(t.get("body") or ""), only_when("outcome.task", t))
+            owner = OwnerRule(words("outcome.owner.step", w["step"]), ref("outcome.owner.route_by" if routes else "outcome.owner.expected_from", src), tuple(routes), only_when("outcome.owner", w), otherwise)
 
     def included(where: str, v: Any, name: re.Pattern, what: str) -> list[tuple[str, Ref]]:
         if v is not None and (not isinstance(v, dict) or len(v) > MAX_LINES):
@@ -598,6 +602,30 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             if k in v:
                 bad(f"{where}.{k}", "is not used together with `value`, which is the same for every lead")
         return Ref("", (), fixed=fixed(f"{where}.value", v["value"]))
+
+    task = None
+    if o.get("task") is not None:
+        in_parts = isinstance(o["task"], dict) and "subject_parts" in o["task"]
+        t = section("outcome.task", ("step", "only_when", "subject", "subject_parts", "body", "due_in_days"), ("step", "subject_parts" if in_parts else "subject"), o["task"])
+        if in_parts and "subject" in t:
+            bad("outcome.task.subject", "needs either `subject` or `subject_parts`, not both")
+        rows, parts = t.get("subject_parts"), []
+        if in_parts and (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_LINES):
+            bad("outcome.task.subject_parts", f"must be a list of 1 to {MAX_LINES} parts, such as - {{text: Follow up with}} or - {{from: lead.name}}")
+            rows = []
+        for i, row in enumerate(rows or (), 1):
+            where = f"outcome.task.subject_parts.{i}"
+            if isinstance(row, dict) and "text" in row:
+                section(where, ("text",), (), row)
+                parts.append(Ref("", (), fixed=fixed(f"{where}.text", row["text"])))
+            else:
+                spec = section(where, ("text", "from", "when_empty"), ("from",), row)
+                parts.append(entry(where, spec) if spec.get("from") else Ref("", ("",)))
+        if t.get("step") and (t.get("subject") or parts):
+            if "{{" in str(t.get("subject", "")) + str(t.get("body", "")):
+                bad("outcome.task.subject", "must be fixed text: templates and expressions are not supported. For a value of the lead use `subject_parts`")
+            task = TaskRule(words("outcome.task.step", t["step"]), "" if in_parts else words("outcome.task.subject", t["subject"]), str(t.get("body") or ""), only_when("outcome.task", t),
+                            tuple(parts), whole("outcome.task.due_in_days", t["due_in_days"], 0, MOST_DAYS, 0) if t.get("due_in_days") is not None else None)
 
     def steps(*of: str) -> set[str]:
         """The steps named so far: one step cannot be the one that does two different things in two services."""

@@ -480,6 +480,9 @@ def _change(a: dict) -> list[str]:
         out.append(f"  create the task {shown(a['expected']['subject'])}" + (f" for owner {text(a['task_owner'])}" if a.get("task_owner") else ", without an owner"))
         if a["expected"]["body"]:
             out.append(f"  with the note {shown(a['expected']['body'])}")
+        if "due_in_days" in a["expected"]:
+            days = int(a["expected"]["due_in_days"])
+            out.append(f"  due {24 * days} hours ({ui.plural(days, 'day')}) after it is made" if days else "  due at once")
     if a["kind"] == ENROLL:
         out.append(f"  add {shown(a['expected']['email'])} to the lemlist campaign {text(a['expected']['campaign'])}, with")
         out += [f"    {k}: {shown(v)}" for k, v in a["expected"].items() if k not in ("campaign", "email")] or ["    no other values"]

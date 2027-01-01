@@ -45,8 +45,9 @@ def place(kind: str) -> str:
 
 
 def words_of(expected: dict) -> str:
-    """The fixed words by which a task or a message is recognised: its subject, or its first line. For an enrollment the campaign."""
-    return str(expected.get("campaign") or expected.get("subject") or expected.get("text") or "")
+    """The fixed words by which a task or a message is recognised: its subject, or its first line. For an enrollment the campaign.
+    Of a subject with values of the lead it is what it is made of: a retry can have the name in another spelling."""
+    return str(expected.get("campaign") or expected.get("subject_parts") or expected.get("subject") or expected.get("text") or "")
 
 
 def target_of(kind: str, expected: dict) -> tuple:

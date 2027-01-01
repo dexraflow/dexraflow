@@ -127,7 +127,7 @@ class SimHubSpot(_Server):
             return FakeResponse(200, {"results": [{"id": i["id"], "properties": self.tasks[i["id"]]["properties"]} for i in body["inputs"] if i["id"] in self.tasks]})
         if path == "/crm/v3/objects/tasks" and method == "POST":
             tid = self.add_task(str(body["associations"][0]["to"]["id"]), body["properties"]["hs_task_subject"], body["properties"].get("hs_task_body", ""))
-            self.tasks[tid]["properties"].update({k: v for k, v in body["properties"].items() if k == "hubspot_owner_id"})
+            self.tasks[tid]["properties"].update({k: v for k, v in body["properties"].items() if k in ("hubspot_owner_id", "hs_timestamp")})
             return FakeResponse(201, {"id": tid, "properties": self.tasks[tid]["properties"]})
         m = re.fullmatch(r"/crm/v4/objects/contacts/(\d+)/associations/tasks", path)
         if m:

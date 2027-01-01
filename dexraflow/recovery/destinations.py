@@ -66,7 +66,8 @@ class Destination(Asked, ABC):
     def set_fields(self, object_id: str, values: dict[str, str]) -> None: ...
 
     @abstractmethod
-    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str) -> str: ...
+    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str, due: datetime | None = None) -> str:
+        """Without `due` it is due at once. It is only given when the policy has `due_in_days`."""
 
 
 class MessageDestination(Asked, ABC):

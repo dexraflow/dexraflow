@@ -267,9 +267,9 @@ class HubSpotDestination(Destination):
         action = "assign_contact_owner" if set(values) == {"hubspot_owner_id"} else "update_contact_properties"
         self._write(action, "PATCH", f"{CONTACT}/{object_id}", {"properties": dict(values)})
 
-    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str) -> str:
+    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str, due: datetime | None = None) -> str:
         props = {"hs_task_subject": subject, "hs_task_body": body, "hs_task_status": "NOT_STARTED", "hs_task_type": "TODO",
-                 "hs_timestamp": datetime.now(timezone.utc).isoformat()}
+                 "hs_timestamp": (due or datetime.now(timezone.utc)).isoformat()}         # when it is due
         if owner_id:
             props["hubspot_owner_id"] = owner_id
         made = self._write("create_follow_up_task", "POST", f"{API}/crm/v3/objects/tasks", {"properties": props, "associations": [

@@ -1267,7 +1267,8 @@ class RecoveryEngine:
             try:
                 if a["kind"] == TASK:
                     body = "\n\n".join(x for x in (a["expected"]["body"], marker(a["key"])) if x)
-                    reference = self.destination.create_task(plan["body"]["record"]["id"], a.get("task_owner"), a["expected"]["subject"], body)
+                    due = {"due": now + timedelta(days=int(a["expected"]["due_in_days"]))} if "due_in_days" in a["expected"] else {}
+                    reference = self.destination.create_task(plan["body"]["record"]["id"], a.get("task_owner"), a["expected"]["subject"], body, **due)
                 elif a["kind"] == ENROLL:
                     values = {k: v for k, v in a["expected"].items() if k not in ("campaign", "email")}
                     reference = self._outreach().enroll(a["expected"]["campaign"], a["expected"]["email"], values, a["key"])

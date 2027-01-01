@@ -148,7 +148,15 @@ def expected_of(kind: str, policy: Policy, execution: Execution, left: list[dict
 
 def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[str, str]]) -> dict[str, str]:
     if kind == TASK:
-        return {"subject": policy.task.subject, "body": policy.task.body}
+        task = policy.task
+        due = {} if task.due_in_days is None else {"due_in_days": str(task.due_in_days)}
+        if not task.parts:
+            return {"subject": task.subject, "body": task.body, **due}
+        found = [(r, _or_none(r, policy, execution, r.text(), left)) for r in task.parts]
+        subject = _sentence([(" ".join(normalize(value, "string").split()), bool(r.fixed)) for r, value in found if value is not None])
+        if not subject:
+            raise Unresolved("no part of the task's subject has a value")
+        return {"subject": subject, "body": task.body, "subject_parts": " + ".join(r.fixed or r.text() for r in task.parts), **due}
     if kind == MESSAGE:
         rule = policy.message
         about = " ".join(str(value_of(rule.about, policy, execution)).split())
@@ -174,9 +182,11 @@ def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[s
         raw = normalize(value_of(policy.owner.ref, policy, execution), "string")
         if policy.owner.routes:
             routes = dict(policy.owner.routes)
-            if raw not in routes:
+            if raw not in routes and not policy.owner.otherwise:
                 raise Unresolved(f"the routing table has no owner for the value of {policy.owner.ref.text()}")
-            raw = routes[raw]
+            if raw not in routes and any(_equals(raw, x) is None for x in routes):
+                raise Unresolved(f"the value of {policy.owner.ref.text()} is almost one that the routing table names, so n8n can have taken it for the same or not")
+            raw = routes.get(raw, policy.owner.otherwise)
         if not raw.isdigit():
             raise Unresolved(f"{policy.owner.ref.text()} is not a HubSpot owner id")
         return {OWNER_FIELD: raw}
@@ -190,6 +200,16 @@ def _expected(kind: str, policy: Policy, execution: Execution, left: list[dict[s
             raise Unresolved(f"{rule.ref.text()} {e}") from None
     if not out:                              # a step that gives nothing at all is more likely broken than right
         raise Unresolved("there is no value for any of the fields: " + ", ".join(x["why"].removesuffix(RENAMED) for x in left))
+    return out
+
+
+def _sentence(parts: list[tuple[str, bool]]) -> str:
+    """(text, is it a fixed one) in one line, with a space between them. None after a fixed text that opens a bracket, and none
+    before one that closes it or ends something. A name such as .NET Example is not such a text."""
+    out, opened = "", False
+    for part, is_fixed in parts:
+        out += ("" if not out or opened or is_fixed and part[:1] in ")],.:;!?'\u2019" else " ") + part
+        opened = is_fixed and part[-1:] in "(["
     return out
 
 
@@ -502,6 +522,8 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             f.other_tasks = [t.created_at for t in others if t.created_at and marker("") not in t.body]
             if others:
                 f.evidence.append(f"please check: {_others(others)}, with another title. It can be for the same work")
+            if kind == OWNER and policy.owner.routes and (region := normalize(value_of(policy.owner.ref, policy, execution), "string")) not in dict(policy.owner.routes):
+                f.evidence.append(f"no route in the policy names {mask(region)[:80]!r}, so this is the owner for all other values")
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
             maybe = execution.likely.get(step.name, "") if kind not in CREATES and step.name not in execution.steps else ""

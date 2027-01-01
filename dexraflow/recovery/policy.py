@@ -167,6 +167,7 @@ class Policy:
     max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
     accept_failures_of: tuple[str, ...] = ()  # steps outside of `outcome` that may fail without anybody having to look, and without holding anything back
     only_when: OnlyWhen | None = None         # for `fields`. The others have their own
+    expect_run_every_hours: int = 0           # the longest time the workflow may be quiet. 0: nothing is expected. See `lastrun`
 
     def kinds(self) -> list[str]:
         """In the order they are done. People are told last, when the record is right."""
@@ -377,10 +378,11 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     if mode is not None and mode not in MODES:
         bad("mode", f"must be {' or '.join(MODES)}. Unattended writing does not exist")
 
-    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful", "accept_failures_of"), ("connector", "id"), top.get("workflow") or {})
+    wf = section("workflow", ("connector", "id", "fingerprint", "check_successful", "accept_failures_of", "expect_run_every_hours"), ("connector", "id"), top.get("workflow") or {})
     also = wf.get("check_successful", False)
     if not isinstance(also, bool):
         bad("workflow.check_successful", "must be true or false")
+    quiet = whole("workflow.expect_run_every_hours", wf["expect_run_every_hours"] or 0, 1, 336, 0) if "expect_run_every_hours" in wf else 0
     if wf.get("connector") and wf["connector"] != "n8n":
         bad("workflow.connector", f"`{wf['connector']}` is not supported. Only n8n is")
     workflow_id = words("workflow.id", wf["id"]) if wf.get("id") else ""
@@ -735,7 +737,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment, also, max_batch, tuple(accepted), fields_when), []
+                  digest(data), path, message, enrollment, also, max_batch, tuple(accepted), fields_when, quiet), []
 
 
 # ---------------------------------------------------------------- values

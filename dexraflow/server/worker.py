@@ -448,7 +448,7 @@ class Run:
             every = every * SLOWER if every and slow else every
             return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), **noted}, every
         absent = [x for x in noted.get("missing_fields", []) if x["execution"] in found.confirmed] + self.missing_fields(found)          # a confirmed one is not read again
-        return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
+        return FINISHED, {"looked_at": found.at.isoformat(), "problem": found.problem, "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
                           "refused_before_the_list": [{"execution": x, "step": step, "items": n} for x, steps in found.refused.items() for step, n in steps.items()][:100],
                           "failed_elsewhere": self.failed_elsewhere(found),

@@ -48,6 +48,7 @@ All notable changes to this project are recorded here. The format follows
   - "None." is not printed any more where Dexraflow has nothing to propose. The model, memory and output parser of an AI agent are no longer named as steps that can have done the work
   - two `--policy` options in one command are refused. Before, the first one was left out without a word
   - a policy file that does not exist is said to be missing, with a next step that helps
+  - `detect` says when n8n shows no execution at all of the policy's `workflow.id`, which is often a wrong id, and ends with exit code 4. It ended with 0
   - a Slack message or a lemlist enrollment waits for a person when a step before it that writes to a CRM, and that the policy does not cover, failed, is not known to have worked, or was due
     and never ran. Before, "New deal" could be sent about a deal that was never made. **A plan approved before that is now held waits as a whole, its repair of the contact too**
   - a contact that is not in HubSpot because this execution failed to save it is not said to be "deleted or merged". The step and its error are named, and n8n's own retry where no step before it wrote anything.
@@ -92,6 +93,9 @@ All notable changes to this project are recorded here. The format follows
   The plan shows each of them, and they are a part of what is approved. A policy and a plan without them keep their digest. [How it works](docs/recovery/README.md#the-follow-up-task)
 - `workflow.accept_failures_of` in a recovery policy (experimental): steps outside of the policy that may fail without anybody having to look. A policy without it keeps
   its approvals. Tested with simulated services.
+- `workflow.expect_run_every_hours: 24` in a recovery policy (experimental): `detect` says when no run of the workflow started for that long, with exit code 5,
+  and with `--notify` tells your channel. When n8n does not keep successful runs or does not show enough, it says that this cannot be told (exit code 4). An existing policy keeps its
+  approvals. Tested with simulated services.
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

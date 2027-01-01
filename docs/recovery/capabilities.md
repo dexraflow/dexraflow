@@ -7,6 +7,7 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Capability | State | Gap |
 |---|---|---|
 | Find failed n8n executions | Works | Polls. n8n does not list what it does not save |
+| Say that a workflow stopped running | Works in simulation: `workflow.expect_run_every_hours` | Cannot see whether it was switched off on purpose. "Cannot be told" when n8n does not keep successful runs |
 | Propose plans for what was found, without being asked | Works in simulation: `detect --plan` | Polls while the command runs. A person still approves each plan |
 | Rebuild what each step did | Works | Also for each lead of a batch, when the policy allows several. What happens inside a sub-workflow is not seen |
 | Name a failed step that the policy does not cover | Works in simulation | It is named with n8n's error, never repaired. A policy can accept it |

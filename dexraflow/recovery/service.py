@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Collection, Iterable
 
 from ..errors import DexraflowError, mask
+from . import lastrun
 from . import ledger as L
 from ..util import visible
 from .batch import Batches, state_of
@@ -96,6 +97,13 @@ class Detected:
     planned: list[Planned] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
     confirmed: set[str] = field(default_factory=set)                # successful executions of which every outcome is there, also from earlier looks
+    last_run: lastrun.LastRun | None = None                         # did it run as often as the policy expects? None: the policy does not say
+
+    @property
+    def problem(self) -> str:
+        """Why this look does not show that all is well, whatever `results` says."""
+        quiet = lastrun.said(self.last_run) if self.last_run and self.last_run.state != lastrun.RAN else ""
+        return ". ".join(x for x in ("" if self.complete else "There were more executions than one look can take", quiet) if x)
 
     @property
     def refused(self) -> dict[str, dict[str, int]]:
@@ -159,7 +167,8 @@ class RecoveryService:
                 and not (rows[0].execution.whole or rows[0].execution).refused          # a lead that never got to the list is in no finding
                 and all(r.confirmed for r in rows)}
         fine -= set(self.ledger.unclear()) if fine else set()
-        return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed})
+        return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed},
+                        last_run=lastrun.check(engine.source, policy, at) if policy.expect_run_every_hours else None)
 
     def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE, made: Callable[[Planned], None] = lambda p: None) -> list[Planned]:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.

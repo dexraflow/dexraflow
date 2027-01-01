@@ -1,7 +1,7 @@
 """`dexraflow recovery ...`: look, propose, approve, apply.
 
 Exit codes: 0 done, or nothing left to recover; 1 an error, or a refused or failed correction;
-4 not enough evidence, or an outcome that could not be confirmed; 5 unfinished outcomes found.
+4 not enough evidence, or an outcome that could not be confirmed; 5 unfinished outcomes found, or the workflow did not run.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from ..errors import DexraflowError
 from ..util import parse_ts, spelled
 from . import alerts
 from . import classify as c
+from . import lastrun
 from . import ledger as L
 from . import policy as policies
 from .batch import BAD_DATA, CONFLICT, DONE_WITH, FINE, LEFT_ALONE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
@@ -29,6 +30,7 @@ from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, NOT_
 from .reconcile import LABEL, MISSING
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 from .service import as_json as _as_json
+from .sources import EvidenceUnavailable
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -372,6 +374,31 @@ TOLD = {"none": "No step keeps failing in the same way.", "already_sent": "A ste
         "sent": "A step keeps failing. The channel was told.", "failed": "An alert could not be sent, or not be noted. The next look tries again."}
 
 
+QUIET_TOLD = {"already_sent": "That the workflow did not run was told before, and is not repeated yet.", "sent": "The channel was told that the workflow did not run.",
+              "printed": "That the workflow did not run was only printed here.", "failed": "The message that the workflow did not run could not be sent. The next look tries again."}
+
+
+def _tell_quiet(service: RecoveryService, policy: Any, seen: Detected, notifier: Any) -> str:
+    """What became of the message that the workflow did not run. "": there is nothing to tell. It never raises, as `_alert`."""
+    from ..notify import ConsoleNotifier
+    if not seen.last_run or seen.last_run.state != lastrun.NOT_RUN:
+        return ""
+    try:
+        said = lastrun.tell(seen.last_run, policy, service.ledger, notifier)
+        return "printed" if said == "sent" and isinstance(notifier, ConsoleNotifier) else said
+    except Exception as e:
+        print(f"The message failed: {text(e, 260)}", file=sys.stderr)
+        return "failed"
+
+
+def _not_known(service: RecoveryService, workflow_id: str) -> bool:
+    """True only when n8n answered that it has no execution of this workflow. No answer proves nothing."""
+    try:
+        return not lastrun.listed_ever(service.engine(LOOK).source, workflow_id)
+    except EvidenceUnavailable:
+        return False
+
+
 def _channel(as_json: bool) -> Any:
     from ..notify import ConsoleNotifier, get_notifier
     channel = get_notifier()
@@ -429,10 +456,17 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             time.sleep(a.every * 60)
             continue
         first = False
-        code = _code(found) or (0 if complete else EXIT_UNSURE)
+        quiet = seen.last_run and seen.last_run.state != lastrun.RAN
+        strange = not found and not service.engine(LOOK).listed and _not_known(service, policy.workflow_id)
+        code = EXIT_FOUND if seen.last_run and seen.last_run.state == lastrun.NOT_RUN else _code(found) or (0 if complete and not quiet and not strange else EXIT_UNSURE)
         problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
+        quiet_told = _tell_quiet(service, policy, seen, channel) if channel else ""
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
+            if seen.last_run:
+                more["last_run"] = {**seen.last_run.as_json(), **({"alert": quiet_told} if quiet_told else {})}
+            if strange:
+                more["workflow_not_known"] = True
             if a.plan:
                 more["planned"] = [{"execution": x.results[0].execution.id, "id": x.id, "new": x.new, "held": [str(e) for e in x.held]} for x in planned]
                 more["left"] = [{"execution": eid, "reason": why} for eid, why in seen.left]
@@ -444,7 +478,9 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             lost = {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}
             ids = lambda rows: len({r.execution.id for r in rows})     # noqa: E731
             out(ui.verdict(f"{ui.plural(ids(found), 'execution')} looked at in the last {a.lookback_hours} hours, {ids(open_ones)} not confirmed complete.",
-                           ui.WARN if open_ones or lost else ui.GOOD))
+                           ui.WARN if open_ones or lost or quiet or strange else ui.GOOD))
+            if seen.last_run and not strange:           # that says the same
+                out(f"\n{text(lastrun.said(seen.last_run), 600)}")
             for eid, refused in lost.items():
                 out(f"\nExecution {text(eid)}: " + " ".join(_not_listed(refused)))
             for r in open_ones:
@@ -456,7 +492,10 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
             if seen.unfinished:
                 out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
-            if not found:
+            if strange:
+                out(f"\nn8n shows no execution of a workflow with the id {text(policy.workflow_id)}, however old. So nothing was checked. Compare `workflow.id` in the policy with the "
+                    "end of the workflow's address in n8n. If the id is right, the workflow never ran, or its executions were deleted or not saved: n8n lists only what it saves.")
+            elif not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not (a.include_success or policy.check_successful):
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
@@ -464,6 +503,8 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 _say_planned(seen, policy, a.policy, out)
             if channel:
                 out("\n" + TOLD[told])
+                if quiet_told:
+                    out(QUIET_TOLD[quiet_told])
         if a.plan and a.notify and policy.mode != "read_only":
             _tell_all(service, policy, channel)
         if not a.every:

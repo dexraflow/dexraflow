@@ -122,6 +122,7 @@ dexraflow recovery validate policy.yaml
 | `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
 | `workflow.check_successful` | Optional, `false` by default. `true`: `detect` also checks the runs that n8n calls successful. [What this means](#runs-that-n8n-calls-successful) |
 | `workflow.accept_failures_of` | Optional. A list of steps outside of `outcome` that may fail without anybody having to look. [What this means](#steps-that-the-policy-does-not-cover) |
+| `workflow.expect_run_every_hours` | Optional, 1 to 336. `detect` says when no run started for longer than this. [What this means](#a-workflow-that-stopped-running) |
 | `sources` | A short name for each n8n node a value may come from |
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
@@ -689,6 +690,32 @@ Making it as well would give the lead two.
   behind a step that continues on error. Nor of a Code node, or a request to another service, behind a Code node that lets only failed leads through. A POST request counts as one that hands on every
   lead, also when it only looks something up. If your workflow repairs failures in such a step, look in HubSpot, Slack or lemlist before you approve.
 
+## A workflow that stopped running
+
+A trigger that broke, or a workflow that somebody switched off, leaves no failed execution. So all looks well. Say how often the workflow has to run, and `detect` checks it:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  expect_run_every_hours: 24
+```
+
+| `detect` says | When |
+|---|---|
+| The workflow runs | A run started in that time, also one that failed or still runs |
+| No run started in the last 24 hours | The newest run that n8n shows is older, and n8n was seen to keep this workflow's successful runs |
+| It cannot be told | n8n shows no run at all, is told not to save the successful or the failed ones, shows no successful one among the newest 10, has one in its queue, or could not be read |
+
+- **Write the longest time that is normal**, not the usual one. For a workflow that runs on working days, that is about 72, because of the weekend.
+- Runs that a person started do not count: a test in the editor or a retry says nothing about the trigger.
+- **A workflow that you switch off on purpose** is reported too: Dexraflow cannot see the switch, because its n8n key may only read executions. Take the line out of the policy for that time.
+  This changes the policy, so what was approved and not applied has to be planned again.
+- If somebody turns off the saving of successful runs after the last one, it looks the same as a workflow that stopped. The text says so: look in n8n first.
+- Exit code 5 when it did not run, 4 when it cannot be told. With `--json` it is under `last_run`.
+- With `--notify`, your channel is told that it did not run, again after about a day. What cannot be told is only printed.
+- Tested with simulated services only.
+
 ## Let Dexraflow find and plan by itself
 
 With `--plan`, `detect` also proposes a plan for each execution it can correct, so that only the decision is left to you:
@@ -737,7 +764,8 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 All but `demo` take `--json`.
 
 **Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
-4 not enough evidence, an outcome that could not be confirmed, or a failed step that the policy does not cover. 5 unfinished outcomes found, or leads of a batch still waiting.
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a `workflow.id` of which n8n shows no execution at all.
+5 unfinished outcomes found, leads of a batch still waiting, or a workflow that [did not run](#a-workflow-that-stopped-running).
 `apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
 and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.
 

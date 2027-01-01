@@ -165,7 +165,8 @@ A stored policy is looked at every 15 minutes, and within about a minute after n
 `failed_elsewhere` which [steps that the policy does not cover](README.md#steps-that-the-policy-does-not-cover) failed, with n8n's error, and under
 `missing_fields`, when there is one, which [field the policy left out](README.md#each-field-by-itself) because the step in n8n did not give it at all, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
-[`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too. A step that is [not due for a lead](README.md#a-step-that-is-done-only-for-some-leads) counts as fine: no plan, and nothing for a person. `dx.recovery.get(...)` names it under `not_due`.
+[`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too. A step that is [not due for a lead](README.md#a-step-that-is-done-only-for-some-leads) counts as fine: no plan, and nothing for a person. `dx.recovery.get(...)` names it under `not_due`. With
+[`expect_run_every_hours`](README.md#a-workflow-that-stopped-running) the look also says, as its problem, that the workflow did not run, or that this cannot be told.
 
 The event is a hint and never evidence: it only makes the next look come earlier. It needs a key with the role `events`, which can do nothing else. `operator` alone is not enough. In n8n it is an *HTTP Request* step in the workflow for errors, with the numbers of the execution and of the workflow as n8n shows them:
 

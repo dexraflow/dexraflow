@@ -376,6 +376,16 @@ def test_an_empty_value_is_an_answer_when_the_rule_asks_for_it(tmp_path):
     assert about(w, "only_when") == [(fit.NOT_CHECKED, "'Do it': whether this was due for this lead is not known: source.tier is empty")] and told(w)[0] == 4
 
 
+@pytest.mark.parametrize("more, tier, state, words", [
+    (", when_empty: leave_out", "", fit.FITS, "source.tier is empty in this run, and the policy leaves it out"), ("", "", fit.NOT_CHECKED, "source.tier is there, but empty in this run"),
+    (", when_empty: leave_out", "hot", fit.FITS, "source.tier is there: text"), ("", "hot", fit.FITS, "source.tier is there: text")])
+def test_a_value_that_a_field_and_a_rule_use_is_named_once(tmp_path, more, tier, state, words):
+    w = rules.world(tmp_path, rules.UPDATE, way="hot" if tier else "cold", item={"tier": tier}, rule=rules.rule_of("{value: source.tier, filled: true}"))
+    w.edit("lead_score: {expected_from: source.score, type: number}", "jobtitle: {expected_from: source.tier" + more + "}")
+    w.edit("allowed_fields: [lead_score]", "allowed_fields: [jobtitle]")
+    assert [(c.state, c.said) for c in checks(w) if "source.tier" in c.said and c.about == "value"] == [(state, words)]
+
+
 def test_the_leads_of_a_batch_have_an_answer_each(tmp_path):
     w = rules.batch(tmp_path, ["hot", "warm", "hot", "cold"], "healthy")
     assert about(w, "only_when") == [(fit.FITS, "'Do it': due by its `only_when`, and n8n came to it (2 of 4 leads)"), (fit.FITS, "'Do it': not due by its `only_when`, and n8n did not do it (2 of 4 leads)")]

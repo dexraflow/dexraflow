@@ -138,11 +138,14 @@ def _near(name: str, names: Iterable[str]) -> str:
 
 
 # ------------------------------------------------------------ the values
-def _refs(policy: Policy) -> list[Ref]:
+def _refs(policy: Policy) -> dict[str, Ref]:
+    """Every value the policy takes from the run, once. One that is needed in one place is needed."""
     out = [policy.subject_ref, policy.correlation, *(f.ref for f in policy.fields), policy.owner and policy.owner.ref, *(policy.task.parts if policy.task else ())]
     for rule, first in ((policy.enrollment, "email"), (policy.message, "about")):
         out += [getattr(rule, first), *(r for _, r in rule.include)] if rule else []
-    return list(dict.fromkeys(r for r in (*out, *_conditions(policy)) if r and not r.fixed))
+    found = [r for r in out if r and not r.fixed]
+    needed = {r.text() for r in found if not r.may_be_empty}
+    return {r.text(): r for r in found if not r.may_be_empty or r.text() not in needed}
 
 
 def _conditions(policy: Policy) -> list[Ref]:
@@ -150,8 +153,8 @@ def _conditions(policy: Policy) -> list[Ref]:
 
 
 def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
-    conditions = _conditions(policy)
-    for ref in _refs(policy):
+    refs = _refs(policy)
+    for ref in (refs | {r.text(): refs.get(r.text(), r) for r in _conditions(policy)}).values():
         name, kinds, missing, renamed, empty, doubt = policy.sources[ref.source], [], [], [], 0, ""
         if name not in leads[0].known_steps:             # said already
             continue
@@ -181,7 +184,7 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
             yield Check(FITS, "value", f"{ref.text()} is there{of(len(kinds))}: {' or '.join(sorted(set(kinds)))}" + (f". It is empty{of(empty)}" if empty else ""))
         elif empty and ref.may_be_empty:
             yield Check(FITS, "value", f"{ref.text()} is empty in this run, and the policy leaves it out")
-        elif empty and ref not in conditions:            # `_due` says what an empty one means for a condition
+        elif empty and ref.text() in refs:               # `_due` says what an empty one means for a condition
             yield Check(NOT_CHECKED, "value", f"{ref.text()} is there, but empty in this run")
         elif not renamed and not empty:
             yield Check(NOT_CHECKED, "value", f"{ref.text()}: the step {name!r} did not finish in this run. Choose a run in which it did")

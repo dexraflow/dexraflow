@@ -30,6 +30,7 @@ from .approvals import Approvals
 from .auth import ADMIN, APPROVER, OPERATOR
 from .capabilities import HOSTED, LOCAL, account_of, for_others, permitted
 from .db import Connection, clock_ahead
+from .health import Ending
 from .jobs import APPLY, CHECK, CLOSE, DETECT, FAILED, FINISHED, INSPECT, PLAN, REVOKE, STOPPED, Jobs, Lease, me, next_jobs
 from .ledger import LEASE_LOST, LeaseLost, PostgresLedger
 from .store import Store, Stored
@@ -78,7 +79,7 @@ class Setup:
     engine: dict[str, Any] = field(default_factory=dict)       # more settings of the engine
     server: tuple[str, str] = ("", "")  # its number and environment. Only approvals that were signed for it count
     guard: Any = None                   # `restore.Guard`: is the database the right one, and not one that was put back?
-    ending: threading.Event = field(default_factory=threading.Event)       # this worker is to stop: after the lead it is at
+    ending: Ending = field(default_factory=Ending)       # this worker is to stop: after the lead it is at
     beat: Callable[[], None] = lambda: None        # called between two steps of the work, so that somebody can see when it hangs (`health.py`)
 
 

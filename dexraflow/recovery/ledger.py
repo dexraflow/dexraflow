@@ -27,7 +27,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
+from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, NOT_DUE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -55,7 +55,7 @@ def _writes(body: dict) -> list:
     the words stay: they say what was seen there, and `apply` refuses a plan that no longer matches them."""
     return [{k: v for k, v in body["policy"].items() if k != "path"}, {k: v for k, v in body["workflow"].items() if k != "status"}, body["record"], body["preconditions"], body.get("channel"), body.get("outreach"),
             [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]],
-            [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])]]
+            [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])], [a.get("only_when") for a in body["actions"]], body.get("not_due")]
 
 
 @dataclass
@@ -200,7 +200,7 @@ class Ledger:
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
                 return {"recovery": state}
             identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
-            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
+            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or (None if f.verification == NOT_DUE else was.get("failure_class")),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
             row = (f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str), f.key)

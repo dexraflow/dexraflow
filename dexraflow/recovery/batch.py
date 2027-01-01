@@ -16,12 +16,14 @@ from . import classify as c
 from . import ledger as L
 from .destinations import AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE
 from .engine import APPROVAL_EXPIRED, NOT_WAITING, WRONG_CODE, RecoveryEngine, Refused, to_look_at
-from .model import COMPLETE, CONFLICTED, NONE, RECOVERED, digest
+from .model import CONFLICTED, NONE, NOT_DUE, RECOVERED, SETTLED, digest
 from .policy import Policy
 from .reconcile import Reconciliation
 
 # What a lead is, after looking
 FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE = "complete", "recoverable", "invalid_data", "conflict", "unknown"
+LEFT_ALONE = "not_due"           # nothing of what the policy describes is for this lead
+DONE_WITH = (FINE, LEFT_ALONE)
 STATES = (FINE, TO_RECOVER, BAD_DATA, CONFLICT, UNSURE)
 FOR_ALL = (AUTH, PERMISSION, RATE_LIMITED, UNAVAILABLE)      # the next lead would meet the same
 IN_A_ROW = 3                    # this many leads that could not be done, one after the other, have one cause
@@ -31,10 +33,10 @@ PUT_OFF = "lead_put_off"
 
 def state_of(result: Reconciliation) -> str:
     if result.confirmed:
-        return FINE
+        return LEFT_ALONE if all(f.verification == NOT_DUE for f in result.findings) else FINE
     if any(f.recoverable for f in result.findings):
         return TO_RECOVER
-    left = [f for f in result.findings if f.verification != COMPLETE]
+    left = [f for f in result.findings if f.verification not in SETTLED]
     if any(f.verification == CONFLICTED for f in left):
         return CONFLICT
     return BAD_DATA if any(f.failure_class == c.INVALID_INPUT for f in left) else UNSURE
@@ -42,7 +44,7 @@ def state_of(result: Reconciliation) -> str:
 
 def counts(results: list[Reconciliation]) -> dict[str, int]:
     found = [state_of(r) for r in results]
-    return {s: found.count(s) for s in STATES}
+    return {**{s: found.count(s) for s in STATES}, **({LEFT_ALONE: n} if (n := found.count(LEFT_ALONE)) else {})}
 
 
 class Batches:
@@ -65,7 +67,7 @@ class Batches:
                 self.held.append(e)
             if plan:
                 plans.append(plan["id"])
-            elif state_of(r) != FINE:
+            elif state_of(r) not in DONE_WITH:
                 others.append({"lead": r.execution.position, "contact": r.object_id, "state": state_of(r), "why": why})
         if not plans:
             return None, False
@@ -73,6 +75,7 @@ class Batches:
         return self.ledger.add_batch({"execution": ex.id, "workflow": ex.workflow_id, "name": ex.workflow_name, "policy": policy.name, "leads": len(results),
                                       "counts": counts(results), "plans": plans, "others": others,
                                       "complete": [{"lead": r.execution.position, "contact": r.object_id} for r in results if state_of(r) == FINE],
+                                      **({"not_due": left} if (left := [{"lead": r.execution.position, "contact": r.object_id} for r in results if state_of(r) == LEFT_ALONE]) else {}),
                                       "refused_before_the_list": (ex.whole or ex).refused})
 
     def plans(self, batch: dict) -> list[dict]:

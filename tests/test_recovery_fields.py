@@ -397,7 +397,7 @@ def test_a_policy_and_a_plan_without_the_new_words_have_the_digest_they_had(tmp_
     w = World(tmp_path, example)
     w.ran(nodes=[*NODES[:5], step] if step else None)
     body = w.planned()["body"]
-    assert "left_out" not in body and (w.policy.digest[:16], digest({**body, "policy": {**body["policy"], "path": ""}})[:16]) == (policy, plan)
+    assert not {"left_out", "not_due"} & {*body} and not any("only_when" in a for a in body["actions"]) and (w.policy.digest[:16], digest({**body, "policy": {**body["policy"], "path": ""}})[:16]) == (policy, plan)
 
 
 # ---------------------------------------------------------------- what a person and a program see

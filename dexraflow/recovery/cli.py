@@ -23,9 +23,9 @@ from . import alerts
 from . import classify as c
 from . import ledger as L
 from . import policy as policies
-from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
+from .batch import BAD_DATA, CONFLICT, DONE_WITH, FINE, LEFT_ALONE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
 from .engine import NOT_KNOWN
-from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE, Execution, place
+from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, NOT_DUE, PLACE, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE, Execution, place
 from .reconcile import LABEL, MISSING
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 from .service import as_json as _as_json
@@ -207,7 +207,7 @@ def show_evidence(ex: Execution, as_json: bool, out: Out) -> int:
     return 0 if ex.readable else EXIT_UNSURE
 
 
-MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN)}
+MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN), NOT_DUE: ("not due", ui.GOOD)}
 
 
 def _found(result: Any, once: bool = False) -> list[str]:
@@ -216,14 +216,28 @@ def _found(result: Any, once: bool = False) -> list[str]:
     for f in result.findings[:1] if once else result.findings:
         word, tone = MARK[f.verification]
         rows.append(f"  {ui.status(word.upper(), tone)}  {'' if once else f.label + ': '}{text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
-        if f.failure_class and f.verification != COMPLETE:
+        if f.failure_class and f.verification not in SETTLED:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
+        if f.only_when and f.verification != COMPLETE:
+            rows.append(f"        {_rule(f.only_when)}")
+        if f.could_stop:
+            rows.append(f"        is this step only for some leads? Then say so in the policy, with `only_when` and `decided_at: {text(json.dumps(f.could_stop, ensure_ascii=False), 400)}`")
         rows += [f"        {_left(f.kind, x)}" for x in f.left_out]
         if f.wait_until:
             rows.append(f"        look again after {f.wait_until:%Y-%m-%d %H:%M} UTC")
         if f.recovery not in ("NONE", ""):
             rows.append(f"        recovery so far: {f.recovery.replace('_', ' ').lower()}")
     return rows
+
+
+def _rule(x: dict[str, Any]) -> str:
+    """The policy's `only_when` and the values it saw."""
+    return "only when " + " and ".join(f"{text(y['value'])} {text(y['rule'], 400)} (here: {shown(y['saw']) if y['saw'] else 'no value'})" for y in x["all"]) + f". Decided in n8n at {_and([repr(text(n)) for n in x['decided_at']])}."
+
+
+def _not_due(b: dict) -> list[tuple[str, str]]:
+    """What a plan leaves out because the policy's own rule says so: (the change, the sentence)."""
+    return [(LABEL[x["kind"]], _rule(x)) for x in b.get("not_due", [])]
 
 
 def _left(kind: str, x: dict[str, str]) -> str:
@@ -259,7 +273,7 @@ def _which(result: Any) -> str:
 
 def _code(results: list) -> int:
     states = {f.verification for r in results for f in r.findings}
-    return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {COMPLETE} or any(r.failed_elsewhere for r in results) else 0
+    return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {*SETTLED} or any(r.failed_elsewhere for r in results) else 0
 
 
 def _seen(kinds: Any) -> list[str]:
@@ -267,7 +281,7 @@ def _seen(kinds: Any) -> list[str]:
     return ["HubSpot", *(PLACE[k] for k in PLACE if k in kinds)]
 
 
-COUNTED = {FINE: "complete", TO_RECOVER: "can be recovered", BAD_DATA: "with invalid data", CONFLICT: "in conflict", UNSURE: "not known"}
+COUNTED = {FINE: "complete", TO_RECOVER: "can be recovered", BAD_DATA: "with invalid data", CONFLICT: "in conflict", UNSURE: "not known", LEFT_ALONE: "not due"}
 
 
 def _counted(found: dict[str, int]) -> str:
@@ -291,11 +305,11 @@ def _not_listed(refused: dict[str, int]) -> list[str]:
 def _batch_found(results: list, out: Out) -> None:
     ex, seen = results[0].execution, _seen([f.kind for r in results for f in r.findings])
     out(ui.verdict(f"n8n execution {text(ex.id)} ({ex.status}) handled {len(results)} leads: {_counted(counts(results))}.",
-                   ui.GOOD if counts(results)[FINE] == len(results) and not _refused(ex) else ui.WARN))
+                   ui.GOOD if all(state_of(r) in DONE_WITH for r in results) and not _refused(ex) else ui.WARN))
     for line in _not_listed(_refused(ex)):
         out(line)
     for r in results:
-        if any(f.verification != COMPLETE for f in r.findings):
+        if any(f.verification not in SETTLED for f in r.findings):
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
             whys = {f.reason for f in r.findings}           # one reason for all of it is said once
             out("\n".join(_found(r, once=len(whys) == 1 and not r.object_id)))
@@ -493,6 +507,7 @@ def proposal(p: dict) -> list[str]:
         cls = c.CLASSES[a["failure_class"]]
         out += ["", ui.heading(f"Change {i}: {a['label']}")]
         out += _change(a)
+        out += [f"  {'For this lead':<18} {_rule(a['only_when'])}"] if a.get("only_when") else []
         out += [f"  {'Why it is needed':<18} {text(a['explanation'], 600)}.", f"  {'What went wrong':<18} {cls.title}. {'; '.join(text(x, 400) for x in a['evidence'])}",
                 f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
     out += ["", ui.heading("Why this is considered safe")] + _safe(b)
@@ -503,6 +518,8 @@ def proposal(p: dict) -> list[str]:
         out += ["", ui.heading("Not fixed by this plan")] + [f"  {r['label']}: {text(r['why'], 260)}." for r in b["remaining"]]
         out += [f"  {label}: {why}" for label, why in left]
         out += _undone([(None, b["not_covered"], b.get("failed_elsewhere", []))])
+    if rules := _not_due(b):
+        out += ["", ui.heading("Not due for this lead, so not done")] + [f"  {label}: {why}" for label, why in rules]
     out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for a in b["actions"])]
     if p["approval"]:
         out += ["", f"Approved by {text(p['approval']['by'])} at {p['approval']['at'][:16]} UTC, valid until {p['approval']['expires_at'][:16]} UTC."]
@@ -585,10 +602,11 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
             out.append("  Its values were removed by `recovery purge`.")
             continue
         for a in b["actions"]:
-            out += _change(a)
+            out += _change(a) + ([f"    {_rule(a['only_when'])}"] if a.get("only_when") else [])
             out.append(f"    why: {text(a['explanation'], 600)}. {'; '.join(text(x, 400) for x in a['evidence'])}")
         out += [f"  not fixed: {r['label']}: {text(r['why'], 260)}" for r in b["remaining"]]
         out += [f"  not fixed: {label}: {why}" for label, why in _not_written(b)[:len(b.get("left_out", []))]]
+        out += [f"  not due: {label}: {why}" for label, why in _not_due(b)]
         out += [f"  Outcome: {text(p['result'], 300)}."] if p["result"] else []
         out += [f"  Written all the same: {_and(written[p['id']])}."] if (written or {}).get(p["id"]) else []
     if batch["others"]:
@@ -879,7 +897,7 @@ def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     for name, n in (("Operations seen", len(ops)), ("Verified complete", sum(o["verification"] == COMPLETE for o in ops)),
                     ("Verified incomplete", sum(o["verification"] == INCOMPLETE for o in ops)), ("Unknown or conflicting", sum(o["verification"] in (UNKNOWN, "CONFLICTED") for o in ops)),
                     ("Leads not told apart", sum(map(len, ledger.unclear().values()))), ("Plans proposed", len(plans)), ("Plans approved", done("approved")), ("Writes attempted", attempted),
-                    ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
+                    *([("Not due", n)] if (n := sum(o["verification"] == NOT_DUE for o in ops)) else []), ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
         out(f"  {name:<24} {n}")
     if waiting:
         out("\n" + ui.heading("Open plans"))
@@ -903,7 +921,7 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     row = lambda o: {"operation": o["key"], "what": o["kind"], "contact": o.get("object_id"), "execution": o.get("execution_id"),      # noqa: E731
                      "verification": o["verification"], "recovery": o["recovery"], "why": o["reason"]}
     repaired = [row(o) for o in ops if o["recovery"] == "RECOVERED"]
-    still = [row(o) for o in ops if o["verification"] not in (COMPLETE, "OUT_OF_SCOPE")]
+    still = [row(o) for o in ops if o["verification"] not in (*SETTLED, "OUT_OF_SCOPE")]
     defects: dict[tuple, int] = {}
     for o in ops:
         k = c.CLASSES.get(o.get("failure_class") or "")

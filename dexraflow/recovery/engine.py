@@ -19,10 +19,10 @@ from . import classify as c
 from . import ledger as L
 from . import policy as policies
 from .destinations import EXISTS, NOT_SENT, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
+from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, NOT_DUE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
+                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SETTLED, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
-from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _plain, expected_of, hold, marker, needed_fields, reconcile, subject_of, value_of
+from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _asked, _plain, expected_of, hold, marker, needed_fields, reconcile, subject_of, value_of
 from .items import Split, address_of, addresses, may_be_one, rerouted, split
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 from .together import Look
@@ -145,6 +145,11 @@ def not_said(e: DestinationError) -> DexraflowError:
 def _left_out(result: Reconciliation) -> list[dict[str, str]]:
     """What the policy does not write, of everything that is right or can be made right."""
     return [{"kind": f.kind, **x} for f in result.findings if f.recoverable or f.verification == COMPLETE for x in f.left_out]
+
+
+def _not_due(result: Reconciliation) -> list[dict[str, Any]]:
+    """What the policy's `only_when` leaves out for this lead, and by which values."""
+    return [{"kind": f.kind, **f.only_when} for f in result.findings if f.verification == NOT_DUE]
 
 
 class RecoveryEngine:
@@ -337,6 +342,8 @@ class RecoveryEngine:
         for f in result.findings:
             if f.kind in HELD:                  # those before it are decided by now
                 hold(result)
+            if f.verification == NOT_DUE and (self.ledger.operation(f.key) or {}).get("recovery") != RECOVERED and any(x["result"] != L.NOT_APPLIED for x in self.ledger.attempts(f.key)):
+                f.verification, f.reason, f.failure_class, f.human_required = UNKNOWN, f"{f.reason}. But an earlier write by Dexraflow may have done it. A person has to look", c.UNSUPPORTED, True
             if f.verification == INCOMPLETE and f.recoverable:
                 old = self._too_old(policy, execution, result.object_id, f.kind, approved)
                 stop = (UNKNOWN, old, c.UNSUPPORTED) if old else self._already_tried(f, policy, execution)
@@ -399,6 +406,8 @@ class RecoveryEngine:
         kinds = [k for k in policy.kinds() if k not in skip]
         steps = {k: execution.step(policy.step_for(k)) for k in kinds}
         kinds = [k for k in kinds if steps[k].name in execution.known_steps and not steps[k].batch]
+        if kinds and not (kinds := [k for k in kinds if not (x := _asked(k, policy, execution)) or x.answer is not False]):
+            return []
         if execution.same_contact:
             kinds = []
         todo = [k for k in kinds if (k in missing if missing is not None else steps[k].state != REPORTED_SUCCESS)]
@@ -772,7 +781,7 @@ class RecoveryEngine:
         actions = []
         for f in todo:
             cls = c.CLASSES[f.failure_class]
-            a: dict[str, Any] = {"key": f.key, "kind": f.kind, "label": f.label, "step": f.step, "expected": f.expected,
+            a: dict[str, Any] = {"key": f.key, **({"only_when": f.only_when} if f.only_when else {}), "kind": f.kind, "label": f.label, "step": f.step, "expected": f.expected,
                                  "changes": [vars(x) for x in f.changes], "failure_class": f.failure_class, "explanation": f.reason,
                                  "strategy": cls.strategy, "evidence": f.evidence, "side_effects": EFFECTS[f.kind][0], "reversible": EFFECTS[f.kind][1]}
             if f.kind == TASK:
@@ -786,11 +795,12 @@ class RecoveryEngine:
                          **({"item": ex.item, "lead": ex.position, "of": ex.of} if ex.item else {})},
             "record": {"destination": self.destination.name, "account": self.destination.account_id, "object": "contact", "id": result.object_id},
             "succeeded": [s.name for s in ex.steps.values() if s.state == REPORTED_SUCCESS] + [f"{f.label} (verified in {place(f.kind)})" for f in result.findings if f.verification == COMPLETE],
-            "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification != COMPLETE],
+            "remaining": [{"label": f.label, "state": f.verification, "why": f.reason} for f in result.findings if not f.recoverable and f.verification not in SETTLED],
             "not_covered": result.not_covered, "actions": actions, "preconditions": [list(p) for p in policy.preconditions],
             "approval_expiry_minutes": policy.approval_expiry_minutes,
             **({"failed_elsewhere": result.failed_elsewhere} if result.failed_elsewhere else {}),
             **({"left_out": left} if left else {}),          # approved too: when the plan is done, nobody comes back for these
+            **({"not_due": not_due} if (not_due := _not_due(result)) else {}),
             **({"refused_before_the_list": ex.refused} if ex.refused else {}),      # the one lead on the list: whoever decides has to know that there were others
         }
         if self.channel and policy.message and any(f.kind == MESSAGE for f in todo):
@@ -881,7 +891,7 @@ class RecoveryEngine:
             sent = any(x["plan"] == plan["id"] and x["result"] != L.NOT_APPLIED for x in self.ledger.attempts(a["key"]))
             op = self.ledger.operation(a["key"]) or {}
             there = op.get("recovery") == RECOVERED
-            right = there or noted.get(a["key"]) == "not_needed" or (op.get("recovery"), op.get("verification")) == (NONE, COMPLETE)
+            right = there or noted.get(a["key"]) == "not_needed" or op.get("recovery") == NONE and op.get("verification") in SETTLED
             out[a["key"]] = "recovered" if sent and there else "unresolved" if sent else "not_needed" if right else "not_attempted"
         return out
 
@@ -1055,6 +1065,8 @@ class RecoveryEngine:
         if f.verification == COMPLETE:
             theirs = next((x["field"] for x in action["changes"] if x["field"] in kept), None)
             return ("done", f.reason) if theirs is None else ("changed", f"{theirs}: {kept[theirs]}")
+        if f.verification == NOT_DUE:
+            return "unknown" if sent else "changed", f"it is not due any more: {f.reason}"
         before = fresh.findings[:fresh.findings.index(f)]
         if f.held and not sent and any(x.verification == CONFLICTED for x in before):
             return "changed", f.reason             # it waits for something that was clearly read, and that a person changed
@@ -1064,6 +1076,9 @@ class RecoveryEngine:
             return "changed", f.reason
         if f.expected != action["expected"] or [vars(x) for x in f.changes] != action["changes"]:
             return "changed", f"{place(f.kind)} or the source value is not what it was when the plan was made"
+        kinds = {x.kind for x in fresh.findings}
+        if not sent and (f.only_when != action.get("only_when", {}) or [x for x in plan["body"].get("not_due", []) if x["kind"] in kinds and x not in _not_due(fresh)]):
+            return "changed", "the values by which `only_when` in the policy decides are not what they were when the plan was made"
         seen = {x.kind for x in fresh.findings if x.recoverable or x.verification == COMPLETE}
         was, now = ({(x["kind"], x["field"], x["because"]) for x in rows if x["kind"] in seen} for rows in (plan["body"].get("left_out", []), _left_out(fresh)))
         if not sent and was != now:
@@ -1081,7 +1096,7 @@ class RecoveryEngine:
         ours = {x["field"] for a in plan["body"]["actions"] if a["kind"] == UPDATE for x in a["changes"]}
         now = self._reconcile(policy, execution, HELD[HELD.index(kind) + 1:] if kind in HELD else HELD, tuple(order[order.index(kind) + (not strict):]), kind if strict else "", ours)
         if strict and action["kind"] in HELD:       # what comes before it in the plan is done by now, and has to be there still
-            other = next((f for f in now.findings if f.key != action["key"] and f.verification != COMPLETE), None)
+            other = next((f for f in now.findings if f.key != action["key"] and f.verification not in SETTLED), None)
             if other:
                 return "changed" if other.verification == CONFLICTED else "unknown", f"this is not right any more: {other.label}. {other.reason}"
         return self._compare(action, plan, now, strict, sent=not strict)

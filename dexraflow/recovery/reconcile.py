@@ -10,13 +10,15 @@ import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
 
 from ..errors import mask
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
-from .model import (COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, MESSAGE, NOT_EXECUTED, OUT_OF_SCOPE, OWNER, REPORTED_SUCCESS, TASK, UNKNOWN, UPDATE,
+from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE,
                     Change, Execution, FieldState, Finding, Message, Snapshot, Step, at_path, operation_key, place)
-from .policy import Policy, Ref, ValueProblem, checked, normalize, same
+from .policy import Condition, Policy, Ref, ValueProblem, checked, normalize, same
 
 OWNER_FIELD = "hubspot_owner_id"
 OPTED_OUT = "hs_email_optout"            # HubSpot: "Unsubscribed from all email"
@@ -31,7 +33,7 @@ _EMAIL = re.compile(r"[^\s@/<>,;\"']+@[^\s@/<>,;\"']+\.[^\s@/<>,;\"'.]+")
 
 
 # Why a field is left out. The first two are about the source, the others about HubSpot.
-EMPTY, MISSING, CHANGED, FILLED = "empty", "missing", "changed", "filled"
+EMPTY, MISSING, CHANGED, FILLED, SEVERAL = "empty", "missing", "changed", "filled", "several"
 RENAMED = ". That is not the same as empty: the value can have another name now"
 
 
@@ -39,7 +41,7 @@ class Unresolved(Exception):
     def __init__(self, why: str, failure_class: str = c.INVALID_INPUT, gap: str = ""):
         super().__init__(why)
         self.why, self.failure_class = why, failure_class
-        self.gap = gap                       # EMPTY or MISSING: the step ended well, and has no value there
+        self.gap = gap                       # EMPTY or MISSING: the step ended well, and has no value there. SEVERAL: a list or an object that is not empty
 
 
 @dataclass
@@ -55,13 +57,13 @@ class Reconciliation:
 
     @property
     def confirmed(self) -> bool:
-        """Is all there that the policy describes, and did nothing else fail?"""
-        return bool(self.findings) and all(f.verification == COMPLETE for f in self.findings) and not self.failed_elsewhere
+        """Is all there that the policy asks for here, and did nothing else fail?"""
+        return bool(self.findings) and all(f.verification in SETTLED for f in self.findings) and not self.failed_elsewhere
 
     @property
     def why_open(self) -> str:
         """The first reason why it is not."""
-        return next((f.reason for f in self.findings if f.verification != COMPLETE), "") or \
+        return next((f.reason for f in self.findings if f.verification not in SETTLED), "") or \
             next((f"the step {x['step']!r}, which the policy does not cover, failed: {x['error']}" for x in self.failed_elsewhere), "")
 
 
@@ -95,7 +97,7 @@ def value_of(ref: Ref, policy: Policy, execution: Execution):
         else:
             raise Unresolved(f"{ref.text()} is not in the output of {name!r}", gap=MISSING if isinstance(here, dict) and i == len(ref.path) else "")
     if here is None or here == "" or isinstance(here, (dict, list)):
-        raise Unresolved(f"{ref.text()} is empty", gap=EMPTY) if here in (None, "") else Unresolved(f"{ref.text()} is not a single value")
+        raise Unresolved(f"{ref.text()} is empty", gap=EMPTY) if here in (None, "") else Unresolved(f"{ref.text()} is not a single value", gap=SEVERAL if here else "")
     if any(at_path(item, ref.path) not in (None, "", here) for item in execution.twins.get(name, ())):
         raise Unresolved(f"the step {name!r} has another value of {ref.text()} that can be this lead's too", c.UNSUPPORTED)
     return here
@@ -110,7 +112,7 @@ def _or_none(ref: Ref, policy: Policy, execution: Execution, field: str, left: l
             return value
         why, gap = f"{ref.text()} is empty", EMPTY
     except Unresolved as e:
-        if not ref.may_be_empty or not e.gap:
+        if not ref.may_be_empty or e.gap not in (EMPTY, MISSING):
             raise
         why, gap = e.why, e.gap
     name = policy.sources[ref.source]
@@ -197,6 +199,114 @@ def needed_fields(policy: Policy, one_of_many: bool = False) -> list[str]:
                               + [k for k, _ in policy.preconditions]))
 
 
+@dataclass
+class Asked:
+    """What the policy's `only_when` says about one step for this lead, next to what n8n's record shows."""
+    answer: bool | None                      # None: not known
+    why: str
+    seen: dict[str, Any]
+    failure_class: str = ""
+    conflict: bool = False                   # the policy says no, and n8n's record does not
+    lifts: bool = False                      # the step did not run because something failed before the steps that decide it, and the policy names every one of them
+    against: str = ""                        # a step the policy names that ran and handed on nothing towards it
+    unnamed: list[str] = field(default_factory=list)          # steps that could have kept the workflow from it and that the policy does not name
+
+
+def _letters(x: str) -> str:
+    return "".join(y for y in unicodedata.normalize("NFKC", x) if not y.isspace() and unicodedata.category(y) != "Cf").casefold()
+
+
+def _equals(value: Any, want: str | bool | Decimal) -> bool | None:
+    """Exactly the same, or clearly not. None for what n8n may take for the same: other capitals or spaces, 7 and "007", or another kind of value."""
+    if isinstance(want, bool) or isinstance(value, bool):
+        a, b = (str(x).lower() if isinstance(x, bool) else str(x) for x in (value, want))
+        return a == b if {a, b} <= {"true", "false"} else None
+    if isinstance(want, Decimal):
+        try:
+            return Decimal(normalize(value, "number")) == want
+        except ValueProblem:
+            return None
+    return True if str(value) == want else None if _letters(str(value)) == _letters(want) or same(value, want, "number") else False
+
+
+def _holds(cond: Condition, policy: Policy, execution: Execution) -> tuple[bool | None, str, str]:
+    """(does it hold, the value, why that is not known)"""
+    name = cond.ref.text()
+    try:
+        value = value_of(cond.ref, policy, execution)
+    except Unresolved as e:
+        source = policy.sources[cond.ref.source]
+        if cond.how == "filled" and e.gap == SEVERAL and all(at_path(item, cond.ref.path) for item in execution.twins.get(source, ())):
+            return cond.want[0] is True, "a list or an object", ""
+        if cond.how != "filled" or e.gap != EMPTY:
+            return None, "", e.why
+        if step := _failed_before(execution, source):
+            return None, "", f"{e.why}, and that can be because the step {step!r} before it failed or may have failed"
+        if any(at_path(item, cond.ref.path) not in (None, "") for item in execution.twins.get(source, ())):
+            return None, "", f"the step {source!r} has another value of {name} that can be this lead's too"
+        return not cond.want[0], "", ""
+    saw = str(value).lower() if isinstance(value, bool) else str(value)
+    if len(saw) > MAX_SHOWN or mask(saw) != saw:
+        return None, "", f"{name} is too long to review, or looks like a password or key"
+    if not saw.strip():
+        return None, saw, f"{name} has only spaces"
+    if cond.how == "filled":
+        return cond.want[0] is True, saw, ""
+    if cond.how in ("at_least", "at_most"):
+        try:
+            n = Decimal(normalize(value, "number"))
+        except ValueProblem as e:
+            return None, saw, f"{name} {e}"
+        return n >= cond.want[0] if cond.how == "at_least" else n <= cond.want[0], saw, ""
+    each = [_equals(value, want) for want in cond.want]
+    found = True if True in each else None if None in each else False
+    if found is None:
+        return None, saw, f"{name} is almost what the policy names, or another kind of value, so n8n can have taken it for the same or not"
+    return found != (cond.how == "is_not"), saw, ""
+
+
+def _ways(execution: Execution, step: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Of a step that did not run: every step that could have kept the workflow from it -> AWAY, OPEN or SHARED. The second one has only
+    those on the ways that were still open when the workflow failed, and is empty when there was none."""
+    back = [step]
+    for b in back:                              # it grows
+        back += [a for a, _ in dict(execution.feeds.get(b, ())).items() if a not in execution.steps and a not in back]
+    live: set[str] = set()
+    while more := {b for b in back if b not in live and any(says == GIVEN or says in (OPEN, PASSES) and (a in execution.steps or a in live) for a, says in execution.feeds.get(b, ()))}:
+        live |= more
+    every = {a: says for b in back for a, says in execution.feeds.get(b, ()) if says not in (GIVEN, PASSES)}
+    still = {a: says for b in back if step in live and b in live for a, says in execution.feeds.get(b, ()) if says == OPEN and (a in execution.steps or a in live)}
+    return every, still
+
+
+def _asked(kind: str, policy: Policy, execution: Execution) -> Asked | None:
+    """Was this step due for this lead? n8n's own decision, where there is one, is never overruled: when the two differ, that is said, and nothing is done."""
+    rule = policy.only_when_for(kind)
+    if not rule:
+        return None
+    step, rows = execution.step(policy.step_for(kind)), [(x, *_holds(x, policy, execution)) for x in rule.all]
+    seen = {"decided_at": list(rule.decided_at), "all": [{"value": x.ref.text(), "rule": x.text(), "saw": saw} for x, _, saw, _ in rows]}
+    if gone := [n for n in rule.decided_at if n not in execution.known_steps]:
+        return Asked(None, f"this version of the workflow has no step named {gone[0]!r}, which `only_when.decided_at` names", seen, c.UNSUPPORTED)
+    no = next((x for x, holds, _, _ in rows if holds is False), None)
+    if not no and (why := next((why for _, holds, _, why in rows if holds is None), "")):
+        return Asked(None, f"whether this was due for this lead is not known: {why}", seen, c.UNSUPPORTED)
+    every, still = _ways(execution, step.name)
+    if no:
+        says = f"the policy asks for this only when {no.ref.text()} {no.text()}, and it is not"
+        if any(step.name in e.steps for e in (execution, *execution.earlier)):
+            return Asked(None, f"{says}, but the workflow came to this step. So the rule of the policy and the one in n8n are not the same. A person has to look which one is right", seen, c.UNSUPPORTED, True)
+        if step.state != NOT_EXECUTED:
+            return Asked(None, f"{says}, but n8n has no reliable record of whether this step ran", seen, c.UNSUPPORTED, True)
+        if step.name in execution.due or not set(every) & set(rule.decided_at):
+            return Asked(None, f"{says}, but no step that `only_when.decided_at` names kept the workflow from it. So the rule of the policy and the one in n8n may not be the same", seen, c.UNSUPPORTED, True)
+        return Asked(False, f"{says}. The workflow did not do it either", seen)
+    unnamed = [n for n in still or every if n not in rule.decided_at]
+    against = next((n for n, says in every.items() if says == AWAY and n in rule.decided_at), "") if step.name not in execution.due else ""
+    lifts = bool(still) and not unnamed and not against and execution.status != "success" and not execution.rerouted and not execution.ended_by
+    return Asked(True, "", seen, lifts=lifts, against=against, unnamed=unnamed)
+
+
 def changed_since(fs: FieldState, execution: Execution) -> bool:
     return bool(fs.changed_at and execution.baseline and fs.changed_at >= execution.baseline - SKEW)
 
@@ -217,10 +327,13 @@ def _says(step: Step) -> str:
     return (e.message + (f" (HTTP {e.http_status})" if e.http_status else "")) if e else "n8n does not say why"
 
 
-def _not_done(execution: Execution, name: str) -> bool:
-    """It failed, nobody knows whether it worked, or it was wanted and never ran. Not when the workflow may have left it out on purpose."""
+def _not_done(execution: Execution, name: str, wanted: bool = False) -> bool:
+    """It failed, nobody knows whether it worked, or it was wanted and never ran. Not when the workflow may have left it out on purpose.
+    `wanted`: the policy's own rule says that the workflow would have gone on here."""
     if name in execution.steps:
         return execution.step(name).state in (FAILED, UNKNOWN)
+    if wanted and (_ways(execution, name)[1] or name in execution.due):
+        return True
     every = execution.whole if name in execution.once and execution.whole else execution           # for all leads together
     return name in every.due or name in every.likely
 
@@ -261,12 +374,12 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
     out.not_covered = [n for n in execution.known_steps if n not in covered and execution.step(n).state != REPORTED_SUCCESS] if execution.readable else []
     out.failed_elsewhere = [{"step": n, "error": why} for n in out.not_covered if n not in policy.accept_failures_of and (why := _failed(execution, n))]
 
-    def before(kind: str, crm: bool) -> list[str]:
-        return [n for n, x in execution.before.get(policy.step_for(kind), {}).items() if x == crm and n not in covered and n not in policy.accept_failures_of and _not_done(execution, n)]
+    asked: dict[str, Asked] = {}
+    no_need: dict[str, Finding] = {}            # what the policy's own rule decides without a look at the destination
 
-    for kind in HELD:
-        for n in before(kind, True)[:1] if kind in kinds else []:
-            out.unwritten[kind] = f"the step {n!r} before it " + {FAILED: "failed", NOT_EXECUTED: "never ran"}.get(execution.step(n).state, "may not have worked")
+    def before(kind: str, crm: bool) -> list[str]:
+        wanted = kind in asked and asked[kind].lifts
+        return [n for n, x in execution.before.get(policy.step_for(kind), {}).items() if x == crm and n not in covered and n not in policy.accept_failures_of and _not_done(execution, n, wanted)]
 
     def finding(kind: str, state: str, why: str, cls: str = "", **kw) -> Finding:
         step = execution.step(policy.step_for(kind))
@@ -274,6 +387,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         f = Finding(operation_key(destination.account_id, execution, policy.name, kind), kind, step.name, LABEL[kind], step.state, state, why,
                     cls, human_required=bool(known and known.human) and state != COMPLETE, **kw)
         f.recoverable = state == INCOMPLETE and bool(known and known.recoverable)
+        f.only_when = asked[kind].seen if kind in asked else {}
         if step.error:
             f.evidence.append(f"n8n: {step.name!r} failed: {_says(step)}")
         elif step.state == UNKNOWN and execution.whole and execution.whole.step(step.name).state == FAILED:
@@ -284,7 +398,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         return f
 
     def all_unknown(why: str, cls: str = c.UNSUPPORTED, state: str = UNKNOWN, detail: str = "", unread: bool = False) -> Reconciliation:
-        out.findings = [finding(k, state, why, cls, detail=detail, unread=unread) for k in kinds]
+        out.findings = [no_need.get(k) or finding(k, state, why, cls, detail=detail, unread=unread) for k in kinds]
         return out
 
     # 1. Is this evidence something to build on?
@@ -298,6 +412,19 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
         return all_unknown("the workflow is not the version this policy was written for", state=OUT_OF_SCOPE)
     if execution.started_at is None:
         return all_unknown("n8n does not say when the execution started, so later changes cannot be recognised")
+
+    # For whom is each step done at all? That needs no look at the contact, which a lead that is left out may not even have.
+    asked.update({k: x for k in kinds if (x := _asked(k, policy, execution))})
+    for kind, x in asked.items():
+        step = execution.step(policy.step_for(kind))
+        if x.answer is False and step.name in execution.known_steps and not step.batch:
+            no_need[kind] = finding(kind, NOT_DUE, x.why)
+    for kind in HELD:
+        for n in before(kind, True)[:1] if kind in kinds else []:
+            out.unwritten[kind] = f"the step {n!r} before it " + {FAILED: "failed", NOT_EXECUTED: "never ran"}.get(execution.step(n).state, "may not have worked")
+    if kinds and len(no_need) == len(kinds):
+        out.findings = [no_need[k] for k in kinds]
+        return out
 
     # 2. Which record is it about?
     try:
@@ -338,6 +465,10 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             why = f"the step {step.name!r} ran {step.runs} times, for one lead again or for several. A person has to look" if again else f"the step {step.name!r} handled several items. A partly finished batch needs a person" + (". The policy takes one lead in each execution (`max_batch_size: 1`)" if policy.max_batch_size == 1 else "")
             out.findings.append(finding(kind, UNKNOWN, why, c.UNSUPPORTED))
             continue
+        if kind in no_need:
+            out.findings.append(no_need[kind])
+            continue
+        rule = asked.get(kind)
         left: list[dict[str, str]] = []
         try:
             expected = expected_of(kind, policy, execution, left)
@@ -361,8 +492,10 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             unread = True
             state, why, cls2, changes, detail = UNKNOWN, f"{place(kind)} could not be read: {e}", READ_CLASS.get(e.kind, c.TRANSIENT), [], e.detail
         cls = cls2 or ("" if state == COMPLETE else cls)
+        if rule and rule.answer is None and not unread and (state != COMPLETE or rule.conflict):
+            state, why, cls, changes = UNKNOWN, rule.why, rule.failure_class, []
         f = finding(kind, state, why, cls, expected=expected, changes=changes if state == INCOMPLETE else [], detail=detail, unread=unread, left_out=[x for x in left if state in (COMPLETE, INCOMPLETE) or x["because"] in (EMPTY, MISSING)])
-        f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous
+        f.human_required |= kind in CREATES and state == UNKNOWN and ambiguous or bool(rule and rule.conflict)
         if state == INCOMPLETE:
             wrong = [k for k, v in policy.preconditions if snapshot.fields[k].value != v]
             settled = (step.ended_at or execution.stopped_at or execution.started_at) + timedelta(minutes=policy.settle_minutes)
@@ -383,12 +516,24 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.evidence.append(f"please check: the workflow has another way after a failure, and went there, or may have: {', '.join(repr(n) for n, _ in handled[:3])}")
             together = (step.name in execution.once and step.state in (NOT_EXECUTED, UNKNOWN)       # also when it ran: n8n does not show for whom
                         or kind in CREATES and step.name in execution.common - execution.own)   # one message for several leads was refused
-            if together or step.name not in execution.steps and step.name not in execution.due and not maybe:
+            if rule and rule.lifts and not together:
+                f.evidence.append(f"please check: the workflow failed before {_or(rule.seen['decided_at'])} could decide about this step. Only `only_when` in the policy says that it was due")
+            elif rule and rule.against and not together:
+                f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
+                f.reason = (f"{place(kind)} shows it is missing, and by `only_when` in the policy it was due, but {rule.against!r} ran and handed on nothing towards it. "
+                            "So the rule of the policy and the one in n8n are not the same. A person has to look which one is right")
+            if f.verification == UNKNOWN:
+                pass
+            elif together or step.name not in execution.steps and step.name not in execution.due and not maybe and not (rule and rule.lifts):
                 who = execution.blocked.get(step.name) or execution.likely.get(step.name)
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
                 f.reason = f"{place(kind)} shows it is missing, but the workflow does this step once for all leads together, not for each" if together else f"{place(kind)} shows it is missing, but the workflow may have skipped this step on purpose: " + (
                     f"it is a retry, and what comes after the step {execution.rerouted!r} was changed after it ran" if execution.rerouted else
                     f"{who!r} ended the execution, and may have been meant to" if who and who == execution.ended_by else f"{who!r} comes before it, and can hand on nothing or go another way" if who else "nothing that failed leads straight to it")
+                if not rule and not together and not execution.rerouted and not execution.ended_by:
+                    f.could_stop = list(dict.fromkeys(x for ways in reversed(_ways(execution, step.name)) for x in ways))
+                if rule and rule.unnamed and not together:
+                    f.reason += f". `only_when.decided_at` does not name {_or(rule.unnamed)}"
             elif said:
                 f.verification, f.recoverable, f.human_required, f.changes, f.failure_class = UNKNOWN, False, True, [], c.UNSUPPORTED
                 f.reason = f"n8n's record says that another step, {said!r}, did it, and {place(kind)} does not show it now. Someone may have removed it"
@@ -459,7 +604,7 @@ def _said(kind: str, step: str, expected: dict[str, str], covered: set[str], exe
 def hold(out: Reconciliation) -> None:
     """The lead is written to, and people are told, only when everything before that is right, or the same plan puts it right first."""
     for i, f in enumerate(out.findings):
-        other = next((x for x in out.findings[:i] if x.verification != COMPLETE and not x.recoverable), None)
+        other = next((x for x in out.findings[:i] if x.verification not in SETTLED and not x.recoverable), None)
         not_yet = "nobody is told yet" if f.kind == MESSAGE else "the lead is not added yet"
         if f.kind in HELD and f.recoverable and (why := out.unwritten.get(f.kind)):
             f.verification, f.reason, f.failure_class = UNKNOWN, f"{not_yet}, because {why}, and the policy does not cover it. Look at it first. If it does not matter, name it in `workflow.accept_failures_of`", c.UNSUPPORTED
@@ -474,7 +619,7 @@ def _task_owner(out: Reconciliation, destination: Destination) -> None:
     task = next((f for f in out.findings if f.kind == TASK and f.recoverable), None)
     if not task:
         return
-    rule = next((f for f in out.findings if f.kind == OWNER), None)
+    rule = next((f for f in out.findings if f.kind == OWNER and f.verification != NOT_DUE), None)
     known = rule and (rule.recoverable or rule.verification == COMPLETE)
     who, why, cls = rule.expected.get(OWNER_FIELD) if rule and known else out.owner_id, "", c.INVALID_INPUT
     if rule and not known and not who:

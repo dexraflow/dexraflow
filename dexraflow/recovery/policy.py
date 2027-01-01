@@ -27,6 +27,7 @@ SUBJECT_KEYS = ("hubspot_contact_id", "email", "contact_property")
 MODES = ("approval_required", "read_only")
 LEAVE_OUT, KEEP_THEIRS = "leave_out", "keep_theirs"
 TYPES = ("string", "number", "boolean")
+HOW = {"is": "is", "is_not": "is not", "one_of": "is one of", "at_least": "is at least", "at_most": "is at most", "filled": "is"}       # what `only_when` can ask -> in words
 CHANNEL = re.compile(r"[CG][A-Z0-9]{7,20}")          # a Slack channel's id. Not a name, a person or a direct message
 LABEL = re.compile(r"[^\W_][\w ./-]{0,39}")
 CAMPAIGN = re.compile(r"cam_[A-Za-z0-9]{6,40}")      # a lemlist campaign's id, not its name
@@ -75,10 +76,31 @@ class FieldRule:
 
 
 @dataclass(frozen=True)
+class Condition:
+    """One line of `only_when`: a value of the lead, and what it has to be."""
+    ref: Ref
+    how: str                                  # one of HOW
+    want: tuple[str | bool | Decimal, ...]    # several only for `one_of`
+
+    def text(self) -> str:
+        if self.how == "filled":
+            return "is filled" if self.want[0] else "is empty"
+        return f"{HOW[self.how]} " + ", ".join(str(x).lower() if isinstance(x, bool) else format(x, "f") if isinstance(x, Decimal) else x for x in self.want)
+
+
+@dataclass(frozen=True)
+class OnlyWhen:
+    """The team's own rule for a step that is done only for some leads."""
+    decided_at: tuple[str, ...]               # the steps of the workflow that decide it
+    all: tuple[Condition, ...]                # each has to hold
+
+
+@dataclass(frozen=True)
 class OwnerRule:
     step: str
     ref: Ref                                  # the owner id itself, or the value to route by
     routes: tuple[tuple[str, str], ...] = ()  # value -> owner id; empty when ref is the owner id
+    only_when: OnlyWhen | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +108,7 @@ class TaskRule:
     step: str
     subject: str
     body: str = ""
+    only_when: OnlyWhen | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +118,7 @@ class MessageRule:
     text: str                                 # fixed words, the first line of the message
     about: Ref                                # what tells which lead a message is about
     include: tuple[tuple[str, Ref], ...] = () # label -> value, one line each
+    only_when: OnlyWhen | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +127,7 @@ class EnrollmentRule:
     campaign: str
     email: Ref
     include: tuple[tuple[str, Ref], ...] = () # the campaign's variable -> value
+    only_when: OnlyWhen | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +161,7 @@ class Policy:
     check_successful: bool = False             # look also at executions that n8n calls successful: did they do what `outcome` says?
     max_batch_size: int = 1                   # how many leads one execution may have. 1: an execution with several is left to a person
     accept_failures_of: tuple[str, ...] = ()  # steps outside of `outcome` that may fail without anybody having to look, and without holding anything back
+    only_when: OnlyWhen | None = None         # for `fields`. The others have their own
 
     def kinds(self) -> list[str]:
         """In the order they are done. People are told last, when the record is right."""
@@ -144,6 +170,10 @@ class Policy:
     def step_for(self, kind: str) -> str:
         return {UPDATE: self.update_step, OWNER: self.owner and self.owner.step, TASK: self.task and self.task.step,
                 ENROLL: self.enrollment and self.enrollment.step, MESSAGE: self.message and self.message.step}[kind] or ""
+
+    def only_when_for(self, kind: str) -> OnlyWhen | None:
+        rule = {UPDATE: self, OWNER: self.owner, TASK: self.task, ENROLL: self.enrollment, MESSAGE: self.message}[kind]
+        return rule.only_when if rule else None
 
 
 # ---------------------------------------------------------------- reading
@@ -178,6 +208,11 @@ def _lines(node: Any, prefix: str = "") -> dict[str, int]:
             name = f"{prefix}{key.value}"
             out[name] = key.start_mark.line + 1
             out.update(_lines(value, name + "."))
+    elif isinstance(node, yaml.SequenceNode):
+        for i, value in enumerate(node.value, 1):
+            if isinstance(value, yaml.MappingNode):
+                out[f"{prefix}{i}"] = value.start_mark.line + 1
+                out.update(_lines(value, f"{prefix}{i}."))
     return out
 
 
@@ -270,8 +305,8 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         lines = _lines(yaml.compose(text, Loader=yaml.SafeLoader))
         data = yaml.load(text, Loader=_Loader)      # noqa: S506 - a SafeLoader that also refuses double keys
     except (yaml.YAMLError, TypeError, ValueError) as e:
-        mark = getattr(e, "problem_mark", None)
-        return None, [Problem(mark.line + 1 if mark else None, "", f"the file cannot be read ({getattr(e, 'problem', None) or 'not valid YAML'})")]
+        mark, why = getattr(e, "problem_mark", None), getattr(e, "problem", None) or "not valid YAML"
+        return None, [Problem(mark.line + 1 if mark else None, "", f"the file cannot be read ({why})" + (". Put the name in quotes" if "got '?'" in why else ""))]
     if not isinstance(data, dict):
         return None, [Problem(1, "", "the file must be a list of `name: value` settings")]
 
@@ -377,6 +412,72 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             return str(v).strip()
         return ""
 
+    def names(where: str, v: Any, known: tuple[str, ...] | None) -> list[str]:
+        if v is None:
+            return []
+        if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+            bad(where, "must be a list of names")
+            return []
+        for x in v:
+            if known is not None and x not in known:
+                bad(where, f"`{x}` is not an action that exists. Available: {', '.join(known)}")
+        if len(set(v)) != len(v):
+            bad(where, "names the same thing twice")
+        return v
+
+    def wanted_value(where: str, v: Any, how: str) -> str | bool | Decimal | None:
+        """What a value is compared with. YAML reads 007 as 7 and yes as true: `_holds` then never takes another kind of value for a no."""
+        number = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if how == "filled":
+            if isinstance(v, bool):
+                return v
+            bad(where, "must be true or false")
+        elif number and Decimal(str(v)).is_finite():
+            return Decimal(str(v))
+        elif how in ("at_least", "at_most"):
+            bad(where, f"must be a number, not {v!r}")
+        elif isinstance(v, bool):
+            return v
+        elif not isinstance(v, str) or not v.strip():
+            bad(where, f"must be text in quotes, a number, true or false, not {v!r}" + (". For an empty value use `filled: false`" if v in (None, "") else ""))
+        elif "{{" in v or "{%" in v:
+            bad(where, "must be a fixed value: templates and expressions are not supported")
+        elif v != v.strip() or len(v) > MAX_WORDS:
+            bad(where, f"must be at most {MAX_WORDS} characters, without spaces at its start or end")
+        else:
+            return v
+        return None
+
+    def only_when(where: str, of: dict) -> OnlyWhen | None:
+        """For whom the step is done. Not a formula: a list of plain comparisons, and every one has to hold."""
+        if "only_when" not in of:
+            return None
+        where += ".only_when"
+        w = section(where, ("decided_at", "all"), ("decided_at", "all"), of["only_when"])
+        at = [x.strip() for x in names(f"{where}.decided_at", w.get("decided_at"), None)]
+        if not all(at):
+            bad(f"{where}.decided_at", "has an empty name")
+        if str(of.get("step") or "").strip() in at:
+            bad(f"{where}.decided_at", "names the step itself. Name the steps before it that decide whether it runs")
+        rows, conditions = w.get("all"), []
+        if rows and (not isinstance(rows, list) or len(rows) > MAX_LINES):
+            bad(f"{where}.all", f"must be a list of at most {MAX_LINES} lines, such as - {{value: source.score, at_least: 80}}")
+            rows = []
+        for i, row in enumerate(rows or (), 1):
+            line = f"{where}.all.{i}"
+            x = section(line, ("value", *HOW), ("value",), row)
+            how = [k for k in HOW if k in x]
+            if len(how) != 1:
+                bad(line, f"needs exactly one of {', '.join(HOW)}" + (". Write a second line for the second one" if how else ""))
+                continue
+            v = x[how[0]]
+            if how[0] == "one_of" and (not isinstance(v, list) or not v):
+                bad(f"{line}.one_of", "must be a list of the values that count")
+                continue
+            want = [wanted_value(f"{line}.{how[0]}", y, how[0]) for y in (v if how[0] == "one_of" else [v])]
+            conditions.append(Condition(ref(f"{line}.value", x["value"]) if x.get("value") else Ref("", ("",)), how[0], tuple(y for y in want if y is not None)))
+        return OnlyWhen(tuple(at), tuple(conditions))
+
     sub = section("subject", ("key", "from", "property", "correlation"), ("key", "from"), top.get("subject") or {})
     if sub.get("key") and sub["key"] not in SUBJECT_KEYS:
         bad("subject.key", f"must be one of {', '.join(SUBJECT_KEYS)}")
@@ -389,7 +490,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     subject_ref = ref("subject.from", sub.get("from")) if sub.get("from") else Ref("", ("",))
     correlation = ref("subject.correlation", sub["correlation"]) if sub.get("correlation") else None
 
-    o = section("outcome", ("destination", "object", "step", "required_fields", "owner", "task", "enrollment", "message"), ("destination", "object"),
+    o = section("outcome", ("destination", "object", "step", "only_when", "required_fields", "owner", "task", "enrollment", "message"), ("destination", "object"),
                 top.get("outcome") or {})
     if o.get("destination") and o["destination"] != "hubspot":
         bad("outcome.destination", f"`{o['destination']}` is not supported. Only hubspot is")
@@ -447,10 +548,13 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         bad("outcome.step", "is required with `required_fields`: the n8n node that should have written them")
     if o.get("step") and not rf:
         bad("outcome.step", "is only used with `required_fields`")
+    if "only_when" in o and not rf:
+        bad("outcome.only_when", "is only used with `required_fields`. An owner, a task, an enrollment and a message each have their own")
+    fields_when = only_when("outcome", o)
 
     owner = None
     if o.get("owner") is not None:
-        w = section("outcome.owner", ("step", "expected_from", "route_by", "routes"), ("step",), o["owner"])
+        w = section("outcome.owner", ("step", "only_when", "expected_from", "route_by", "routes"), ("step",), o["owner"])
         if bool(w.get("expected_from")) == bool(w.get("route_by")):
             bad("outcome.owner", "needs either `expected_from` (the owner id) or `route_by` with `routes`, not both")
         routes: list[tuple[str, str]] = []
@@ -463,15 +567,15 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
             bad("outcome.owner.routes", "is only used with `route_by`")
         src = w.get("expected_from") or w.get("route_by")
         if src and w.get("step"):
-            owner = OwnerRule(words("outcome.owner.step", w["step"]), ref("outcome.owner.route_by" if routes else "outcome.owner.expected_from", src), tuple(routes))
+            owner = OwnerRule(words("outcome.owner.step", w["step"]), ref("outcome.owner.route_by" if routes else "outcome.owner.expected_from", src), tuple(routes), only_when("outcome.owner", w))
 
     task = None
     if o.get("task") is not None:
-        t = section("outcome.task", ("step", "subject", "body"), ("step", "subject"), o["task"])
+        t = section("outcome.task", ("step", "only_when", "subject", "body"), ("step", "subject"), o["task"])
         if t.get("step") and t.get("subject"):
             if "{{" in str(t["subject"]) + str(t.get("body", "")):
                 bad("outcome.task.subject", "must be fixed text: templates and expressions are not supported")
-            task = TaskRule(words("outcome.task.step", t["step"]), words("outcome.task.subject", t["subject"]), str(t.get("body") or ""))
+            task = TaskRule(words("outcome.task.step", t["step"]), words("outcome.task.subject", t["subject"]), str(t.get("body") or ""), only_when("outcome.task", t))
 
     def included(where: str, v: Any, name: re.Pattern, what: str) -> list[tuple[str, Ref]]:
         if v is not None and (not isinstance(v, dict) or len(v) > MAX_LINES):
@@ -501,7 +605,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
 
     enrollment = None
     if o.get("enrollment") is not None:
-        e = section("outcome.enrollment", ("destination", "step", "campaign", "email", "include"), ("destination", "step", "campaign", "email"), o["enrollment"])
+        e = section("outcome.enrollment", ("destination", "step", "only_when", "campaign", "email", "include"), ("destination", "step", "campaign", "email"), o["enrollment"])
         if e.get("destination") not in (None, "", "lemlist"):
             bad("outcome.enrollment.destination", f"`{e['destination']}` is not supported. Only lemlist is")
         if e.get("campaign") not in (None, "") and not CAMPAIGN.fullmatch(str(e["campaign"])):
@@ -513,11 +617,11 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         if e.get("step") and str(e["step"]).strip() in steps("owner", "task"):
             bad("outcome.enrollment.step", "is a step that writes to HubSpot. Name the n8n node that adds the lead to the campaign")
         if e.get("step") and e.get("email"):
-            enrollment = EnrollmentRule(words("outcome.enrollment.step", e["step"]), str(e.get("campaign") or ""), ref("outcome.enrollment.email", e["email"]), tuple(values))
+            enrollment = EnrollmentRule(words("outcome.enrollment.step", e["step"]), str(e.get("campaign") or ""), ref("outcome.enrollment.email", e["email"]), tuple(values), only_when("outcome.enrollment", e))
 
     message, own_line = None, []
     if o.get("message") is not None:
-        m = section("outcome.message", ("destination", "step", "channel", "text", "about", "include"), ("destination", "step", "channel", "text", "about"), o["message"])
+        m = section("outcome.message", ("destination", "step", "only_when", "channel", "text", "about", "include"), ("destination", "step", "channel", "text", "about"), o["message"])
         if m.get("destination") not in (None, "", "slack"):
             bad("outcome.message.destination", f"`{m['destination']}` is not supported. Only slack is")
         if m.get("channel") not in (None, "") and not CHANNEL.fullmatch(str(m["channel"])):
@@ -535,7 +639,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
         if m.get("step") and str(m["step"]).strip() in steps("owner", "task", "enrollment"):
             bad("outcome.message.step", "is a step that writes to HubSpot or lemlist. Name the n8n node that sends the Slack message")
         if m.get("step") and m.get("about"):
-            message = MessageRule(words("outcome.message.step", m["step"]), str(m.get("channel") or ""), say, ref("outcome.message.about", m["about"]), tuple(rows))
+            message = MessageRule(words("outcome.message.step", m["step"]), str(m.get("channel") or ""), say, ref("outcome.message.about", m["about"]), tuple(rows), only_when("outcome.message", m))
         own_line = [k for k, _ in rows if k.strip(" _").casefold() == "lead"]
     if not (rf or o.get("owner") or o.get("task") or o.get("enrollment") or o.get("message")) and o:
         bad("outcome", "names nothing to recover: add `required_fields`, `owner`, `task`, `enrollment` or `message`")
@@ -554,19 +658,6 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
                              "approval_expiry_minutes", "settle_minutes", "on_conflict", "on_unknown", "verification_required",
                              "correct_mapping"),
                 ("allowed_actions", "approval_expiry_minutes", "max_attempts"), top.get("recovery") or {})
-
-    def names(where: str, v: Any, known: tuple[str, ...] | None) -> list[str]:
-        if v is None:
-            return []
-        if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
-            bad(where, "must be a list of names")
-            return []
-        for x in v:
-            if known is not None and x not in known:
-                bad(where, f"`{x}` is not an action that exists. Available: {', '.join(known)}")
-        if len(set(v)) != len(v):
-            bad(where, "names the same thing twice")
-        return v
 
     accepted = [x.strip() for x in names("workflow.accept_failures_of", wf.get("accept_failures_of"), None)]
     for x in sorted(steps("owner", "task", "enrollment", "message") & set(accepted)):
@@ -610,7 +701,7 @@ def _checked(text: str, path: str, out: list[Problem]) -> tuple[Policy | None, l
     return Policy(name, version, mode, wf["connector"], workflow_id, str(wf["fingerprint"]) if wf.get("fingerprint") else None, sources,
                   sub["key"], subject_ref, str(sub.get("property") or ""), correlation, str(o["step"]).strip() if fields else None,
                   tuple(fields), owner, task, tuple(pre), tuple(allowed), tuple(allowed_fields), max_attempts, expiry, settle, fix,
-                  digest(data), path, message, enrollment, also, max_batch, tuple(accepted)), []
+                  digest(data), path, message, enrollment, also, max_batch, tuple(accepted), fields_when), []
 
 
 # ---------------------------------------------------------------- values

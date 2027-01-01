@@ -28,7 +28,7 @@ import requests
 from .. import http
 from ..errors import DexraflowError, hide, mask
 from .classify import CRASHED
-from .model import CREATES, ENROLL, FAILED, MESSAGE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, Step, StepError, digest, when
+from .model import AWAY, CREATES, ENROLL, FAILED, GIVEN, MESSAGE, OPEN, PASSES, REPORTED_SUCCESS, SHARED, TASK, UNKNOWN, Execution, Step, StepError, digest, when
 from .sources import EvidenceSource, EvidenceUnavailable, Listing
 
 PAGE = 100              # n8n allows up to 250
@@ -609,6 +609,31 @@ def _loops(node: dict, output: int, else_: int) -> int:
     return 0 if output == (1 if (node.get("typeVersion") or 3) >= 3 else 0) else else_
 
 
+def _hands_on(node: dict, outputs: list[list[str]], output: int, one: bool) -> int:
+    """Of a node that did not run, or did not end well: would it have handed on an item there? 0: for sure, 1: unless a request returned nothing, 2: it can choose not to."""
+    if one and node.get("alwaysOutputData"):
+        node = {**node, "alwaysOutputData": False}
+    if node.get("disabled"):                    # n8n hands everything straight through, on the first output
+        return 0
+    likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
+    return _loops(node, output, likely) if one else likely
+
+
+def _feeds(workflow: dict, runs: dict, steps: dict[str, Step], one: bool, joins: Collection[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """See `Execution.feeds`. Unlike `_due` it keeps every step that could choose, not one of them, and it looks at successful executions too."""
+    nodes = {str(n.get("name")): n for n in workflow.get("nodes") or [] if isinstance(n, dict)}
+    out: dict[str, list[tuple[str, str]]] = {}
+    for name, outputs in _links(workflow).items():
+        node = nodes.get(name, {})
+        for i, nexts in enumerate(outputs[:1] if node.get("disabled") else outputs):
+            gave = _gave(runs, name, i)
+            says = (GIVEN if gave else AWAY) if gave is not None else OPEN if _hands_on(node, outputs, i, one) else PASSES
+            for after in nexts:
+                if after not in steps:
+                    out.setdefault(after, []).append((name, SHARED if (name, after) in joins else says))
+    return out
+
+
 def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: bool = False,
          joins: Collection[tuple[str, str]] = ()) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """The nodes that did not run although the workflow was on its way to them when it stopped.
@@ -636,16 +661,9 @@ def _due(workflow: dict, runs: dict, steps: dict[str, Step], status: str, one: b
         while queue:
             name, culprit = queue.pop()
             node, outputs = nodes.get(name, {}), links.get(name) or []
-            if one and node.get("alwaysOutputData"):
-                node = {**node, "alwaysOutputData": False}
-            if node.get("disabled"):                    # n8n hands everything straight through, on the first output
-                outputs = outputs[:1]
-                likely = 0
-            else:
-                likely = 2 if any(outputs[1:]) else 0 if _passes_on(node) else 1 if _fetches(node) and node.get("onError") != "continueErrorOutput" else 2
-            for i, nexts in enumerate(outputs):
+            for i, nexts in enumerate(outputs[:1] if node.get("disabled") else outputs):
                 gave = _gave(runs, name, i)
-                now = max(rank, (_loops(node, i, likely) if one else likely) if gave is None else 0 if gave else 2)
+                now = max(rank, _hands_on(node, outputs, i, one) if gave is None else 0 if gave else 2)
                 for after in nexts:
                     if (name, after) not in joins and after not in steps and (after not in found or now < found[after][0]):
                         found[after] = now, name if now > rank else culprit
@@ -693,6 +711,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
     if isinstance(runs, dict):
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
         ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one, joins)
+        ex.feeds = _feeds(workflow, runs, ex.steps, one, joins)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
         ex.several = _several(workflow, runs, one)
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})

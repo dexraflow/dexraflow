@@ -15,7 +15,9 @@ NOT_EXECUTED, REPORTED_SUCCESS, FAILED, UNKNOWN = "NOT_EXECUTED", "EXECUTION_REP
 EXECUTION_STATES = (NOT_EXECUTED, REPORTED_SUCCESS, FAILED, UNKNOWN)
 # What the destination shows. A reported success is never a verified completion.
 COMPLETE, INCOMPLETE, CONFLICTED, OUT_OF_SCOPE = "VERIFIED_COMPLETE", "VERIFIED_INCOMPLETE", "CONFLICTED", "OUT_OF_SCOPE"
-VERIFICATION_STATES = (COMPLETE, INCOMPLETE, CONFLICTED, UNKNOWN, OUT_OF_SCOPE)
+NOT_DUE = "NOT_DUE"                  # the policy's `only_when` says no for this lead, and the step did not run
+VERIFICATION_STATES = (COMPLETE, INCOMPLETE, CONFLICTED, UNKNOWN, OUT_OF_SCOPE, NOT_DUE)
+SETTLED = (COMPLETE, NOT_DUE)        # nothing is left to do, and nobody has to look
 # What Dexraflow did about it
 NONE, AWAITING, APPROVED, RECOVERING = "NONE", "AWAITING_APPROVAL", "APPROVED", "RECOVERING"
 RECOVERED, RECOVERY_FAILED, REJECTED = "RECOVERED", "RECOVERY_FAILED", "REJECTED"
@@ -31,6 +33,11 @@ HELD = (ENROLL, MESSAGE)             # these reach people, so they wait until ev
 PLACE = {ENROLL: "lemlist", MESSAGE: "Slack"}           # where the outcome of an action is seen. HubSpot for all the others
 
 LOOK_AT = {"HubSpot": "the contact in HubSpot", "lemlist": "the campaign in lemlist", "Slack": "the channel in Slack"}
+
+
+# What a step that leads to one that did not run says about it: it handed something on to it, it handed on nothing that way, it
+# did not get so far but always hands on, or it did not and could hand on nothing. Or it was one item for several leads.
+GIVEN, AWAY, PASSES, OPEN, SHARED = "given", "away", "passes", "open", "shared"
 
 
 def place(kind: str) -> str:
@@ -141,6 +148,7 @@ class Execution:
     due: set[str] = field(default_factory=set)                # steps that did not run only because an earlier one failed
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
+    feeds: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)        # step that did not run -> each step that leads straight to it, and what that says: GIVEN and so on
     rerouted: str = ""                   # a step that ran before a retry, and whose results would go another way in the workflow of today: see `items.rerouted`
     cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
@@ -279,6 +287,8 @@ class Finding:
     detail: str = ""                     # the destination's own words about a failed read: shown, never stored
     unread: bool = False                 # it could not be looked at now, so more can be known later
     held: bool = False                   # it could be done, but waits for an earlier one that is not settled
+    only_when: dict[str, Any] = field(default_factory=dict)                  # the policy's `only_when` and what it saw: {decided_at, all: [{value, rule, saw}]}
+    could_stop: list[str] = field(default_factory=list)                      # the workflow may have skipped it on purpose: the steps that can have decided that, for `only_when.decided_at`
     left_out: list[dict[str, str]] = field(default_factory=list)             # what the policy does not write here: {field, because, why}. Without the value
 
 

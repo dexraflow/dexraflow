@@ -1,5 +1,6 @@
 """What a failed test of the console leaves behind (`browser_evidence.py`), shown with tests that fail on purpose."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -57,7 +58,7 @@ def failed(tmp_path_factory):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HERE), str(HERE.parent)]), "DEXRAFLOW_TEST_EVIDENCE": str(here / "kept")}
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--rootdir", str(here), "--basetemp", str(here / "tmp"), str(here / "test_on_purpose.py")],
                        cwd=here, env=env, capture_output=True, text=True, timeout=300)
-    assert "2 failed, 2 passed, 1 error in" in r.stdout, r.stdout[-5000:] + r.stderr[-2000:]
+    assert re.search(r"^2 failed, 2 passed, (\d+ warnings?, )?1 error in", r.stdout, re.M), r.stdout[-5000:] + r.stderr[-2000:]
     return r.stdout, here / "kept"
 
 

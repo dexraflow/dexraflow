@@ -202,6 +202,16 @@ def test_three_and_four_plans_of_two_policies_in_any_order():
         BODY.clear()
 
 
+@pytest.mark.parametrize("how, hours", [(RAN_OUT, (1, 2, 4)), (RAN_OUT_NOTED, (1, 2, 4, 12)), (RAN_OUT_CLOSED, (1, 2, 4, 12))])
+def test_an_approval_does_not_run_out_while_a_worker_is_at_it(how, hours):
+    """It began in time, in hour 3, and stopped in hour 8 before the first request. Until then the plan was being applied, whatever the time of the approval."""
+    for policy in ("one", "two"):
+        for no, listed in ((6, [1]), (9, [])):
+            first = plan(1, how, "a", hours=hours)
+            first["events"].update(plan_applying=(3, {}), apply_stopped=(8, {}))
+            assert needs([first, plan(2, L.REJECTED, "a", policy, hours=(5, no))]) == listed, (policy, no)
+
+
 @pytest.mark.parametrize("how, end", [(CLOSED, CLOSED), (CLOSED, PUT_AWAY), (RAN_OUT_NOTED, L.REJECTED)])
 def test_many_plans_for_one_lead_take_no_more_than_their_share(how, end):
     """Somebody tries out a policy, and each new version closes the plan that the last look made. What was said about the newest must not be handed down twice as often with each plan: at 30 of them the page took a minute and all memory."""

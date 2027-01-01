@@ -85,7 +85,7 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         for n, status, made, ended_at, data, given, why in rows("select id, status, created_at, updated_at, data, approval, result from recovery_plans where (data::json->'workflow'->'execution_id')::text = any(?) order by id", (sorted(new),)):
             near.setdefault(n, {"id": n, "status": status, "created_at": made, "updated_at": ended_at, "approval": json.loads(given) if given else None, "result": why, "body": json.loads(data)})
         look(near.values())
-    noted = {(n, event): (number, detail) for n, event, number, detail in rows("select distinct on (plan_id, event) plan_id, event, id, detail from recovery_events where plan_id = any(?) and left(event, 5) = 'plan_' order by plan_id, event, id desc", (sorted(near),))}
+    noted = {(n, event): (number, detail) for n, event, number, detail in rows("select distinct on (plan_id, event) plan_id, event, id, detail from recovery_events where plan_id = any(?) and (left(event, 5) = 'plan_' or event = 'apply_stopped') order by plan_id, event, id desc", (sorted(near),))}
     newest: dict[str, Any] = {}                 # the version of each policy that counts now
     holders: dict[Any, list[tuple[dict, str]]] = {}         # what a change is known by -> the plans that hold it, and under which key
     names: dict[Any, list[dict]] = {}           # a change that is not fixed because of a conflict -> the plans that say so
@@ -107,12 +107,13 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
         return noted.get((p["id"], f"plan_{status}"), (None,))[0], parse_ts(at), away
 
     def since(said: tuple[int | None, datetime, bool], p: dict) -> bool:
-        """Was it said after this plan came to the end for which it is listed? An approval is over when its time is, whenever that was noted. In doubt it was not.
+        """Was it said after this plan came to the end for which it is listed? An approval is over when its time is, whenever that was noted, but not while a worker is at the plan: it can stop before
+        the first request, and then the plan is an approved one again. In doubt it was not.
         That something was put away says nothing about a plan that somebody had approved, or whose end nobody knows, also not by way of a third plan."""
         if said[2] and (p["status"] != L.INVALIDATED or p["approval"]):
             return False
         if p["approval"] and p["status"] in (L.APPROVED, L.EXPIRED, L.INVALIDATED) and said[1] > parse_ts(p["approval"]["expires_at"]):
-            return True
+            return not (stopped := noted.get((p["id"], "apply_stopped"))) or bool(said[0] and said[0] > stopped[0])
         end = when(p, p["status"], p["updated_at"])
         return p["status"] != L.APPROVED and (said[0] > end[0] if said[0] and end[0] else said[1] > end[1])
 

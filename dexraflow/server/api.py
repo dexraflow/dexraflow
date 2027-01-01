@@ -416,8 +416,9 @@ def create(settings: Settings) -> FastAPI:
         """The newest plans, or those with this status, such as `awaiting_approval`, and with `approved` only those that somebody approved at some time. `next` is the value of `before` for the page after this one.
         With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same.
         `settled`: nobody has to do anything about this plan any more. Each change it was for is right by now, or a newer plan for the same lead speaks for it: it has the same change, or says under `remaining` that somebody changed the value in the meantime.
+        So does a decision of a person about any plan with the same change, older or newer and also of another policy, but only one that was made after this plan had ended.
         A proposal that nobody approved in time is settled, and so is one that was closed before that and whose change the policy does not cover any more, or may not write.
-        A proposal that lapsed and a plan that was cancelled because its policy was switched off do not count as newer, and for a plan that is `unresolved` only one with the same change that a person approved or refused. A plan whose values were removed is settled. It is as new as the last look at the execution. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
+        A proposal that lapsed and a plan that was cancelled because its policy was switched off do not count as newer, and for a plan that is `unresolved` only one with the same change that a person approved or refused after it had ended. A plan whose values were removed is settled. It is as new as the last look at the execution. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
         rows = desk.engine.ledger.plans(status, before, limit + 1, approved)
         more, rows = len(rows) > limit, rows[:limit]
         in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.engine, desk.store._rows, rows)

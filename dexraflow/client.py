@@ -274,7 +274,7 @@ class Recovery:
         return self._c._post(f"{self._at(target)}/approve", {"statement": statement, "signature": signature})
 
     def reject(self, target: str, why: str = "") -> dict[str, Any]:
-        """Reject a proposal or cancel an approval. For one that was interrupted this is a job that closes it. One that was closed before anybody approved it is put away."""
+        """Reject a proposal or cancel an approval. For one that was interrupted this is a job that closes it. One that was closed before anybody approved it is put away, when it has `can_be_put_away`."""
         return self._c._start(f"{self._at(target)}/reject", {"why": why})
 
     def apply(self, target: str) -> Job[Applied]:

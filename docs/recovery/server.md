@@ -104,9 +104,16 @@ Access tokens have to end within 24 hours. The login service sees to a second fa
 
   | The plan | Is listed until |
   |---|---|
-  | *uncertain*: it was sent, and nobody knows whether it was written | a look finds that very change right, or somebody approves or rejects a plan that holds that change. A newer plan that only names it under *Not fixed by this plan* settles nothing. After 90 days its values are removed, and the plan with them from this list |
-  | *failed*, or approved and then closed or run out | a look finds it right, or a newer plan takes its place |
-  | *no longer fit*, and nobody had approved it | the same, or the policy does not cover the change any more, only looks (`read_only`) or is switched off, or an approver **puts it away**. That ends it as rejected, with a line in the audit log. It is no word about an older uncertain plan, which stays listed |
+  | *uncertain*: it was sent, and nobody knows whether it was written | a look finds that very change right, or somebody approves or rejects a plan that holds that change, **after** this one became uncertain. A newer plan that only names it under *Not fixed by this plan* settles nothing. After 90 days its values are removed, and the plan with them from this list |
+  | *failed*, or approved and then closed or run out | a look finds it right, a newer plan takes its place, or somebody approves or rejects another plan with the same change after this one had ended |
+  | *no longer fit*, and nobody had approved it | the same, or the policy does not cover the change any more, only looks (`read_only`) or is switched off, or an approver **puts it away**. That ends it as rejected, with a line in the audit log. It takes older plans along only when nobody had approved them either, and only for the changes for which it was listed itself. What somebody had approved, and what is uncertain, stays listed. A plan that had run out of its 24 hours, or that a newer one replaced, is not listed and cannot be put away |
+
+  What was said before does not count: when a policy has two names for a while, each makes a plan, and a no to the second one says nothing about a first one that is lost later. Nobody can take an *uncertain* plan off the list by hand. In three cases no new plan with its change comes, so nobody can decide about one either. Then the plan leaves the list only when a look finds all of its changes right, or when its values are removed after 90 days:
+
+  - after the database was [put back](#after-the-database-was-put-back): what began before that is not repaired any more,
+  - when the rule for the change was taken out of the policy: no look asks about that change until the rule is back,
+  - when a person set the value to something else on purpose: no look will find it right, and Dexraflow does not write over it.
+
 - All tabs of a browser have one login. When somebody else signs in, a tab that still shows the first person does nothing more for them, and says so.
 - A session ends after an hour without a request, and after 12 hours at most. A page about a job asks by itself, and stops when nobody did anything there for 15 minutes. Signing out ends the session here, not at the login service.
 - A request without an answer is given up after 45 seconds. Nobody knows then whether it arrived. Press the button again: it sends the same request, not a second one.
@@ -227,7 +234,7 @@ a line that the owner of the database adds at the end, after the last copy.
 
 A backup also brings back access that was taken away, and forgets what was sent since. The server notices it by its journal, and then does nothing for anybody.
 
-1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. A plan of which something was sent since the backup ends as *uncertain*, and stands on the overview of its customer: the journal knows that it was sent, and nobody knows how it ended. Look into the services yourself. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
+1. `dexraflow-server restored` repeats what the journal knows, turns every API key off, ends every session and login, closes the open plans and pauses every customer. A plan of which something was sent since the backup ends as *uncertain*, and stands on the overview of its customer: the journal knows that it was sent, and nobody knows how it ended. Each of its changes that the database does not know to be done is shown as unknown, never as not attempted. Look into the services yourself. It stays listed until a look finds all of it right, or for 90 days. When it does not end with 0, run it again. Give nothing back by hand before the last run: the next one takes it away.
 2. Compare people, roles and accounts with what should be there.
 3. `dexraflow-server checked` ends the hold. Connect the accounts again, make new keys, and let each customer go on with `dexraflow-server resume 1`.
 

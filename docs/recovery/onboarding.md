@@ -176,7 +176,7 @@ Begin with one lead. Then a batch of a few.
 | *This project has no approver yet* | Step 3, points 3 to 5 |
 | *was not opened with its key yet* | **Check it now** at the connection, and read what the job says |
 | *The service does not accept this login any more* | The key was turned off or the login taken back. Connect it again |
-| *uncertain*, or *unresolved* | It was sent and nobody could see whether it arrived. Look into HubSpot or lemlist yourself. Dexraflow does not send it a second time. It stays on the overview until a look finds it right, or until somebody decides about a new plan with the same change |
+| *uncertain*, or *unresolved* | It was sent and nobody could see whether it arrived. Look into HubSpot or lemlist yourself. Dexraflow does not send it a second time. It stays on the overview until a look finds it right, or until somebody decides about a plan with the same change after that. In [three cases](server.md) there is no such plan, and it stays until all is right or for 90 days |
 | A key was seen by somebody else | Turn it off at the tool first, then here |
 | Everything has to stop | The operator: `dexraflow-server pause 1`. A batch ends after the lead it is at, or before the first change of that lead |
 

@@ -50,6 +50,7 @@ class Reconciliation:
     findings: list[Finding] = field(default_factory=list)
     object_id: str | None = None
     owner_id: str | None = None                               # who has the contact now
+    task: Task | None = None                                  # the follow-up task, when it is on the contact
     subject_problem: str = ""
     unwritten: dict[str, str] = field(default_factory=dict)   # kind -> a write to a CRM before it that is not done and that no rule covers
     not_covered: list[str] = field(default_factory=list)      # steps that did not run, or not to their end, and no rule covers
@@ -530,7 +531,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
             key = operation_key(destination.account_id, execution, policy.name, kind)
             state, why, cls2, changes = (_judge_message(execution, step, expected, channel, key, ambiguous, _addresses(policy, execution)) if kind == MESSAGE else
                                          _judge_enrollment(execution, step, expected, snapshot, outreach, ambiguous) if kind == ENROLL else
-                                         _judge_task(execution, step, expected, snapshot, destination, key, ambiguous, others) if kind == TASK else
+                                         _judge_task(out, step, expected, snapshot, destination, key, ambiguous, others) if kind == TASK else
                                          _judge(kind, policy, execution, step, expected, snapshot, destination, left, ours))
         except DestinationError as e:
             unread = True
@@ -607,6 +608,7 @@ def reconcile(policy: Policy, execution: Execution, destination: Destination, no
                 f.reason = f"{place(kind)} shows it is missing, but a precondition of the policy does not hold: {', '.join(wrong)}"
         out.findings.append(f)
     _task_owner(out, destination)
+    _task_without_owner(out, asked.get(OWNER))
     hold(out)
     return out
 
@@ -688,6 +690,32 @@ def _task_owner(out: Reconciliation, destination: Destination) -> None:
         task.verification, task.reason, task.failure_class, task.recoverable, task.human_required, task.changes = UNKNOWN, why, cls, False, c.CLASSES[cls].human, []
 
 
+def _task_without_owner(out: Reconciliation, asked: Asked | None) -> None:
+    """A task that is there and belongs to nobody is in nobody's own list. That is not done when the policy has an owner for this lead, or the step in
+    n8n named one. Who it belongs to is not compared: a colleague may have taken it. Neither is it asked of a finished task."""
+    f, task = next((x for x in out.findings if x.kind == TASK and x.verification == COMPLETE), None), out.task
+    if not f or not task or task.owner or task.status == "COMPLETED":
+        return
+    rule = next((x for x in out.findings if x.kind == OWNER and x.verification != NOT_DUE), None)
+    ours, gives = marker("") in task.body, out.execution.gives_owner.get(f.step)
+    named = bool(gives) and not ours
+    if not rule and not named:                  # on purpose, as far as anybody can tell: nobody asked for an owner
+        f.reason += "" if task.owner is None else ". It has no owner, and the policy names none for this lead"
+        return
+    f.verification, f.human_required, f.failure_class = UNKNOWN, True, c.UNSUPPORTED
+    if task.owner is None:
+        f.reason += ", but HubSpot did not say whether it has an owner"
+    elif rule and not named and rule.verification != COMPLETE and asked and asked.answer is None:
+        f.reason += f", but it has no owner, and it is not known that it should have one. {asked.why[:1].upper()}{asked.why[1:]}"
+    else:
+        by_n8n = not ours and f.execution_state == REPORTED_SUCCESS
+        where = ("" if not by_n8n else f"The HubSpot node {f.step!r} in n8n names an owner. That node leaves it out without an error when the id is text or empty, or when the node is older than version 2.2. "
+                 "Put Number(...) around the id" if gives else
+                 f"The HubSpot node {f.step!r} in n8n names no owner" if gives is False else f"Look at the owner that {f.step!r} sends in n8n")
+        f.verification, f.failure_class = CONFLICTED, c.INVALID_MAPPING if by_n8n else c.UNSUPPORTED
+        f.reason = ("Dexraflow made the task, but it has no owner now" if ours else "the contact has the task, but it has no owner") + ", so it is in nobody's own list. Give it one in HubSpot" + (f". {where}" if where else "")
+
+
 def _judge(kind: str, policy: Policy, execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot,
            destination: Destination, left: list[dict[str, str]], ours: Collection[str]) -> tuple[str, str, str, list[Change]]:
     """(verification, reason, class or "", changes). `left` gets the fields whose value in HubSpot the policy keeps."""
@@ -753,9 +781,10 @@ def _others(tasks: list[Task]) -> str:
     return f"the contact has {n} other task{'s' if n > 1 else ''} from after this execution began"
 
 
-def _judge_task(execution: Execution, step: Step, expected: dict[str, str], snapshot: Snapshot, destination: Destination, key: str,
+def _judge_task(out: Reconciliation, step: Step, expected: dict[str, str], snapshot: Snapshot, destination: Destination, key: str,
                 ambiguous: bool, others: list[Task]) -> tuple[str, str, str, list[Change]]:
-    """`others` gets the tasks that were made since the execution began, and that nothing shows to be this one."""
+    """`others` gets the tasks that were made since the execution began, and that nothing shows to be this one. `out.task` gets this one."""
+    execution = out.execution
     tasks, named, since = destination.tasks(snapshot.object_id), _task_ids(execution, step.name), execution.baseline - SKEW
     ours = [t for t in tasks if marker(key) in t.body]
     fits = [t for t in tasks if t not in ours and (t.id in named or _title(t.subject) == _title(expected["subject"]))]
@@ -765,6 +794,7 @@ def _judge_task(execution: Execution, step: Step, expected: dict[str, str], snap
     if len(recent) > 1:
         return CONFLICTED, f"the contact has {len(recent)} such tasks already", c.DUPLICATE, []
     if recent:
+        out.task = recent[0]
         return COMPLETE, "the contact already has the task" + ("" if recent == ours or _title(recent[0].subject) == _title(expected["subject"]) else
                                                               ", by the id in n8n's record. Its title is not the one in the policy"), "", []
     others += [t for t in tasks if t.created_at is None or t.created_at >= since]

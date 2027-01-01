@@ -209,13 +209,14 @@ class HubSpotDestination(Destination):
                 raise DestinationError(UNAVAILABLE, f"the contact has more than {MAX_TASKS} tasks, so they were not all read")
         ids, out = list(dict.fromkeys(ids)), []
         for i in range(0, len(ids), 100):
-            body = {"inputs": [{"id": x} for x in ids[i:i + 100]], "properties": ["hs_task_subject", "hs_task_body", "hs_createdate", "hs_task_status"]}
+            body = {"inputs": [{"id": x} for x in ids[i:i + 100]], "properties": ["hs_task_subject", "hs_task_body", "hs_createdate", "hs_task_status", "hubspot_owner_id"]}
             for o in self._get("read_tasks", "POST", f"{API}/crm/v3/objects/tasks/batch/read", json=body).get("results") or []:
                 p = o.get("properties")
                 if not isinstance(p, dict) or "hs_task_subject" not in p or "hs_task_body" not in p:
                     raise DestinationError(INVALID, "HubSpot sent a task without its subject or note")
                 out.append(Task(str(o.get("id")), p.get("hs_task_subject") or "", p.get("hs_task_body") or "",
-                                when(p.get("hs_createdate") or o.get("createdAt")), p.get("hs_task_status") or ""))
+                                when(p.get("hs_createdate") or o.get("createdAt")), p.get("hs_task_status") or "",
+                                str(p["hubspot_owner_id"] or "") if "hubspot_owner_id" in p else None))
         if {t.id for t in out} != set(ids):
             raise DestinationError(UNAVAILABLE, "HubSpot returned only some of the contact's tasks")
         return out

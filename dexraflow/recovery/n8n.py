@@ -262,6 +262,16 @@ def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]
     return seen
 
 
+def _gives_owner(node: dict) -> bool | None:
+    """Does n8n's HubSpot node name an owner for the task it makes? None for any other node. The field is `ownerId` from version 2.2 on, and `ownerIds` before."""
+    p = _parameters(node)
+    if _kind(node) != "hubspot" or p.get("resource") != "engagement" or p.get("type") != "task":
+        return None
+    more = p.get("additionalFields")
+    to = more.get("associations") if isinstance(more, dict) else None
+    return isinstance(to, dict) and any(to.get(k) not in (None, "", 0) for k in ("ownerId", "ownerIds"))
+
+
 # Where a request can make it, and what its path then has. A path with an expression in it can be any.
 _MADE_AT = ((TASK, "hubapi.com", "task|0-27|engagement|automation|webhook"), (TASK, "hubspot.com", "task|engagement|automation|webhook"), (MESSAGE, "slack.com", "chat|services|triggers|workflows|files"), (ENROLL, "lemlist.com", "lead"))
 
@@ -717,6 +727,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
+        ex.gives_owner = {str(n.get("name")): gives for n in nodes if (gives := _gives_owner(n)) is not None}
         ex.asks = {str(n.get("name")) for n in nodes if _ASKS.search(str(_parameters(n).get("operation") or ""))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
         by_name = {str(n.get("name")): n for n in nodes}

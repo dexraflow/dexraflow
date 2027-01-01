@@ -60,6 +60,11 @@ All notable changes to this project are recorded here. The format follows
   - a follow-up task that n8n made under another title is found by the id in n8n's record. Before, the lead stayed open, and its Slack message and lemlist enrollment with it
   - another task on the contact, made after the execution began, is no longer passed over in silence: the plan says "please check". When one comes after the plan was made, `apply` writes nothing.
     **This holds for plans that are approved already, too**
+  - **a follow-up task without an owner is not called done any more when it should have one:** when the policy has `outcome.owner` for this lead, or an owner is filled in at n8n's own HubSpot node. That node leaves
+    the owner out, without an error, when the id comes as text. The exit code is 5 where it was 0, a person has to look, and a Slack message or a lemlist enrollment of the same policy waits until the task has an owner.
+    Nothing changes for a task with any owner, a completed one, and teams whose tasks have none on purpose. Dexraflow does not fill in the owner. Policies keep their digest, and HubSpot needs no new permission.
+    **A plan approved before whose message or enrollment now waits stops at `apply`, its repair of the contact too**
+  - a task that Dexraflow made is read back for its owner, too
 
 ### Added
 

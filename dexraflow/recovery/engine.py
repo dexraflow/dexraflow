@@ -372,7 +372,7 @@ class RecoveryEngine:
         with self._one_look(policy, execution, skip, missing, last):
             result = reconcile(policy, execution, self.destination, self.clock(), self.channel, skip, self.outreach, ours)
         for f in result.findings:
-            if f.kind in CREATES and execution.root_known and f.expected and (f.verification == COMPLETE or f.verification == CONFLICTED and f.failure_class == c.DUPLICATE):
+            if f.kind in CREATES and execution.root_known and f.expected and (f.verification == COMPLETE or f.verification == CONFLICTED and f.failure_class == c.DUPLICATE or f.kind == TASK and result.task):
                 self.ledger.saw(f.key, words_of(f.expected), f.kind)
         return result
 
@@ -1064,6 +1064,9 @@ class RecoveryEngine:
         kept = {x["field"]: x["why"] for x in f.left_out}
         if f.verification == COMPLETE:
             theirs = next((x["field"] for x in action["changes"] if x["field"] in kept), None)
+            task = fresh.task if sent and f.kind == TASK and action.get("task_owner") else None
+            if task and marker(action["key"]) in task.body and not task.owner and task.status != "COMPLETED":         # without an owner in the policy `reconcile` does not ask for one
+                return "changed", f"it was made for owner {action['task_owner']}, and HubSpot " + ("does not say who has it" if task.owner is None else "shows no owner of it")
             return ("done", f.reason) if theirs is None else ("changed", f"{theirs}: {kept[theirs]}")
         if f.verification == NOT_DUE:
             return "unknown" if sent else "changed", f"it is not due any more: {f.reason}"

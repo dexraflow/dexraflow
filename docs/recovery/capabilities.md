@@ -19,6 +19,7 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Repair some properties when another is empty or was changed | Works in simulation | Only where the policy says so for that property: [the words](README.md#each-field-by-itself). What is left out is not written later |
 | Tell for which leads a step is due | Works in simulation | Only by the rule in the policy, which has to be kept the same as the one in n8n: [`only_when`](README.md#a-step-that-is-done-only-for-some-leads). All lines have to hold, there is no "or" |
 | Put the lead's name into the title of the follow-up task, and give it a due date | Works in simulation | [Fixed texts and values, no templates](README.md#the-follow-up-task). Due in whole days of 24 hours: no time of day, time zone or weekend. The due date is not read back |
+| Say that a follow-up task has no owner | Works in simulation | [When the policy or n8n's own HubSpot node names one](README.md#the-follow-up-task). A person gives it one: Dexraflow does not |
 | Know a follow-up task under another title | Works in simulation | By the id in n8n's record, or by Dexraflow's own line. Without them another task is only shown to you |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |

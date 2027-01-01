@@ -270,7 +270,28 @@ What `due_in_days` does not do:
 
 - It counts from the moment of the write, not from when the lead came in, and not from your approval.
 - It knows no time of day, no time zone, no weekend and no holiday. A task made on Friday with `due_in_days: 1` is due on Saturday.
-- Dexraflow reads back that the task is there. It does not compare the due date or the owner, and does not correct those of a task that exists. **A task that n8n made without an owner counts as done.**
+- Dexraflow reads back that the task is there. It does not compare the due date, and does not correct the due date or the owner of a task that exists.
+
+**A task without an owner.** It is in nobody's own list, so it is not "done" when it should have an owner. Dexraflow then shows `CONFLICT` with exit code 5, and a person has to look. What tells that it should have one:
+
+- the policy has `outcome.owner`, and it is due for this lead. Or
+- the step is n8n's own HubSpot node, and an owner is filled in there.
+
+n8n's HubSpot node is a common cause. It leaves the owner out, without an error, when `Owner ID` comes as text or is empty, and HubSpot's ids in n8n are text. Put `Number(...)` around it: `{{ Number($json.properties.hubspot_owner_id) }}`. Nodes older than version 2.2 do not send it as the task's owner at all. This was read in the source of n8n 2.50.21, not tried there.
+
+| The task | Dexraflow says |
+| --- | --- |
+| has any owner, also another one than the policy names | done. A colleague may have taken it, and it is never changed |
+| is completed | done, with or without an owner |
+| has no owner, and neither the policy nor n8n's HubSpot node names one | done, and the line says that it has no owner. This is for teams that share their tasks |
+| has no owner, and it is not known that it should have one | not known, a person has to look |
+| HubSpot does not say whether it has one | not known, when it should have one |
+
+- **Your tasks have no owner on purpose, but your contacts do?** Put the task into a policy of its own, without `outcome.owner`.
+- An HTTP Request node is not read for an owner. There only the policy tells.
+- Until the task has an owner, a Slack message and a lemlist enrollment of the same policy wait.
+- Dexraflow does not fill in the owner. Do it in HubSpot. The next look then says done.
+- A task that Dexraflow makes gets the owner that the plan shows. It is read back: when HubSpot shows no owner, the result says so, and the task is not made again.
 
 ### An owner for all other values
 

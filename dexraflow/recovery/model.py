@@ -158,6 +158,7 @@ class Execution:
     cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves
     makes: dict[str, frozenset[str]] = field(default_factory=dict)                   # step -> which of CREATES it can make
+    gives_owner: dict[str, bool] = field(default_factory=dict)                       # steps that are n8n's own HubSpot node and make a task -> does the node name an owner for it
     instead: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)      # step -> the steps that the workflow goes to only after a failure there or before it -> what each can have made instead
     beside: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)       # step -> other steps that ran, are not known to be another way for it, and may be -> what each can have made
     before: dict[str, dict[str, bool]] = field(default_factory=dict)                 # step -> the steps before it that write -> is it a record of a CRM?
@@ -251,6 +252,7 @@ class Task:
     body: str = ""
     created_at: datetime | None = None
     status: str = ""
+    owner: str | None = None             # "": it has none. None: the destination did not say
 
 
 @dataclass

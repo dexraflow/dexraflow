@@ -43,7 +43,7 @@ from .db import Connection
 from .jobs import APPLY, CHECK, CLOSE, DETECT, INSPECT, OVER, PLAN, Jobs
 from .ledger import PostgresLedger
 from .store import Store
-from .views import SWITCHED_OFF, batch_view, ends_at, leads_view, plan_view, settled
+from .views import PUT_AWAY, SWITCHED_OFF, asking, batch_view, can_be_put_away, ends_at, lapsed, leads_view, plan_view, settled
 from .web import FOR_PEOPLE, SENDER, SENDERS, UNTIL_SENT, WRONG, Door, origin_of, page, sender
 
 log = logging.getLogger("dexraflow.server")
@@ -51,6 +51,7 @@ BODY, POLICY = 256 * 1024, 64 * 1024     # bytes
 SLOWEST = 20.0                           # seconds until the whole request has to be here
 A_MINUTE, AT_ONCE = 300, 5               # requests of one customer
 OPEN = (L.WAITING, L.APPROVED, L.APPLYING)
+CLOSED = "its policy"                     # the reason of a cancellation in the journal that is no decision of a person about that plan
 ABOUT = "https://dexraflow.example/errors/"
 
 
@@ -366,10 +367,11 @@ def create(settings: Settings) -> FastAPI:
         return bool(desk.store._rows("select 1 from people a join people b on a.issuer = b.issuer and a.subject = b.subject where a.id=? and b.id=?", (person, desk.caller.person)))
 
     def askers(ledger: Any, plans: list[dict]) -> set[int]:
-        """Who asked for these plans. One that a look made in place of a closed one is still theirs who asked for that: otherwise a new version of the policy would let them approve the same change."""
+        """Who asked for these plans. One that a look made in place of a closed one is still theirs who asked for that: otherwise a new version of the policy would let them approve the same change.
+        Also when that one lapsed, or was put away since."""
         by = lambda p: person_in(ledger.people(p["id"]).get("planned", ""))      # noqa: E731
         out = {p["id"]: by(p) for p in plans}
-        closed = ledger.plans(L.INVALIDATED) if None in out.values() else []            # the newest first
+        closed = sorted((q for s in (L.INVALIDATED, L.EXPIRED, L.REJECTED) for q in ledger.plans(s)), key=lambda q: -q["id"]) if None in out.values() else []            # the newest first
         for p in plans:
             keys = {a["key"] for a in p["body"]["actions"]}
             before = (n for q in closed if q["id"] < p["id"] and keys & {a["key"] for a in q["body"]["actions"]} and (n := by(q)) is not None)
@@ -414,7 +416,9 @@ def create(settings: Settings) -> FastAPI:
         """The newest plans, or those with this status, such as `awaiting_approval`, and with `approved` only those that somebody approved at some time. `next` is the value of `before` for the page after this one.
         With `alone` those of a batch are left out, so a page can have fewer than `limit`, or none, and `next` all the same.
         `settled`: nobody has to do anything about this plan any more. Each change it was for is right by now, or a newer plan for the same lead speaks for it: it has the same change, or says under `remaining` that somebody changed the value in the meantime.
-        A proposal that lapsed and a plan that was cancelled because its policy was switched off do not count as newer, and for a plan that is `unresolved` only one that a person approved or refused. A plan whose values were removed is settled. It is as new as the last look at the execution. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
+        So does a decision of a person about any plan with the same change, older or newer and also of another policy, but only one that was made after this plan had ended.
+        A proposal that nobody approved in time is settled, and so is one that was closed before that and whose change the policy does not cover any more, or may not write.
+        A proposal that lapsed and a plan that was cancelled because its policy was switched off do not count as newer, and for a plan that is `unresolved` only one with the same change that a person approved or refused after it had ended. A plan whose values were removed is settled. It is as new as the last look at the execution. `mode` is that of its policy: a plan of a policy that is `read_only` can never be approved."""
         rows = desk.engine.ledger.plans(status, before, limit + 1, approved)
         more, rows = len(rows) > limit, rows[:limit]
         in_batch, done = {n: f"RB-{b['id']}" for b in desk.engine.ledger.batches() for n in b["plans"]}, settled(desk.engine, desk.store._rows, rows)
@@ -475,7 +479,9 @@ def create(settings: Settings) -> FastAPI:
     @app.post("/v1/recovery/plans/{target}/reject", tags=["recovery"])
     @app.post("/v1/recovery/batches/{target}/reject", tags=["recovery"], name="reject_batch")
     def reject(desk: Approver, target: str, what: Close | None = None, key: Key = None) -> Any:
-        """Reject a proposal, or cancel an approval. One that was interrupted is closed by a job: the worker makes sure that nobody works on it."""
+        """Reject a proposal, or cancel an approval. One that was interrupted is closed by a job: the worker makes sure that nobody works on it.
+        A plan that ended as `invalidated` and that nobody had approved can be rejected too: that puts it away, so that it needs nobody any more (`can_be_put_away`). One that had
+        lapsed, or that a newer one replaced, cannot: it is over already. Of older plans this takes only those off the overview that nobody had approved either, and only for the same changes."""
         if key is not None:
             needed(key)
         found, who, why = there(desk, target_of(target)), desk.caller, text(what.why if what else "")
@@ -488,7 +494,7 @@ def create(settings: Settings) -> FastAPI:
         if any(p["status"] == L.APPLYING for p in every):   # that takes a job. Checked before anything is done
             needed(key)
         cancelled(who, every, target)           # whatever the database says about them
-        mine = [p for p in every if p["status"] in OPEN]
+        mine = [p for p in every if p["status"] in OPEN or can_be_put_away(desk.engine, p)]
         this = f"{target} {digest([key])}"
         if not mine:
             confirmed(who, target, every)
@@ -516,16 +522,22 @@ def create(settings: Settings) -> FastAPI:
             raise DexraflowError("DX503", f"What is shown of {target} was cancelled, but the journal does not confirm that these are all of its plans",
                                  fix="Look at every open plan and reject it by its own number. If this comes again, have the customer paused: the database may have been changed.", reason="batch_not_confirmed")
 
-    def cancelled(who: Caller, plans: list[dict], target: str = "") -> None:
+    def cancelled(who: Caller, plans: list[dict], target: str = "", **more: str) -> None:
         """First where nobody can take it back, then in the database. For every plan, also one that only waits or seems to be over: the
         database may be wrong about it, and somebody else can approve it in this moment."""
         whole = [{"what": CANCELLED, "target": target, "by": who.label}] if target.startswith("RB-") else []
-        settings.journal.add_all(who.tenant, [*whole, *({"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": who.label} for p in plans)])
+        settings.journal.add_all(who.tenant, [*whole, *({"what": CANCELLED, "target": f"RP-{p['id']}", "plan": digest(p["body"]), "by": who.label, **more} for p in plans)])
 
     def end(desk: Desk, plan: dict, why: str, cancel: bool) -> None:
-        """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal."""
+        """Reject or cancel it, also when it was approved in this moment. One that a worker has begun is left to the worker, which looks into the journal.
+        One that was closed before anybody approved it ends as rejected. Its changes stay as they are noted: a newer plan can hold them."""
         for _ in range(3):
-            now = desk.engine.ledger.plan(plan["id"])["status"]
+            p = desk.engine.ledger.plan(plan["id"])
+            now = p["status"]
+            if can_be_put_away(desk.engine, p) and not cancel:
+                listed = asking(desk.engine, desk.store._rows, [p]).get(p["id"], [])        # it speaks only for what it was on the overview for
+                desk.engine.ledger.move(p["id"], L.REJECTED, (L.INVALIDATED,), PUT_AWAY + (f": {why}" if why else ""), by=desk.caller.label, listed=listed)
+                return
             if now not in (L.WAITING, L.APPROVED):
                 return
             try:
@@ -631,24 +643,34 @@ def create(settings: Settings) -> FastAPI:
         desk.store.note(desk.caller.label, "policy_off", name)
         return {k: found[k] for k in ("name", "version", "digest", "enabled")}
 
-    def open_plans(desk: Desk, name: str) -> list[dict]:
+    def still_open(desk: Desk, name: str) -> list[dict]:
         return [p for p in desk.engine.ledger.plans() if p["body"]["policy"]["name"] == name and p["status"] in OPEN]
+
+    def open_plans(desk: Desk, name: str) -> list[dict]:
+        """As a person counts them. That a proposal lapsed is noted only when somebody tries, so the ledger can still call it open."""
+        return [p for p in still_open(desk, name) if not lapsed(desk.engine, p)]
 
     def close_open(desk: Desk, name: str) -> None:
         """Close the open plans that are not of the version that counts now. A new version decides nothing about their leads: the next look can propose them anew, and until somebody does the
-        overview lists them. To switch a policy off is a decision. A plan whose cancellation is noted already can never be applied, so it is closed whatever its version: somebody can have gone
-        back to the old text after a try that failed half-way."""
-        plans = open_plans(desk, name)          # before the version is read: what somebody stores and proposes in between is not among them
+        overview lists them. To switch a policy off is a decision. What nobody approved in time is over already, and ends as that.
+        A plan that such a closing cancelled in the journal can never be applied, so it is closed whatever its version: somebody can have gone back to the old text after a try that failed half-way.
+        One that a person cancelled there stays open for them: they try again, and until then it is no new proposal."""
+        plans = still_open(desk, name)          # before the version is read: what somebody stores and proposes in between is not among them
         if not plans:
             return
         newest, since = desk.store.policy(name), settings.clock() - AHEAD
         now = newest["digest"] if newest and newest["enabled"] else ""
-        notes = {(e.get("target"), e.get("plan")): parse_ts(e["at"]) for e in settings.journal.entries(desk.caller.tenant) if e["what"] == CANCELLED}
-        noted_at = {p["id"]: notes.get((f"RP-{p['id']}", digest(p["body"]))) for p in plans}
-        mine = [p for p in plans if noted_at[p["id"]] or p["body"]["policy"]["digest"] != now]
-        cancelled(desk.caller, [p for p in mine if not (at := noted_at[p["id"]]) or at < since])       # a note of just now covers what this one would, for as long as an approval can begin ahead of its time
+        notes: dict[Any, list[dict]] = {}
+        for e in settings.journal.entries(desk.caller.tenant):
+            if e["what"] == CANCELLED:
+                notes.setdefault((e.get("target"), e.get("plan")), []).append(e)
+        noted_at = {p["id"]: notes.get((f"RP-{p['id']}", digest(p["body"])), []) for p in plans}
+        mine = [p for p in plans if p["body"]["policy"]["digest"] != now or noted_at[p["id"]] and all(e.get("because") == CLOSED for e in noted_at[p["id"]])]
+        cancelled(desk.caller, [p for p in mine if not (known := noted_at[p["id"]]) or parse_ts(known[-1]["at"]) < since], because=CLOSED)       # a note of just now covers what this one would, for as long as an approval can begin ahead of its time
         for p in mine:
-            if now:
+            if lapsed(desk.engine, p):
+                desk.engine.ledger.move(p["id"], L.EXPIRED, (L.WAITING,), L.LAPSED, operations=NONE)
+            elif now:
                 why = "its policy was changed" if p["body"]["policy"]["digest"] != now else "it was cancelled before"
                 desk.engine.ledger.move(p["id"], L.INVALIDATED, (L.WAITING, L.APPROVED), why, operations=NONE, by=desk.caller.label)
             else:

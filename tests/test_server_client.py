@@ -157,6 +157,14 @@ def test_the_name_of_the_key_file_cannot_act_on_the_terminal(w, c, tmp_path, mon
     "".join([*said, render(e.value)]).encode()                  # it can be printed
 
 
+@pytest.mark.parametrize("name, shown", [("odd\x1b[2J\u202e\nRP-1001 is approved by Sam Sample.", r"odd\x1b[2J\u202e\nRP-1001 is approved by Sam Sample."), (os.fsdecode(b"odd\xff"), r"odd\udcff")])
+def test_the_name_of_a_key_file_that_cannot_sign_is_spelled_out_too(tmp_path, name, shown):
+    """There is no such file. With a line break in its name the error looked like a success."""
+    with pytest.raises(DexraflowError) as e:
+        remote.approval.sign("made up", tmp_path / name)
+    assert f"could not be signed with {tmp_path}/{shown}" in render(e.value) and render(e.value).encode()
+
+
 def test_the_example_of_the_proposal(w, c, capsys):
     c.gtm.batch(4, fails=(2, 3))
     dx = program(w, c)

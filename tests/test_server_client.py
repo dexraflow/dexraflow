@@ -1,5 +1,6 @@
 """The SDK and the approver's command line, against the real API with a real worker behind it."""
 import json
+import os
 import threading
 
 import pytest
@@ -14,7 +15,7 @@ from server_world import ISSUER, ServerWorld, ssh_key  # noqa: E402
 from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
 from dexraflow.client import Dexraflow  # noqa: E402
-from dexraflow.errors import DexraflowError  # noqa: E402
+from dexraflow.errors import DexraflowError, render  # noqa: E402
 from dexraflow.server import db  # noqa: E402
 
 pytestmark = pytest.mark.skipif(owner_dsn() is None, reason="needs PostgreSQL")
@@ -141,6 +142,19 @@ def test_approving_again_after_the_audit_log_failed_leaves_its_line(w, c, monkey
         approve()
     assert not left and noted() == [] and {p["status"] for p in c.ledger().plans()} == {"awaiting_approval"}
     assert approve() == 0 and noted() == [(f"{c.approver.name} [p{c.approver.id}]", target)] and {p["status"] for p in c.ledger().plans()} == {"approved"}
+
+
+@pytest.mark.parametrize("name, shown", [("odd\x1b[2J\x1b[Hname\u202e\nApproved", r"odd\x1b[2J\x1b[Hname\u202e\nApproved"), (os.fsdecode(b"odd\xff"), r"odd\udcff")])
+def test_the_name_of_the_key_file_cannot_act_on_the_terminal(w, c, tmp_path, monkeypatch, name, shown):
+    """It stands between the plan and the question. And a name that is no text ended the command there."""
+    c.gtm.batch(1, fails=(1,))
+    target, said = waits(w, program(w, c).recovery.plan(policy=c.policy, execution="7001")).approve_with, []
+    monkeypatch.setattr(remote.approval, "sign", lambda text, file, sign=remote.approval.sign: sign(text, other) if file == tmp_path / name else 1 / 0)        # not every disk takes such a name
+    other = ssh_key(tmp_path, "other")
+    with pytest.raises(DexraflowError, match="not one of the key") as e:
+        remote.approve(target, str(tmp_path / name), out=said.append, ask=lambda q: target, client=person(w, c.approver), now=w.now)
+    assert f"  with the key {tmp_path}/{shown}" in said and f"{tmp_path}/{shown}. Name" in e.value.fix
+    "".join([*said, render(e.value)]).encode()                  # it can be printed
 
 
 def test_the_example_of_the_proposal(w, c, capsys):

@@ -15,10 +15,10 @@ from . import ledger as L
 from .destinations import NOT_FOUND, PERMISSION, DestinationError
 from .engine import RecoveryEngine
 from .items import address_of
-from .model import ENROLL, MESSAGE, OWNER, REPORTED_SUCCESS, TASK, UPDATE, Execution
+from .model import AWAY, ENROLL, MESSAGE, OWNER, REPORTED_SUCCESS, TASK, UPDATE, Execution
 from .n8n import _READS, _WRITERS, _kind, _parameters, _writes, N8nEvidence
-from .policy import FieldRule, Policy, Ref, ValueProblem, checked
-from .reconcile import EMPTY, MISSING, OWNER_FIELD, RENAMED, Unresolved, _or_none, expected_of, needed_fields, subject_of, value_of
+from .policy import FieldRule, OnlyWhen, Policy, Ref, ValueProblem, checked
+from .reconcile import EMPTY, MISSING, OWNER_FIELD, RENAMED, Unresolved, _asked, _or_none, _ways, expected_of, needed_fields, subject_of, value_of
 from .sources import EvidenceUnavailable
 
 FITS, WRONG, NOT_CHECKED, LOOK_AT = "fits", "wrong", "not checked", "look at"
@@ -86,6 +86,7 @@ def _checks(policy: Policy, execution_id: str, engine: RecoveryEngine) -> Iterat
         if leads:
             yield from _values(policy, leads)
             yield from _rules(policy, leads)
+            yield from _due(policy, leads)
     yield from _hubspot(policy, leads, engine)
     if policy.message:
         channel = policy.message.channel
@@ -105,7 +106,8 @@ def _nodes(run: Execution) -> list[dict]:
 def _steps(policy: Policy, run: Execution) -> Iterator[Check]:
     nodes = {str(n["name"]): n for n in _nodes(run)}
     covered = [policy.step_for(k) for k in policy.kinds()]
-    for name in dict.fromkeys((*policy.sources.values(), *covered, *policy.accept_failures_of)):
+    deciding = [n for k in policy.kinds() if (rule := policy.only_when_for(k)) for n in rule.decided_at]
+    for name in dict.fromkeys((*policy.sources.values(), *covered, *deciding, *policy.accept_failures_of)):
         if name in run.known_steps:
             yield Check(FITS, "step", f"{name!r} is in the workflow")
         elif name in nodes:
@@ -138,10 +140,15 @@ def _refs(policy: Policy) -> list[Ref]:
     out = [policy.subject_ref, policy.correlation, *(f.ref for f in policy.fields), policy.owner and policy.owner.ref, *(policy.task.parts if policy.task else ())]
     for rule, first in ((policy.enrollment, "email"), (policy.message, "about")):
         out += [getattr(rule, first), *(r for _, r in rule.include)] if rule else []
-    return list(dict.fromkeys(r for r in out if r and not r.fixed))
+    return list(dict.fromkeys(r for r in (*out, *_conditions(policy)) if r and not r.fixed))
+
+
+def _conditions(policy: Policy) -> list[Ref]:
+    return [x.ref for k in policy.kinds() if (rule := policy.only_when_for(k)) for x in rule.all]
 
 
 def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
+    conditions = _conditions(policy)
     for ref in _refs(policy):
         name, kinds, missing, renamed, empty, doubt = policy.sources[ref.source], [], [], [], 0, ""
         if name not in leads[0].known_steps:             # said already
@@ -172,9 +179,9 @@ def _values(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
             yield Check(FITS, "value", f"{ref.text()} is there{of(len(kinds))}: {' or '.join(sorted(set(kinds)))}" + (f". It is empty{of(empty)}" if empty else ""))
         elif empty and ref.may_be_empty:
             yield Check(FITS, "value", f"{ref.text()} is empty in this run, and the policy leaves it out")
-        elif empty:
+        elif empty and ref not in conditions:            # `_due` says what an empty one means for a condition
             yield Check(NOT_CHECKED, "value", f"{ref.text()} is there, but empty in this run")
-        elif not renamed:
+        elif not renamed and not empty:
             yield Check(NOT_CHECKED, "value", f"{ref.text()}: the step {name!r} did not finish in this run. Choose a run in which it did")
 
 
@@ -216,6 +223,48 @@ def _rules(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
             if _refused(expected_of, UPDATE, policy, lead, left) and len(left) == len(policy.fields):
                 yield Check(NOT_CHECKED, "value", "the run has no value for any of the fields. Then nothing is left out: a person has to look")
                 return
+
+
+def _due(policy: Policy, leads: list[Execution]) -> Iterator[Check]:
+    """Does each `only_when` say what n8n did? And which steps are done only for some leads, and have none."""
+    rules: dict[tuple[str, OnlyWhen | None], str] = {}
+    for kind in policy.kinds():
+        rules.setdefault((policy.step_for(kind), policy.only_when_for(kind)), kind)
+    for (name, rule), kind in rules.items():
+        if not {name, *(rule.decided_at if rule else ())} <= set(leads[0].known_steps):          # said already
+            continue
+        found: dict[tuple[str, str], int] = {}
+        beside: list[str] = []
+        for lead in leads:
+            every = _ways(lead, name)[0] if name not in lead.steps else {}
+            if rule:
+                state, text = _agrees(kind, policy, lead)
+                found[state, text] = found.get((state, text), 0) + 1
+                beside += [n for n in every if n not in rule.decided_at]
+            else:
+                beside += [n for n, says in every.items() if says == AWAY]
+        for (state, text), n in found.items():
+            yield Check(state, "only_when", f"{name!r}: {text}" + (f" ({n} of {len(leads)} leads)" if len(leads) > 1 else ""))
+        also = " and ".join(map(repr, dict.fromkeys(beside)))
+        if also and rule:
+            yield Check(LOOK_AT, "only_when", f"{also} can keep the workflow from {name!r} too, and `decided_at` does not say so. Until it does, a lead that stopped before that is left to a person")
+        elif also:
+            yield Check(LOOK_AT, "only_when", f"{also} kept the workflow from {name!r} in this run. If that step is only for some leads, say for which with `only_when`")
+
+
+def _agrees(kind: str, policy: Policy, lead: Execution) -> tuple[str, str]:
+    asked, rule = _asked(kind, policy, lead), policy.only_when_for(kind)
+    if not asked or not rule or asked.answer is None:
+        return (WRONG if asked and asked.conflict else NOT_CHECKED), asked.why if asked else ""
+    if not asked.answer:
+        if any(n in lead.steps for n in rule.decided_at):
+            return FITS, "not due by its `only_when`, and n8n did not do it"
+        return NOT_CHECKED, "not due by its `only_when`, but this run stopped before n8n decided. Choose a run that did not fail"
+    if policy.step_for(kind) in lead.steps:
+        return FITS, "due by its `only_when`, and n8n came to it"
+    if asked.against:
+        return WRONG, f"due by its `only_when`, but {asked.against!r} kept the workflow from it. So the rule of the policy and the one in n8n are not the same"
+    return NOT_CHECKED, "due by its `only_when`, but n8n did not come to it in this run. Choose a run that did not fail"
 
 
 def _field(rule: FieldRule, policy: Policy, lead: Execution) -> None:

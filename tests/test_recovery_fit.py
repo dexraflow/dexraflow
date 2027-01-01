@@ -1,8 +1,10 @@
 """`dexraflow recovery validate policy.yaml --execution-id ID`: does a policy fit one real run? It reads, and nothing else."""
 import json
 import os
+import re
 
 import pytest
+import test_recovery_only_when as rules
 from batch_world import BatchWorld
 from recovery_world import EXAMPLES, NODES, World
 
@@ -310,3 +312,108 @@ def test_several_leads_and_a_policy_for_one(tmp_path):
     w.edit("max_batch_size: 1", "max_batch_size: 2")
     code, text = told(w)
     assert code == 1 and "it handled 3 leads, and the policy allows 2" in text
+
+
+# ------------------------------------------------------------ `only_when`, next to what n8n did
+def about(w, what):
+    return [(c.state, c.said) for c in checks(w) if c.about == what]
+
+
+@pytest.mark.parametrize("way, tier, state, words", [
+    ("hot", "hot", fit.FITS, "'Do it': due by its `only_when`, and n8n came to it"),
+    ("late", "hot", fit.FITS, "'Do it': due by its `only_when`, and n8n came to it"),
+    ("cold", "warm", fit.FITS, "'Do it': not due by its `only_when`, and n8n did not do it"),
+    ("hot", "warm", fit.WRONG, "So the rule of the policy and the one in n8n are not the same"),
+    ("cold", "hot", fit.WRONG, "due by its `only_when`, but 'Hot?' kept the workflow from it. So the rule of the policy"),
+    ("early", "hot", fit.NOT_CHECKED, "n8n did not come to it in this run. Choose a run that did not fail"),
+    ("early", "warm", fit.NOT_CHECKED, "this run stopped before n8n decided. Choose a run that did not fail"),
+    ("cold", "HOT", fit.NOT_CHECKED, "source.tier is almost what the policy names")])
+def test_a_rule_and_what_n8n_did(tmp_path, way, tier, state, words):
+    w = rules.world(tmp_path, way=way, item={"tier": tier})
+    found = about(w, "only_when")
+    assert [s for s, _ in found] == [state] and words in found[0][1], found
+    assert told(w)[0] == {fit.FITS: 0, fit.WRONG: 1, fit.NOT_CHECKED: 4}[state] and requests(w) == []
+    assert "warm" not in told(w)[1]                          # the value of the lead is not shown
+
+
+@pytest.mark.parametrize("way", ["early", "stopped"])
+def test_a_second_step_that_decides_and_is_not_named(tmp_path, way):
+    w = rules.two(tmp_path, '["Hot?"]', way)
+    assert (fit.LOOK_AT, "'Has a phone?' can keep the workflow from 'Do it' too, and `decided_at` does not say so. Until it does, a lead that stopped before that is left to a person") in about(w, "only_when")
+    assert not [1 for s, _ in about(rules.two(tmp_path, '["Hot?", "Has a phone?"]', way), "only_when") if s == fit.LOOK_AT]
+
+
+def test_a_step_only_for_some_leads_without_a_rule_is_named(tmp_path):
+    w = rules.world(tmp_path, way="cold", item={"tier": "warm"})
+    w.edit(f"only_when: {rules.HOT}, ", "")
+    assert about(w, "only_when") == [(fit.LOOK_AT, "'Hot?' kept the workflow from 'Do it' in this run. If that step is only for some leads, say for which with `only_when`")]
+    w.n8n.executions["7001"] = rules.flow(rules.MESSAGE, "hot").raw(status="success")
+    assert about(w, "only_when") == []
+
+
+def test_a_name_in_decided_at_that_the_workflow_does_not_have(tmp_path):
+    w = rules.world(tmp_path, way="hot", rule=rules.rule_of("{value: source.tier, is: hot}", at="[Hot]"))
+    assert said(w, fit.WRONG) == ["the workflow has no step named 'Hot'. Did you mean 'Hot?'?"] and about(w, "only_when") == []
+
+
+def test_a_value_of_a_rule_that_is_not_there(tmp_path):
+    w = rules.world(tmp_path, way="hot", rule=rules.rule_of("{value: source.teir, is: hot}"))
+    assert said(w, fit.WRONG) == ["source.teir is not in the output of 'Score lead'. Did you mean 'tier'?"]
+
+
+def test_an_empty_value_is_an_answer_when_the_rule_asks_for_it(tmp_path):
+    w = rules.world(tmp_path, way="cold", item={"tier": ""}, rule=rules.rule_of("{value: source.tier, filled: true}"))
+    assert [s for s, _ in about(w, "only_when")] == [fit.FITS] and told(w)[0] == 0, told(w)[1]
+    w = rules.world(tmp_path, way="cold", item={"tier": ""})
+    assert about(w, "only_when") == [(fit.NOT_CHECKED, "'Do it': whether this was due for this lead is not known: source.tier is empty")] and told(w)[0] == 4
+
+
+def test_the_leads_of_a_batch_have_an_answer_each(tmp_path):
+    w = rules.batch(tmp_path, ["hot", "warm", "hot", "cold"], "healthy")
+    assert about(w, "only_when") == [(fit.FITS, "'Do it': due by its `only_when`, and n8n came to it (2 of 4 leads)"), (fit.FITS, "'Do it': not due by its `only_when`, and n8n did not do it (2 of 4 leads)")]
+    assert told(w)[0] == 0 and "example.com" not in told(w)[1]
+
+
+# ------------------------------------------------------------ what else a policy can say of a field, a title and an owner
+def test_a_field_that_may_be_empty(w):
+    w.edit("lead_score: {expected_from: source.qualification_score", "lead_score: {expected_from: source.qualification_score, when_empty: leave_out")
+    w.ran(lead={"qualification_score": ""})
+    assert "source.qualification_score is empty in this run, and the policy leaves it out" in said(w, fit.FITS) and told(w)[0] == 0
+    w.edit("source.qualification_score", "source.qualificaton_score")
+    found = [x for x in said(w, fit.LOOK_AT) if "qualificaton" in x]
+    assert len(found) == 1 and "Did you mean 'qualification_score'?" in found[0] and "not the same as empty" in found[0] and told(w)[0] == 0
+
+
+def test_a_fixed_value_needs_no_step(tmp_path):
+    w = World(tmp_path)
+    w.path.write_text(re.sub(r"qualification_status: \{[^}]*\}", "qualification_status: {value: qualified}", w.path.read_text()))
+    w.ran()
+    assert told(w)[0] == 0, told(w)[1]
+
+
+def test_the_parts_of_a_title_are_looked_for(w):
+    w.ran(lead={"company": "Example Ltd"})
+    w.edit("subject: Follow up with the new lead ", "subject_parts: [{text: Call}, {from: source.company}] ")
+    assert "source.company is there: text" in said(w, fit.FITS) and told(w)[0] == 0
+    w.edit("source.company", "source.compny")
+    assert said(w, fit.WRONG) == ["source.compny is not in the output of 'Score lead'. Did you mean 'company'?"]
+
+
+def test_the_owner_for_other_values_is_checked_too(w):
+    w.edit('amer: "102"}', 'amer: "102"}\n    otherwise: "999"')
+    w.ran(lead={"region": "apac"})
+    assert said(w, fit.WRONG) == ["999 is not an active HubSpot owner. See `dexraflow owners`"]
+
+
+def test_a_step_whose_failures_are_accepted_is_no_question_and_has_to_exist(w):
+    w.ran()
+    w.n8n.executions["7001"]["workflowData"]["nodes"][1].update({"type": "n8n-nodes-base.googleSheets", "parameters": {"operation": "append"}})
+    assert [x for x in said(w, fit.LOOK_AT) if "'Enrich'" in x]
+    w.edit("  connector: n8n\n", "  connector: n8n\n  accept_failures_of: [Enrich]\n")
+    assert not [x for x in said(w, fit.LOOK_AT) if "'Enrich'" in x]
+    w.edit("[Enrich]", "[Enrich it]")
+    assert said(w, fit.WRONG) == ["the workflow has no step named 'Enrich it'. Did you mean 'Enrich'?"]
+
+
+def test_a_hubspot_step_whose_operation_n8n_left_out_writes():
+    assert fit._can_write({"type": "n8n-nodes-base.hubspot", "typeVersion": 2.1, "parameters": {"authentication": "appToken"}})

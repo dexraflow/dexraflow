@@ -468,7 +468,7 @@ class RecoveryEngine:
             if any(a["result"] != L.NOT_APPLIED for a in (*tried, *self.ledger.task_attempts(self.destination.account_id, execution.workflow_id, family, f.step, words, f.kind,
                                                                                                  target_of(f.kind, f.expected), execution.item))):
                 return UNKNOWN, MAYBE_DONE[f.kind], c.UNSUPPORTED
-            if known.get("verification") == COMPLETE and (words_of(known.get("expected") or {}) or words) == words:
+            if known.get("verification") == COMPLETE and set(words_of(known.get("expected") or {}) or words) & set(words):
                 self.ledger.saw(f.key, words, f.kind)        # an older version noted only the state, which this look replaces
             if self.ledger.seen(f.key, words, (f.kind, f.step, self.destination.account_id, execution.workflow_id, family, execution.item)):
                 return UNKNOWN, f"{THING[f.kind]} was in {WHERE[f.kind]} {WAS_SEEN}", c.UNSUPPORTED

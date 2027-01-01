@@ -44,10 +44,11 @@ def place(kind: str) -> str:
     return PLACE.get(kind, "HubSpot")
 
 
-def words_of(expected: dict) -> str:
+def words_of(expected: dict) -> tuple[str, ...]:
     """The fixed words by which a task or a message is recognised: its subject, or its first line. For an enrollment the campaign.
-    Of a subject with values of the lead it is what it is made of: a retry can have the name in another spelling."""
-    return str(expected.get("campaign") or expected.get("subject_parts") or expected.get("subject") or expected.get("text") or "")
+    A subject with values of the lead is also known by what it is made of: a retry can have the name in another spelling."""
+    first = expected.get("campaign") or expected.get("subject_parts") or expected.get("subject") or expected.get("text")
+    return tuple(dict.fromkeys(str(x) for x in (first, expected.get("subject_parts") and expected.get("subject")) if x))
 
 
 def target_of(kind: str, expected: dict) -> tuple:

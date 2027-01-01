@@ -50,6 +50,13 @@ OUTCOMES = "outcomes_noted"      # of a plan that is not over. When it ends, the
 SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
 
 
+Words = str | tuple[str, ...]
+
+
+def _each(words: Words) -> tuple[str, ...]:
+    return (words,) if isinstance(words, str) else words
+
+
 def _writes(body: dict) -> list:
     """What a plan would write, and on what condition, without the words that explain it. For what is looked up in another tool
     the words stay: they say what was seen there, and `apply` refuses a plan that no longer matches them."""
@@ -406,17 +413,20 @@ class Ledger:
         return [self.batch(r[0]) for r in self._read("select id from recovery_batches order by id desc").fetchall()]
 
     # -- tasks and messages that were there ---------------------------------------
-    def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
+    def saw(self, op_key: str, words: Words, kind: str = TASK) -> None:
         """This task, message or enrollment was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
-        if not self.seen(op_key, words) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
-            self.event(SEEN[kind], op_key=op_key, subject=digest([words]))
+        new = [x for x in _each(words) if not self.seen(op_key, x)]
+        if new and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
+            self.event(SEEN[kind], op_key=op_key, subject=digest([new[0]]), **{"also": digest([x]) for x in new[1:]})
 
-    def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
-        """With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
-        subject = digest([words])
+    def seen(self, op_key: str, words: Words, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
+        """Under any of its `words`. With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
+        return any(self._seen(op_key, digest([x]), chain) for x in _each(words))
+
+    def _seen(self, op_key: str, subject: str, chain: tuple[str, str, str, str, set[str], str] | None) -> bool:
         rows = self._read("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?) > 0", (*SEEN.values(), subject)).fetchall()
         for key, detail in rows:
-            if json.loads(detail).get("subject") == subject:
+            if subject in (json.loads(detail).get(x) for x in ("subject", "also")):
                 o = {} if key == op_key or not chain else self.operation(key) or {}
                 if key == op_key or chain and (o.get("kind"), o.get("step")) == chain[:2] and self._same_chain(o, *chain[2:]):
                     return True
@@ -465,7 +475,7 @@ class Ledger:
         r = self._read("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
-    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
+    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: Words, kind: str = TASK,
                       target: tuple = (None, None), item: str = "") -> list[dict]:
         """Every attempt to create this task, add this person or send this message, for this execution or a retry of it, under any key:
         a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
@@ -475,7 +485,7 @@ class Ledger:
                 continue
             for x in self.attempts(key):
                 a = self.attempted(x, key)          # what was sent. The policy may ask for something else by now
-                if not a or a["step"] == step or (words_of(a["expected"]), target_of(kind, a["expected"])) == (subject, target):
+                if not a or a["step"] == step or set(_each(subject)) & set(words_of(a["expected"])) and target_of(kind, a["expected"]) == target:
                     out.append(x)
         return out
 

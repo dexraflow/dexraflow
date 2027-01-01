@@ -193,6 +193,38 @@ def test_a_name_that_was_corrected_in_hubspot_is_found_by_its_id_or_shown(tmp_pa
     assert task(w).verification == COMPLETE
 
 
+TITLE = "subject_parts: [{text: Follow up with the new lead}, {from: source.nope, when_empty: leave_out}]"
+OTHER_VALUE = PARTS.replace("source.name", "lead.name")
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+@pytest.mark.parametrize("old, new", [(FIXED, TITLE), (TITLE, FIXED), (PARTS, OTHER_VALUE)])
+def test_a_task_that_was_seen_is_remembered_when_the_policy_makes_the_same_title_another_way(tmp_path, old, new, renamed):
+    """Somebody made it, and deleted it. That the policy is written in new words makes no second one."""
+    w = world(tmp_path, old, name="Ada")
+    w.hubspot.add_task("555", "Follow up with Ada" if old == PARTS else "Follow up with the new lead", at=T0 + timedelta(seconds=6))
+    w.n8n.executions["7001"]["data"]["resultData"]["runData"][NODES[0]][0]["data"]["main"][0][0]["json"]["name"] = "Ada"
+    assert task(w).verification == COMPLETE
+    w.hubspot.tasks.clear()
+    w.edit(old, new)
+    if renamed:
+        w.edit("policy: ", "policy: renamed_")
+    f = task(w)
+    assert (f.verification, f.recoverable) == (UNKNOWN, False) and "at an earlier look, and is not listed now" in f.reason
+
+
+def test_both_names_of_a_task_are_noted_when_it_is_there(tmp_path):
+    """First the policy has a fixed title, then one of parts, then the lead's name is corrected."""
+    w = world(tmp_path, FIXED.replace("the new lead ", "Ada Exmaple "), name="Ada Exmaple")
+    w.hubspot.add_task("555", "Follow up with Ada Exmaple", at=T0 + timedelta(seconds=6))
+    assert task(w).verification == COMPLETE
+    w.edit(FIXED.replace("the new lead ", "Ada Exmaple "), PARTS)
+    assert task(w).verification == COMPLETE
+    w.hubspot.tasks.clear()
+    w.ran("7002", started=T0 + timedelta(minutes=1), retryOf="7001", mode="retry", lead={"name": "Ada Example"})
+    assert not task(w, "7002").recoverable
+
+
 # ---------------------------------------------------------------- another task
 def test_a_task_by_hand_with_another_title_is_shown_to_whoever_approves(tmp_path):
     w = world(tmp_path)

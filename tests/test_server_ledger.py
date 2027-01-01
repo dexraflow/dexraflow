@@ -28,7 +28,7 @@ if pg_server.owner_dsn() is None:
     pytest.skip("needs PostgreSQL's programs, or DEXRAFLOW_TEST_POSTGRES", allow_module_level=True)
 
 RECORD = "hubspot/4242/contact/555"
-READABLE = [t for t in db.OWN[1:] if t != "api_keys"]       # the worker may not even look into that one
+READABLE = [t for t in db.OWN[1:] if t not in ("api_keys", "pending_connections")]       # the worker may not even look into these
 
 
 @pytest.fixture
@@ -106,10 +106,10 @@ def test_the_database_alone_keeps_customers_apart(s, tmp_path):
     """The first wall is gone here: a statement that asks for everybody's rows, or names another customer."""
     a, b = s.tenant("A"), s.tenant("B")
     worker(s, b).event("theirs")
-    c = db.Connection(s.worker, a, s.schema)
+    c, api = db.Connection(s.worker, a, s.schema), db.Connection(s.api, a, s.schema)
     for table in db.OWN:
         column = "id" if table == "tenants" else "tenant"
-        assert c.execute(f"select count(*) from {table} where {column}=?", (b,)).fetchone()[0] == 0
+        assert (api if table == "pending_connections" else c).execute(f"select count(*) from {table} where {column}=?", (b,)).fetchone()[0] == 0
         assert s.sql(f"select count(*) from {table} where {column} = %s", (b,))[0][0] or table not in ("tenants", "jobs", "recovery_events")
     for sql in ("update recovery_events set event='changed' where tenant=?", "update tenants set turn=true where id=?"):
         c.begin()

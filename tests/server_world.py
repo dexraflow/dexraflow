@@ -67,7 +67,7 @@ class ServerWorld:
         self.approvers.write_text("{}")
         self.admin, self.gtm, self.n = Admin(self.pg.owner, self.pg.schema), {}, 0
         self.settings = Settings(self.pg.api, Sealer((self.folder / "worker.pub").read_bytes()), Journal(self.journal, lambda: self.now()), Logins(ISSUER, AUDIENCE, lambda token: LOGIN_KEY.public_key()), "cli",
-                                 self.pg.schema, local, clock=lambda: self.now(), **settings)
+                                 self.pg.schema, local=local, clock=lambda: self.now(), **settings)
         self.client = TestClient(create(self.settings), raise_server_exceptions=False)
         self.setup = self.worker()
         self.tmp = tmp_path

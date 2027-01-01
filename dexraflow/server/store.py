@@ -41,7 +41,7 @@ class Store:
             return out
         except BaseException as e:
             self._c.execute("rollback")
-            if isinstance(e, psycopg2.Error) and not isinstance(e, psycopg2.errors.UniqueViolation):
+            if isinstance(e, psycopg2.Error) and not isinstance(e, (psycopg2.errors.UniqueViolation, psycopg2.errors.RaiseException)):
                 raise DexraflowError("DX502", f"The server's database is not available ({type(e).__name__})", fix="Try again.") from e
             raise
 
@@ -121,7 +121,7 @@ class Store:
         It belongs to nobody until the worker has opened it with the key: a name alone can be written by anybody."""
         # Not "on conflict do update": that would need the right to read the sealed key, which the API's user does not have.
         def put(run: Callable[..., Any]) -> None:
-            if not run("update connections set address=?, account=?, sealed=?, by_whom=?, created_at=clock_timestamp() where service=?", (address, account, sealed, by, service)).rowcount:
+            if not run("update connections set address=?, account=?, sealed=?, by_whom=?, created_at=clock_timestamp(), kind='key', scopes='', token_ends=null, renewed_at=null, broken='' where service=?", (address, account, sealed, by, service)).rowcount:
                 run("insert into connections (service, address, account, sealed, by_whom) values (?,?,?,?,?)", (service, address, account, sealed, by))
         self._together(put)
 

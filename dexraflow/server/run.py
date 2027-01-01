@@ -38,6 +38,17 @@ def _logs() -> None:
         logging.getLogger(name).setLevel(logging.ERROR)
 
 
+def _console() -> Any:
+    """The login of the console at the login service, or None: then this server has no login for browsers."""
+    from .web import Console
+    client, secret = (os.environ.get(f"DEXRAFLOW_CONSOLE_CLIENT_{x}", "").strip() for x in ("ID", "SECRET"))
+    if bool(client) != bool(secret) or client and not os.environ.get("DEXRAFLOW_LOGIN_ISSUER"):
+        raise DexraflowError("DX102", "The console needs DEXRAFLOW_CONSOLE_CLIENT_ID, DEXRAFLOW_CONSOLE_CLIENT_SECRET and DEXRAFLOW_LOGIN_ISSUER")
+    if client and client == os.environ.get("DEXRAFLOW_LOGIN_AUDIENCE"):      # what the login service says to a browser would be a login for every program
+        raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_AUDIENCE must not be the client id of the console", fix="Give this server a name of its own at the login service.")
+    return Console(client, secret) if client else None
+
+
 def api(port: int, local: bool) -> int:
     import uvicorn
 
@@ -50,17 +61,18 @@ def api(port: int, local: bool) -> int:
         raise DexraflowError("DX102", "DEXRAFLOW_LOGIN_ISSUER must start with https://")
     _logs()
     settings = Settings(_need("DEXRAFLOW_API_DSN"), Sealer(Path(_need("DEXRAFLOW_WORKER_PUB")).read_bytes()), Journal(_need("DEXRAFLOW_JOURNAL")),
-                        Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE")) if issuer else None,
-                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"), local, _only(local))
+                        Logins(issuer, _need("DEXRAFLOW_LOGIN_AUDIENCE"), clients=frozenset(os.environ.get("DEXRAFLOW_LOGIN_CLIENTS", "").replace(",", " ").split())) if issuer else None,
+                        os.environ.get("DEXRAFLOW_LOGIN_CLIENT_ID", ""), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"),
+                        public_url=os.environ.get("DEXRAFLOW_PUBLIC_URL") or (f"http://localhost:{port}" if local else ""), console=_console(), local=local, only=_only(local))
     # Only this computer can reach it. In a cloud, what ends TLS stands in front of it.
-    uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False)
+    uvicorn.run(create(settings), host="127.0.0.1", port=port, access_log=False, server_header=False, proxy_headers=False)      # whose word about the sender counts is decided in `web.sender`
     return 0
 
 
 def egress(port: int) -> int:
     from .egress import Proxy, connected
     _logs()
-    with Proxy(("127.0.0.1", port), connected(_need("DEXRAFLOW_WORKER_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"))) as p:
+    with Proxy(("127.0.0.1", port), connected(_need("DEXRAFLOW_EGRESS_DSN"), os.environ.get("DEXRAFLOW_SERVER_SCHEMA", "public"))) as p:
         p.serve_forever()
     return 0
 

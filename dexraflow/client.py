@@ -18,7 +18,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Generic, Iterator, TypeVar
+from typing import Any, Callable, Generic, Iterable, Iterator, TypeVar
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -277,13 +277,7 @@ class Recovery:
 
     def history(self, target: str = "") -> Iterator[dict[str, Any]]:
         """The newest first, page after page."""
-        before = None
-        while True:
-            page = self._c._get("/v1/recovery/history", **{k: v for k, v in (("target", target), ("before", before)) if v})
-            yield from page["events"]
-            before = page["next"]
-            if not before:
-                return
+        return self._c._pages("/v1/recovery/history", **({"target": target} if target else {}))
 
 
 class Jobs:
@@ -323,6 +317,26 @@ class Connections:
         return self._c._send("DELETE", f"/v1/connections/{quote(service, safe='')}")
 
 
+class Keys:
+    """The API keys of the project. Only a person with the role admin can use this: a program never makes or switches off a key."""
+
+    def __init__(self, client: "Dexraflow"):
+        self._c = client
+
+    def list(self) -> list[dict[str, Any]]:
+        return self._c._get("/v1/keys")["keys"]
+
+    def new(self, name: str, roles: Iterable[str] = ("viewer", "operator"), days: int = 90) -> dict[str, Any]:
+        """`key` in the answer is the only time that it is shown."""
+        said = self._c._post("/v1/keys", {"name": name, "roles": [*roles], "days": days})
+        hide(said["key"])
+        return said
+
+    def off(self, number: int) -> dict[str, Any]:
+        """At once, and for good. Its jobs end before the next lead."""
+        return self._c._send("DELETE", f"/v1/keys/{int(number)}")
+
+
 def as_it_is(request: Any) -> Any:
     """For `requests`: the login is in the headers already. Without this, and with a session of the program's own, a password in ~/.netrc would be sent in place of the key."""
     return request
@@ -352,12 +366,41 @@ class Dexraflow:
             raise DexraflowError("DX102", "The API key has characters that do not belong in a key", fix="Copy it again.")
         self._key, self._s, self._timeout, self._sleep = hide(key), session or own_session(), timeout, sleep
         self.recovery, self.jobs, self.policies, self.connections = Recovery(self), Jobs(self), Policies(self), Connections(self)
+        self.keys = Keys(self)
 
     def me(self) -> dict[str, Any]:
         return self._get("/v1/me")
 
+    def project(self) -> dict[str, Any]:
+        """Its name, whether it is paused, and how many people can approve."""
+        return self._get("/v1/project")
+
+    def new_project(self, name: str, invite: str = "") -> dict[str, Any]:
+        """Only with the login of a person who has no project yet, and only where the server allows it."""
+        return self._post("/v1/projects", {"name": name, **({"invite": invite} if invite else {})})
+
+    def people(self) -> list[dict[str, Any]]:
+        return self._get("/v1/people")["people"]
+
+    def targets(self) -> list[dict[str, Any]]:
+        """Which accounts, campaigns and channels Dexraflow may write to."""
+        return self._get("/v1/targets")["targets"]
+
+    def audit(self) -> Iterator[dict[str, Any]]:
+        """Who set up, changed or switched off what, the newest first, page after page."""
+        return self._pages("/v1/audit")
+
     def connectors(self) -> list[dict[str, Any]]:
         return self._get("/v1/connectors/capabilities")["connectors"]
+
+    def _pages(self, path: str, **query: Any) -> Iterator[dict[str, Any]]:
+        before = None
+        while True:
+            page = self._get(path, **query, **({"before": before} if before else {}))
+            yield from page["events"]
+            before = page["next"]
+            if not before:
+                return
 
     def _get(self, path: str, **query: Any) -> dict:
         return self._send("GET", path, query=query, again=True)

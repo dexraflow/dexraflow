@@ -220,11 +220,15 @@ def test_login_with_a_code_in_the_browser(w, c, tmp_path, monkeypatch):
         remote.saved()
 
 
+# n8n itself, whatever watches the server, and a browser.
+NOT_FOR_THE_SDK = {"/v1/executions/events", "/healthz", "/auth/login", "/auth/callback", "/auth/logout", "/v1/session"}
+
+
 def test_the_sdk_knows_every_address_of_the_api(w):
     """The API's own description, compared with what the SDK can ask for."""
     import inspect
     source = inspect.getsource(sdk) + inspect.getsource(remote)
-    missing = [p for p in w.client.app.openapi()["paths"] if p != "/v1/executions/events" and p.replace("/v1/recovery/plans/{target}", "").replace("/v1/recovery/batches/{target}", "").split("{")[0].rstrip("/") not in source]
+    missing = [p for p in w.client.app.openapi()["paths"] if p not in NOT_FOR_THE_SDK and p.replace("/v1/recovery/plans/{target}", "").replace("/v1/recovery/batches/{target}", "").split("{")[0].rstrip("/") not in source]
     assert not missing, missing
 
 

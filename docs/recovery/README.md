@@ -284,10 +284,13 @@ n8n's HubSpot node can be the cause. It leaves the owner out, without an error, 
 | has any owner, also another one than the policy names | done. A colleague may have taken it, and it is never changed |
 | is completed | done, with or without an owner |
 | has no owner, and neither the policy nor n8n's HubSpot node names one | done, and the line says that it has no owner. This is for teams that share their tasks |
-| has no owner, and it is not known that it should have one | not known, a person has to look |
+| has no owner, n8n's HubSpot node takes it from the data of the run (`{{ ... }}`), the contact has none either, and the policy names none | not known, exit code 4, a person has to look |
+| has no owner, and for another reason it is not known that it should have one | not known, a person has to look |
 | HubSpot does not say whether it has one | not known, when it should have one |
 
 - **Your tasks have no owner on purpose, but your contacts do?** Put the task into a policy of its own, without `outcome.owner`.
+- **You leave the task to everybody when the contact has no owner?** No word in the policy says that this is meant, so Dexraflow asks at each look. Give the task an owner or complete it. Or make those tasks in n8n with
+  a HubSpot node of their own, without an owner, behind an IF node.
 - An HTTP Request node is not read for an owner. There only the policy tells.
 - Until the task has an owner, a Slack message and a lemlist enrollment of the same policy wait.
 - Dexraflow does not fill in the owner. Do it in HubSpot. The next look then says done.

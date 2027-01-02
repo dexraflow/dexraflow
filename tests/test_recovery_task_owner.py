@@ -70,7 +70,32 @@ def test_a_node_that_names_an_owner_is_enough_and_the_sentence_says_how_it_is_lo
     w = native(handoff(tmp_path, rule=False, contact=contact), **{field: given})
     next(n for n in w.n8n.executions["7001"]["workflowData"]["nodes"] if n["name"] == STEP)["typeVersion"] = version
     f = task(w)
-    assert unowned(f) and f.reason.endswith("The HubSpot node 'Create follow-up task' in n8n names an owner. " + how)
+    if contact is None and "{{" in given:
+        assert (f.verification, f.human_required, f.recoverable) == (UNKNOWN, True, False) and f.reason.endswith("give it one in HubSpot. " + how)
+    else:
+        assert unowned(f) and f.reason.endswith("The HubSpot node 'Create follow-up task' in n8n names an owner. " + how)
+
+
+@pytest.mark.parametrize("given", ["={{ Number($json.properties.hubspot_owner_id) }}", "={{ $json.owner }}"])
+def test_a_node_that_hands_on_the_owner_of_a_contact_without_one_is_not_known(tmp_path, given):
+    """Some teams leave such a task to everybody. That is no conflict, but nobody can tell it from a lost owner either, so a person looks and no message goes out."""
+    w = native(handoff(tmp_path, rule=False, contact=None), ownerId=given)
+    w.edit("\nrecovery:", '\n  message: {destination: slack, step: Tell sales, channel: C0123456789, text: "New qualified lead", about: lead.email}\n\nrecovery:')
+    w.edit("create_follow_up_task]", "create_follow_up_task, send_channel_message]")
+    e = w.n8n.executions["7001"]
+    e["workflowData"]["nodes"].append({"name": "Tell sales", "type": "n8n-nodes-base.slack", "typeVersion": 2, "parameters": {}})
+    e["workflowData"]["connections"][STEP] = {"main": [[{"node": "Tell sales", "type": "main", "index": 0}]]}
+    e["data"]["resultData"]["runData"]["Tell sales"] = [{"startTime": 2, "executionTime": 1, "executionStatus": "error", "source": [{"previousNode": STEP}], "error": {"message": "Not in channel"}}]
+    for name, value in {"lead_score": "87", "qualification_status": "qualified"}.items():
+        w.hubspot.change("555", name, value, "INTEGRATION", T0 + timedelta(seconds=5))
+    f = task(w)
+    assert (f.verification, f.human_required, f.recoverable, f.failure_class) == (UNKNOWN, True, False, c.UNSUPPORTED)
+    assert "it is not known that it should have one. The HubSpot node 'Create follow-up task' in n8n takes the owner from the data of the run, and the contact has no owner either" in f.reason
+    assert look(w, "inspect")[0] == 4 and w.look()[-1].verification == UNKNOWN and not w.slack.writes
+    w.hubspot.change("555", "hubspot_owner_id", "101", "INTEGRATION", T0 + timedelta(seconds=5))
+    assert unowned(task(w))                                       # the contact has one, so it was lost on the way
+    only(w)["hubspot_owner_id"] = "102"
+    assert task(w).verification == COMPLETE
 
 
 @pytest.mark.parametrize("of", [{"ownerId": "="}, {"ownerId": " "}, {"ownerId": "={{ }}"}, {"ownerId": "0"}, {"ownerIds": []}])

@@ -64,6 +64,7 @@ All notable changes to this project are recorded here. The format follows
     **This holds for plans that are approved already, too**
   - **a follow-up task without an owner is not called done any more when it should have one:** when the policy has `outcome.owner` for this lead, or an owner is filled in at n8n's own HubSpot node. That node leaves
     the owner out, without an error, when the id comes as text. The exit code is 5 where it was 0, a person has to look, and a Slack message or a lemlist enrollment of the same policy waits until the task has an owner.
+    When that node takes the owner from the data of the run, and the contact has none either, it is "not known", with exit code 4.
     Nothing changes for a task with any owner, a completed one, and teams whose tasks have none on purpose. Dexraflow does not fill in the owner. Policies keep their digest, and HubSpot needs no new permission.
     **A plan approved before whose message or enrollment now waits stops at `apply`, its repair of the contact too**
   - a task that Dexraflow made is read back for its owner, too

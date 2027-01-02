@@ -262,21 +262,26 @@ def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]
     return seen
 
 
-def _gives_owner(node: dict) -> str | None:
-    """Does n8n's HubSpot node name an owner for the task it makes? "" when it names none, else how this node can lose it. None for any other node.
+def _owner_field(node: dict) -> str | None:
+    """What is filled in as the owner of the task that n8n's HubSpot node makes, "" when nothing is. None for any other node.
     The field is `ownerId` from version 2.2 on, and `ownerIds` before."""
     p = _parameters(node)
     if _kind(node) != "hubspot" or p.get("resource") != "engagement" or p.get("type") != "task":
         return None
     more = p.get("additionalFields")
     to = more.get("associations") if isinstance(more, dict) else None
-    given = [x for k in ("ownerId", "ownerIds") if isinstance(to, dict) and (x := to.get(k)) and re.sub(r"[\s={}]", "", str(x)) not in ("", "0")]      # an expression without anything in it names nobody
+    return next((str(x) for k in ("ownerId", "ownerIds") if isinstance(to, dict) and (x := to.get(k)) and re.sub(r"[\s={}]", "", str(x)) not in ("", "0")), "")      # an expression without anything in it names nobody
+
+
+def _gives_owner(node: dict) -> str | None:
+    """Does n8n's HubSpot node name an owner for the task it makes? "" when it names none, else how this node can lose it. None for any other node."""
+    given = _owner_field(node)
     if not given:
-        return ""
+        return given
     version = node.get("typeVersion")
     if isinstance(version, (int, float)) and version < 2.2:
         return "A node older than version 2.2 does not send it as the owner of the task. Use a newer one"
-    if "Number(" in str(given[0]):
+    if "Number(" in given:
         return "That node leaves it out without an error when the id is empty. Look where the id comes from"
     return "That node leaves it out without an error when the id is text or empty. Put Number(...) around the id"
 
@@ -740,6 +745,7 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.looped = _looped(_links(workflow))
         ex.makes = {str(n.get("name")): made for n in nodes if (made := _makes(n))}
         ex.gives_owner = {str(n.get("name")): gives for n in nodes if (gives := _gives_owner(n)) is not None}
+        ex.looks_up_owner = {n for n in ex.gives_owner if "{{" in (_owner_field(next(x for x in nodes if str(x.get("name")) == n)) or "")}
         ex.asks = {str(n.get("name")) for n in nodes if _ASKS.search(str(_parameters(n).get("operation") or ""))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
         by_name = {str(n.get("name")): n for n in nodes}

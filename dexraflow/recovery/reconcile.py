@@ -726,6 +726,9 @@ def _task_without_owner(out: Reconciliation, asked: Asked | None) -> None:
         f.reason += ", but HubSpot did not say whether it has an owner"
     elif rule and not named and rule.verification != COMPLETE and asked and asked.answer is None:
         f.reason += f", but it has no owner, and it is not known that it should have one. {asked.why[:1].upper()}{asked.why[1:]}"
+    elif not rule and not out.owner_id and f.step in out.execution.looks_up_owner:          # perhaps the contact's owner, and then there was nothing to lose
+        f.reason += (f", but it has no owner, and it is not known that it should have one. The HubSpot node {f.step!r} in n8n takes the owner from the data of the run, and the contact has no owner either. "
+                     f"If the task should have one, give it one in HubSpot. {gives}")
     else:
         by_n8n = not ours and f.execution_state == REPORTED_SUCCESS
         where = ("" if not by_n8n else f"The HubSpot node {f.step!r} in n8n names an owner. {gives}" if gives else

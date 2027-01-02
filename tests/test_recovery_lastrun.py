@@ -178,6 +178,21 @@ def test_a_workflow_that_n8n_does_not_know_is_not_healthy(tmp_path):
     assert detect(w, "--json")[0] == 4
 
 
+def test_a_look_at_successful_runs_that_finds_no_run_at_all_is_not_fine(tmp_path):
+    """A workflow that never failed shows its successful runs. So with check_successful no execution at all is a wrong id, or runs that nobody can check."""
+    w = World(tmp_path)
+    w.ran(failing=None, status="success")
+    w.edit("id: lead_qualification", "id: lead_qualfication")
+    assert detect(w)[0] == 0 and detect(w, "--include-success")[0] == detect(w, "--include-success", "--json")[0] == 4
+    w.edit("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")
+    code, text = detect(w)
+    assert code == detect(w, "--notify")[0] == 4 and "So nothing was checked" in text
+    w.edit("id: lead_qualfication", "id: lead_qualification")
+    w.now += 48 * HOUR                                            # the right id, and a quiet day
+    code, text = detect(w)
+    assert code == 0 and "So nothing was checked" not in text
+
+
 def test_no_answer_does_not_prove_that_n8n_does_not_know_the_workflow(tmp_path, monkeypatch):
     def no_answer(*a):
         raise EvidenceUnavailable("n8n did not answer")

@@ -475,7 +475,8 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
         first = False
         quiet = seen.last_run and seen.last_run.state != lastrun.RAN
         strange = not found and not service.engine(LOOK).listed and _not_known(service, policy.workflow_id)
-        code = EXIT_FOUND if seen.last_run and seen.last_run.state == lastrun.NOT_RUN else _code(found) or (0 if complete and not quiet else EXIT_UNSURE)
+        unseen = strange and (a.include_success or policy.check_successful)          # asked for the successful runs too, and there is not one
+        code = EXIT_FOUND if seen.last_run and seen.last_run.state == lastrun.NOT_RUN else _code(found) or (0 if complete and not quiet and not unseen else EXIT_UNSURE)
         problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
         quiet_told = _tell_quiet(service, policy, seen, channel) if channel else ""
         if a.json:

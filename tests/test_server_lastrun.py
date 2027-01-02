@@ -36,3 +36,20 @@ def test_the_look_of_the_server_says_that_the_workflow_did_not_run(w):
     run["startedAt"] = (c.gtm.now - timedelta(hours=30)).isoformat()
     said = look()["quiet"]
     assert said.startswith("No run started in the last 24 hours") and "example.com" not in json.dumps(said)
+
+
+def test_the_look_of_the_server_says_that_n8n_knows_no_run_of_the_workflow(w):
+    """Most often a wrong `workflow.id`. An empty look would read as "nothing was found undone"."""
+    c = w.ready()
+    c.gtm.batch(2)
+    text = c.gtm.path.read_text(encoding="utf-8")
+
+    def look(policy):
+        assert c.admin.call("POST", "/v1/policies", {"text": policy}).status_code == 201
+        w.pg.sql("update jobs set not_before = clock_timestamp()")
+        while w.work():
+            pass
+        return next(p["last_look"] for p in c.operator.call("GET", "/v1/policies").json()["policies"] if p["last_look"])
+    wrong = look(text.replace("id: lead_qualification", "id: lead_qualfication"))
+    assert wrong["problem"] == "" and "no execution of a workflow with the id lead_qualfication" in wrong["quiet"] and "So nothing was checked" in wrong["quiet"]
+    assert look(text + "# the right id again\n")["quiet"] == ""

@@ -51,7 +51,7 @@ All notable changes to this project are recorded here. The format follows
   - two `--policy` options in one command are refused. Before, the first one was left out without a word
   - a policy file that does not exist is said to be missing, with a next step that helps
   - `detect` says when n8n shows no execution at all of the policy's `workflow.id`, which is often a wrong id. The exit code stays 0, because a workflow that never failed can look the same when n8n does not save successful runs. With `expect_run_every_hours`, `check_successful`
-    or `--include-success` it is 4
+    or `--include-success` it is 4. The server's look says it under `quiet`, and the console no longer says that nothing was found undone
   - a Slack message or a lemlist enrollment waits for a person when a step before it that writes to a CRM, and that the policy does not cover, failed, is not known to have worked, or was due
     and never ran. Before, "New deal" could be sent about a deal that was never made. **A plan approved before that is now held waits as a whole, its repair of the contact too**
   - a contact that is not in HubSpot because this execution failed to save it is not said to be "deleted or merged". The step and its error are named, and n8n's own retry where no step before it wrote anything.

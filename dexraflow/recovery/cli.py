@@ -31,7 +31,6 @@ from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, NOT_
 from .reconcile import LABEL, MISSING
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 from .service import as_json as _as_json
-from .sources import EvidenceUnavailable
 
 Out = Callable[[str], None]
 ACTIONS = ("validate", "inspect", "detect", "plan", "show", "approve", "reject", "cancel", "apply", "status", "history", "report", "purge", "demo")
@@ -408,14 +407,6 @@ def _tell_quiet(service: RecoveryService, policy: Any, seen: Detected, notifier:
         return "failed"
 
 
-def _not_known(service: RecoveryService, workflow_id: str) -> bool:
-    """True only when n8n answered that it has no execution of this workflow. No answer proves nothing."""
-    try:
-        return not lastrun.listed_ever(service.engine(LOOK).source, workflow_id)
-    except EvidenceUnavailable:
-        return False
-
-
 def _channel(as_json: bool) -> Any:
     from ..notify import ConsoleNotifier, get_notifier
     channel = get_notifier()
@@ -474,7 +465,7 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             continue
         first = False
         quiet = seen.last_run and seen.last_run.state != lastrun.RAN
-        strange = not found and not service.engine(LOOK).listed and _not_known(service, policy.workflow_id)
+        strange = bool(seen.never_listed)
         unseen = strange and (a.include_success or policy.check_successful)          # asked for the successful runs too, and there is not one
         code = EXIT_FOUND if seen.last_run and seen.last_run.state == lastrun.NOT_RUN else _code(found) or (0 if complete and not quiet and not unseen else EXIT_UNSURE)
         problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
@@ -511,8 +502,7 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             if seen.unfinished:
                 out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
             if strange:
-                out(f"\nn8n shows no execution of a workflow with the id {text(policy.workflow_id)}, however old. So nothing was checked. Compare `workflow.id` in the policy with the "
-                    "end of the workflow's address in n8n. If the id is right, the workflow never ran, or its executions were deleted or not saved: n8n lists only what it saves.")
+                out(f"\n{text(lastrun.nothing_listed(seen.never_listed), 600)}")
             elif not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not (a.include_success or policy.check_successful):

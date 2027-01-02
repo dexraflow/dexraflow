@@ -44,6 +44,12 @@ def listed_ever(source: EvidenceSource, workflow_id: str) -> bool:
     return bool(source.executions(workflow_id, EVER, 1).executions)
 
 
+def nothing_listed(workflow_id: str) -> str:
+    """For a person, when `listed_ever` says no. An empty list must not look like "all is well"."""
+    return (f"n8n shows no execution of a workflow with the id {workflow_id}, however old. So nothing was checked. Compare `workflow.id` in the policy with the "
+            "end of the workflow's address in n8n. If the id is right, the workflow never ran, or its executions were deleted or not saved: n8n lists only what it saves.")
+
+
 def check(source: EvidenceSource, policy: Policy, now: datetime) -> LastRun:
     """For a policy with `expect_run_every_hours`."""
     hours, last, kept = policy.expect_run_every_hours, None, False

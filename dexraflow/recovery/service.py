@@ -28,6 +28,7 @@ from .engine import RecoveryEngine
 from .model import Execution
 from .policy import Policy
 from .reconcile import Reconciliation
+from .sources import EvidenceUnavailable
 from .together import at_once
 
 STORED, LOOK, APPLY = "stored", "look", "apply"          # what a connection is for: only the ledger, only reading, or writing
@@ -98,6 +99,7 @@ class Detected:
     left: list[tuple[str, str]] = field(default_factory=list)       # (execution, one of LEFT): it could be corrected, and got no plan now
     confirmed: set[str] = field(default_factory=set)                # successful executions of which every outcome is there, also from earlier looks
     last_run: lastrun.LastRun | None = None                         # did it run as often as the policy expects? None: the policy does not say
+    never_listed: str = ""                  # the policy's `workflow.id`, when n8n answered that it has no execution of it at all
 
     @property
     def problem(self) -> str:
@@ -106,8 +108,10 @@ class Detected:
 
     @property
     def quiet(self) -> str:
-        """That the workflow did not run as often as the policy expects, or that nobody can tell. What `results` says holds all the same."""
-        return lastrun.said(self.last_run) if self.last_run and self.last_run.state != lastrun.RAN else ""
+        """That the workflow did not run as often as the policy expects, or that nobody can tell, or that n8n shows no execution of it at all. What `results` says holds all the same."""
+        if self.last_run and self.last_run.state != lastrun.RAN:
+            return lastrun.said(self.last_run)
+        return lastrun.nothing_listed(self.never_listed) if self.never_listed else ""
 
     @property
     def refused(self) -> dict[str, dict[str, int]]:
@@ -172,7 +176,15 @@ class RecoveryService:
                 and all(r.confirmed for r in rows)}
         fine -= set(self.ledger.unclear()) if fine else set()
         return Detected(results, complete, engine.unfinished, at, lookback_hours, confirmed=fine | {x for x in confirmed if x in engine.listed},
-                        last_run=lastrun.check(engine.source, policy, at) if policy.expect_run_every_hours else None)
+                        last_run=lastrun.check(engine.source, policy, at) if policy.expect_run_every_hours else None,
+                        never_listed=policy.workflow_id if not results and not engine.listed and self._never_listed(policy) else "")
+
+    def _never_listed(self, policy: Policy) -> bool:
+        """True only when n8n answered that it has no execution of this workflow. No answer proves nothing."""
+        try:
+            return not lastrun.listed_ever(self.engine(LOOK).source, policy.workflow_id)
+        except EvidenceUnavailable:
+            return False
 
     def propose_found(self, policy: Policy, found: Detected, by: str, next_look: timedelta = PATIENCE, made: Callable[[Planned], None] = lambda p: None) -> list[Planned]:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.

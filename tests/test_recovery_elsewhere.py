@@ -318,7 +318,7 @@ REQUEST = {"kind": "httpRequest"}
 
 @pytest.mark.parametrize("deal, held", [
     ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals"}}, True),
-    ({**REQUEST, "parameters": {"method": "POST", "url": "https://acme.pipedrive.com/api/v2/deals"}}, True),
+    ({**REQUEST, "parameters": {"method": "POST", "url": "https://example-company.pipedrive.com/api/v2/deals"}}, True),
     ({"kind": "pipedrive", "parameters": {"resource": "deal", "operation": "create"}}, True), ({"kind": "salesforce", "parameters": {}}, True),
     ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals/search"}}, False),
     ({**REQUEST, "parameters": {"method": "POST", "url": "https://api.hubapi.com/crm/v3/objects/deals/batch/read"}}, False),

@@ -329,7 +329,8 @@ def _asked(kind: str, policy: Policy, execution: Execution) -> Asked | None:
             return Asked(None, f"{says}, but n8n has no reliable record of whether this step ran", seen, c.UNSUPPORTED, True)
         if step.name in execution.due or not set(every) & set(rule.decided_at):
             return Asked(None, f"{says}, but no step that `only_when.decided_at` names kept the workflow from it. So the rule of the policy and the one in n8n may not be the same", seen, c.UNSUPPORTED, True)
-        if AWAY not in [every.get(n) for n in rule.decided_at] and (passed := _let_on(rule, rows, policy, execution, every)):
+        failed = execution.status != "success" or any(x.state in (FAILED, UNKNOWN) for x in execution.steps.values())          # a run that ended well was sent another way on purpose
+        if failed and AWAY not in [every.get(n) for n in rule.decided_at] and (passed := _let_on(rule, rows, policy, execution, every)):
             return Asked(None, f"{says}, but {passed!r} had this value and let the lead go on, and the workflow failed before {next(n for n in rule.decided_at if n in every)!r} could decide. "
                                "So the rule of the policy and the one in n8n may not be the same. A person has to look", seen, c.UNSUPPORTED, True)
         return Asked(False, f"{says}. The workflow did not do it either", seen)

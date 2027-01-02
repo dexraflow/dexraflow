@@ -264,6 +264,20 @@ def test_it_stays_not_due_when_one_of_them_said_no_or_the_first_could_not_know(t
     assert seen(w).verification == NOT_DUE and cli(w, "detect")[0] == 0, seen(w).reason
 
 
+@pytest.mark.parametrize("looked, status, done", [("sent away", "success", True), ("sent away", "error", False), ("went on", "success", False)])
+def test_a_run_that_ended_well_before_the_second_of_two_steps_is_not_due(tmp_path, looked, status, done):
+    """A third step between them, which decided_at does not name, sent the lead away. Nothing failed before Enough?, so nothing is in doubt. When something did fail on the way, it stays not known."""
+    w = two_gates(tmp_path, {"tier": "hot", "score": 50})
+    e = w.n8n.executions["7001"]
+    runs = e["data"]["resultData"]["runData"]
+    if looked == "sent away":
+        runs["Look up"][0].pop("error")
+        runs["Look up"][0].update(executionStatus="success", data={"main": [[]]})
+    e.update(status=status, finished=status == "success")
+    f = seen(w)
+    assert (f.verification, cli(w, "detect")[0]) == ((NOT_DUE, 0) if done else (UNKNOWN, EXIT_UNSURE)), f.reason
+
+
 # ---------------------------------------------------------------- every step that decides has to be named
 def two(tmp_path, at, way="early"):
     w = world(tmp_path, rule=rule_of("{value: source.tier, is: hot}", at=at))

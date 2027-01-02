@@ -143,13 +143,13 @@ def test_words_that_only_look_alike_without_their_spaces_are_two_titles(tmp_path
     assert task(w).verification == INCOMPLETE
 
 
-@pytest.mark.parametrize("lead", [{}, {"name": ""}, {"name": None}, {"name": " "}, {"name": "\t"}, {"name": "\u00a0"}, {"name": "\u200b"}, {"name": ["Ada"]}])
+@pytest.mark.parametrize("lead", [{}, {"name": ""}, {"name": None}, {"name": " "}, {"name": "\t"}, {"name": "\u00a0"}, {"name": "\u200b"}, {"name": "\u3164"}, {"name": "\u2800 \ufe0f"}, {"name": ["Ada"]}])
 def test_a_title_without_its_value_is_not_known(tmp_path, lead):
     f = task(world(tmp_path, PARTS, **lead))
     assert f.verification == UNKNOWN and not f.recoverable
 
 
-@pytest.mark.parametrize("name", ["", " ", "\u200b"])
+@pytest.mark.parametrize("name", ["", " ", "\u200b", "\u3164", "\u2800"])
 def test_a_part_that_may_be_empty_is_left_out_and_the_plan_says_so(tmp_path, name):
     w = world(tmp_path, PARTS.replace("source.name}", "source.name, when_empty: leave_out}"), name=name)
     plan = w.planned()
@@ -353,7 +353,7 @@ def test_a_region_with_a_route_keeps_it_and_nothing_is_said(tmp_path):
     assert f.changes[0].after == "101" and not any("no route" in e for e in f.evidence)
 
 
-@pytest.mark.parametrize("region", ["", None, " ", "\t", "\u00a0", "\u200b", "EMEA", "e mea", ["emea"]])
+@pytest.mark.parametrize("region", ["", None, " ", "\t", "\u00a0", "\u200b", "\u3164", "\u2800", "EMEA", "e mea", ["emea"]])
 def test_a_region_that_is_empty_or_almost_a_known_one_gets_nobody(tmp_path, region):
     f = owner(routed(tmp_path, region))
     assert f.verification == UNKNOWN and not f.recoverable

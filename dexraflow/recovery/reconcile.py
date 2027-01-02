@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from ..errors import mask
+from ..util import visible
 from . import classify as c
 from .destinations import AUTH, PERMISSION, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (AWAY, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, GIVEN, HELD, INCOMPLETE, MESSAGE, NOT_DUE, NOT_EXECUTED, OPEN, OUT_OF_SCOPE, OWNER, PASSES, REPORTED_SUCCESS, SETTLED, TASK, UNCOVERED, UNKNOWN, UPDATE,
@@ -242,7 +243,8 @@ class Asked:
 
 
 def _letters(x: str) -> str:
-    return "".join(y for y in unicodedata.normalize("NFKC", x) if not y.isspace() and unicodedata.category(y) != "Cf").casefold()
+    """What a person sees of it, without spaces and without capitals. "" when that is nothing."""
+    return "".join(y for y in unicodedata.normalize("NFKC", x) if not y.isspace() and visible(y)).casefold()
 
 
 def _equals(value: Any, want: str | bool | Decimal) -> bool | None:

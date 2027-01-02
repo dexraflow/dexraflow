@@ -37,6 +37,38 @@ All notable changes to this project are recorded here. The format follows
     execution was stopped, and HubSpot's reason for a refused write is shown
   - a new database file can only be read by its user
   - an error that a disabled step only handed on from an earlier one is not taken for its own
+- `dexraflow recovery` (experimental), tested with simulated services:
+  - a HubSpot node of n8n whose operation is left out, because it is the default, is read as what it does. What comes after one
+    that creates a deal or a company counts as wanted
+  - **a run in which a step outside of the policy failed is not called complete any more.** `inspect`, `detect` and `plan` name the step with n8n's error,
+    and end with exit code 4 where they ended with 0. So do plans, batches, the server's daily look and the console. This is about runs that are looked at: one that
+    n8n calls successful still needs `check_successful` or `--include-success`. **A plan or a batch from before that does not name the step is made again
+    when you run `plan`, and has to be approved again**, so that whoever approves reads it wherever the plan is shown. The daily look does the same with one that still waits. Without a new plan, `apply` still
+    writes the values that were approved, but stops at a message or an enrollment whose plan does not name the step before it
+  - n8n's sentence for HTTP 429 is understood for HubSpot without the number, which a step that goes on after an error leaves out. The cause was "unknown or unsupported", and nothing was repaired.
+    It is "Rate limiting" now
+  - "None." is not printed any more where Dexraflow has nothing to propose. The model, memory and output parser of an AI agent are no longer named as steps that can have done the work
+  - two `--policy` options in one command are refused. Before, the first one was left out without a word
+  - a policy file that does not exist is said to be missing, with a next step that helps
+  - `detect` says when n8n shows no execution at all of the policy's `workflow.id`, which is often a wrong id. The exit code stays 0, because a workflow that never failed can look the same when n8n does not save successful runs. With `expect_run_every_hours`, `check_successful`
+    or `--include-success` it is 4. The server's look says it under `quiet`, and the console no longer says that nothing was found undone
+  - a Slack message or a lemlist enrollment waits for a person when a step before it that writes to a CRM, and that the policy does not cover, failed, is not known to have worked, or was due
+    and never ran. Before, "New deal" could be sent about a deal that was never made. **A plan approved before that is now held waits as a whole, its repair of the contact too**
+  - a contact that is not in HubSpot because this execution failed to save it is not said to be "deleted or merged". The step and its error are named, and n8n's own retry where no step before it wrote anything.
+    For policies with `subject.key: email`
+  - a message in Slack that only has the policy's words and a name, a company or a deal is not taken as proof any more: it can be about another lead of the same company. A person has to look,
+    unless it has Dexraflow's id for this lead, or n8n kept Slack's. With the lead's own email address in `about` nothing changes
+  - a step that did not run is not said to have failed to finish: the workflow may have gone another way
+  - a Slack step that asks a question and waits for the answer ("send and wait for response") is not replaced by a message without buttons any more. A person has to look. **A plan approved before stops at `apply`**
+  - a follow-up task that n8n made under another title is found by the id in n8n's record. Before, the lead stayed open, and its Slack message and lemlist enrollment with it
+  - another task on the contact, made after the execution began, is no longer passed over in silence: the plan says "please check". When one comes after the plan was made, `apply` writes nothing.
+    **This holds for plans that are approved already, too**
+  - **a follow-up task without an owner is not called done any more when it should have one:** when the policy has `outcome.owner` for this lead, or an owner is filled in at n8n's own HubSpot node. That node leaves
+    the owner out, without an error, when the id comes as text. The exit code is 5 where it was 0, a person has to look, and a Slack message or a lemlist enrollment of the same policy waits until the task has an owner.
+    When that node takes the owner from the data of the run, and the contact has none either, it is "not known", with exit code 4.
+    Nothing changes for a task with any owner, a completed one, and teams whose tasks have none on purpose. Dexraflow does not fill in the owner. Policies keep their digest, and HubSpot needs no new permission.
+    **A plan approved before whose message or enrollment now waits stops at `apply`, its repair of the contact too**
+  - a task that Dexraflow made is read back for its owner, too
 
 ### Added
 
@@ -58,6 +90,21 @@ All notable changes to this project are recorded here. The format follows
   Plans that wait and are closed by a new version of their policy end as `invalidated`, no longer as `cancelled`. The next look proposes what is still undone again when the execution is of the last 24 hours and nobody decided about any of its leads. The console names the others until somebody asks for a new plan, their policy does not cover them any more, or an approver puts them away. What nobody approved within its 24 hours ends as `expired` and does not come back.
   Whoever runs the server from the main branch has to make its four users, run `dexraflow-server upgrade`, name themselves in `DEXRAFLOW_STAFF`, and approvers need this version of the command line
   ([the order](docs/recovery/server.md#run-it-for-others)). What was approved before and not applied yet has to be planned and approved again.
+- New words for a recovery policy (experimental, tested with simulated services). [Which ones you need](docs/recovery/README.md#write-a-policy). Everything they do or leave out is in the plan, and a part of what is approved.
+  A policy and a plan without them keep their digest and their approvals:
+  - [each field by itself](docs/recovery/README.md#each-field-by-itself): `when_empty: leave_out`, `when_changed: keep_theirs` and `when_filled: keep_theirs` leave one property as it is, and the others are still repaired.
+    `value: "..."` gives every lead the same value. `include` of a Slack message or a lemlist enrollment can have `when_empty` and `value` too. What was left out is not written later. A failed step is never taken for an empty value
+  - [`only_when`](docs/recovery/README.md#a-step-that-is-done-only-for-some-leads): the team's own rule for a step that is done only for some leads, such as a Slack message about hot leads. It can stand at the message, the task, the lemlist
+    enrollment, the owner and the properties. A step that is missing because the workflow failed before its IF node can now be proposed. A lead for whom it is not due gets the new answer `NOT_DUE` ("not due"): exit code 0,
+    no alert, no plan. When the rule and the workflow do not agree, or a value is not clear, a person has to look
+  - [the follow-up task](docs/recovery/README.md#the-follow-up-task): `subject_parts` makes its title from fixed texts and values of the lead, and `due_in_days` gives it a due date
+  - [`otherwise`](docs/recovery/README.md#an-owner-for-all-other-values) names the owner for a value that no route names, and a path can have a [field name with single spaces](docs/recovery/README.md#names-of-fields-with-spaces), such as `lead.First name`
+  - [`workflow.accept_failures_of`](docs/recovery/README.md#steps-that-the-policy-does-not-cover): steps outside of the policy that may fail without anybody having to look
+  - [`workflow.expect_run_every_hours: 24`](docs/recovery/README.md#a-workflow-that-stopped-running): `detect` says when no run of the workflow started for that long, with exit code 5, and with `--notify` tells your channel.
+    When n8n does not keep successful runs or does not show enough, it says that this cannot be told (exit code 4)
+- `dexraflow recovery validate policy.yaml --execution-id 7001` (experimental, tested with simulated services) [compares a policy with a real run](docs/recovery/README.md#compare-a-policy-with-a-real-run) before you trust it: the steps,
+  the values and their types, each `only_when` with what n8n did, the HubSpot properties, the owners, the Slack channel and the lemlist campaign. It names steps that go on after an error, and steps that can write and are not covered.
+  It only reads and stores nothing. What it could not look at is "not checked" (exit code 4).
 - `workflow.check_successful: true` in a recovery policy (experimental): `detect` also checks the runs that n8n calls successful, and finds those that did not do what the policy
   says. Off by default, and an existing policy keeps its approvals. Tested with simulated services, and on test accounts with one kind of workflow.
 - `dexraflow recovery` (experimental): `DEXRAFLOW_READ_TOGETHER=1` sends the questions about one lead at the same time.

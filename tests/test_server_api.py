@@ -11,10 +11,13 @@ import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import Person, ServerWorld  # noqa: E402
+from test_recovery_elsewhere import with_sheet  # noqa: E402
+from test_recovery_only_when import TASK, hot_list, list_policy  # noqa: E402
 
 from dexraflow.server import db  # noqa: E402
 from dexraflow.server.approvals import CANCELLED, Journal, _unknown  # noqa: E402
 from dexraflow.server.store import Store  # noqa: E402
+from dexraflow.testing.fake_http import FakeResponse  # noqa: E402
 from dexraflow.testing.recovery_sim import BEFORE, Fault  # noqa: E402
 from dexraflow.util import parse_ts  # noqa: E402
 
@@ -204,6 +207,69 @@ def test_everyone_can_see_how_the_look_is_doing_and_what_it_leaves_to_a_person(w
     assert look()["looked_at"] and not look()["problem"]
     assert {x["action"] for x in look()["for_a_person"]} >= {"create_follow_up_task"}, look()
     assert "example.com" not in str(look()) and "confirmed" not in look()
+
+
+def test_the_look_and_the_jobs_name_a_failed_step_that_the_policy_does_not_cover(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n")}).status_code == 201
+    c.gtm.batch(2, fails=(), goes_on=True)
+    with_sheet(c.gtm, executionStatus="error", error={"message": "No row for lead2@example.com", "httpCode": "400"}, data=None).update(status="error", finished=False)
+    w.work()
+    look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+    assert [(x["execution"], x["step"], x["leads"]) for x in look["failed_elsewhere"]] == [("7001", "Log to sheet", 2)] and "No row for <email> (HTTP 400)" in look["failed_elsewhere"][0]["error"]
+    assert "example.com" not in str(look) and not look["waiting"] and not look["for_a_person"] and looked(c)[1]["confirmed"] == []
+
+
+def test_a_field_that_the_source_no_longer_has_stays_in_the_look_after_the_execution_is_confirmed(w):
+    c = w.ready()
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n").replace("{expected_from: source.status", "{expected_from: source.state, when_empty: leave_out")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    c.gtm.batch(3, fails=(), goes_on=True)
+    for _ in range(2):
+        w.work()
+        status, r = looked(c)
+        assert r["confirmed"] == ["7001"] and [(x["execution"], x["field"], x["leads"]) for x in r["missing_fields"]] == [("7001", "qualification_status", 3)]
+        assert "That is not the same as empty" in r["missing_fields"][0]["why"]
+        w.pg.sql("update jobs set not_before = clock_timestamp()")
+    c.gtm.n8n.request, real = lambda *a, **kw: FakeResponse(500, {}), c.gtm.n8n.request
+    w.work()
+    assert looked(c)[1]["problem"] and looked(c)[1]["missing_fields"]           # a look that failed forgets nothing
+    c.gtm.n8n.request = real
+    look = c.operator.call("GET", "/v1/policies").json()["policies"][0]["last_look"]
+    assert look["missing_fields"] and "confirmed" not in look and "example.com" not in str(look)
+
+
+def test_a_plan_says_to_the_reviewer_what_it_leaves_as_it_is(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")}).status_code == 201
+    c.gtm.batch(2, fails=(2,), leads=[lead(1), lead(2, status=None)])
+    w.work()
+    n = c.operator.call("GET", "/v1/recovery/plans").json()["plans"][0]["id"]
+    rows = c.operator.call("GET", f"/v1/recovery/plans/{n}").json()["review"]["not_fixed"]
+    assert rows[0] == {"label": "Update contact properties", "why": "qualification_status is left as it is: source.status is empty."} and rows[1]["label"] == "Later" and "counts as finished" in rows[1]["why"]
+
+
+def test_a_lead_for_whom_a_step_is_not_due_is_left_alone_and_the_answer_says_so(w):
+    c = w.ready()
+    c.gtm.path.write_text(list_policy(TASK))
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    hot_list(c.gtm, ["hot", "warm", "cold"], "healthy", TASK)
+    while w.work():
+        pass
+    looks = [x["last_look"] for x in c.operator.call("GET", "/v1/policies").json()["policies"] if x["name"] == "hot_leads"]
+    assert looks[0]["looked_at"] and all(not x["waiting"] and not x["for_a_person"] and not x["only_seen"] and not x["problem"] for x in looks) and not c.ledger().plans()
+    j = c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7001"})
+    assert [(x["position"], x["state"]) for x in j["result"]["without_plan"]] == [(1, "complete"), (2, "not_due"), (3, "not_due")]
+    assert "only when source.tier is hot, and it is not" in j["result"]["without_plan"][1]["why"]
+    hot_list(c.gtm, ["hot", "warm", "hot"], "early", TASK)
+    c.gtm.path.write_text(list_policy(TASK).replace("check_successful: true}", "check_successful: true, accept_failures_of: [Enrich]}"))
+    c.gtm.hubspot.tasks.clear()
+    c.gtm.n8n.executions["7002"] = {**c.gtm.n8n.executions.pop("7001"), "id": "7002"}
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7002"})
+    b = c.operator.call("GET", "/v1/recovery/batches/RB-1").json()
+    assert [x["lead"] for x in b["not_due"]] == [2] and b["review"]["not_recovered"] == [] and len(b["plans"]) == 2
+    assert b["plans"][0]["review"]["changes"][0]["only_when"] == "only when source.tier is hot (here: \"hot\"). Decided in n8n at 'Hot?'."
 
 
 def test_a_policy_that_is_switched_on_again_is_looked_at_again(w):

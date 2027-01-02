@@ -112,8 +112,56 @@ Dexraflow may correct. It is separate from the promises Dexraflow checks, which 
 - [batch-handoff.yaml](../../examples/recovery/batch-handoff.yaml): several leads in one execution.
 
 ```bash
-dexraflow recovery validate policy.yaml
+dexraflow recovery validate policy.yaml                        # is the file right? Needs no account
+dexraflow recovery validate policy.yaml --execution-id 7001    # does it fit this real run?
 ```
+
+The examples are short. Most workflows need one or two words more:
+
+| Your workflow | The words for it |
+|---|---|
+| tells only some people, or about some leads only | [`only_when`](#a-step-that-is-done-only-for-some-leads) |
+| has form fields or data about a person that are sometimes empty | [`when_empty: leave_out`](#each-field-by-itself) |
+| must not overwrite what a sales rep wrote | [`when_changed` or `when_filled: keep_theirs`](#each-field-by-itself) |
+| writes the same value for every lead | [`value`](#each-field-by-itself) |
+| makes a task with the lead's name, or with a due date | [`subject_parts`, `due_in_days`](#the-follow-up-task) |
+| gives all other regions to one owner | [`otherwise`](#an-owner-for-all-other-values) |
+| has a step that may fail, such as a row in a sheet | [`accept_failures_of`](#steps-that-the-policy-does-not-cover) |
+| goes on after an error, so that n8n calls the run successful | [`check_successful`](#runs-that-n8n-calls-successful) |
+| runs every day, and nobody would see it stop | [`expect_run_every_hours`](#a-workflow-that-stopped-running) |
+
+A policy is always about one contact in HubSpot. It has at most one Slack message, one task and one enrollment. For a second
+channel write a second policy, with another name. It cannot describe an email, a deal, a company, a note or a row in a sheet.
+
+### Compare a policy with a real run
+
+Do this before you trust a policy. Choose a run in which every step worked and whose contact is still in HubSpot. With
+`only_when`, compare one run of each kind: a hot lead and a cold one. The command only reads. It makes no plan, and it stores nothing. It says, line by line:
+
+- whether the run is of this workflow, and whether each step is there, with names that are near
+- whether each value is there and what it is (text, a number, an email address), never the value itself. If it is in
+  another place, such as `body.email`, it says where
+- whether the values pass the policy's own limits and routes
+- whether each [`only_when`](#a-step-that-is-done-only-for-some-leads) says the same as n8n did in this run, and whether `decided_at` leaves out a step that decides too
+- which step of the policy n8n left out on purpose, when the policy has no `only_when` for it
+- which values the run does not have, and no step that was due needs: that is `look at`. Compare a run in which the step was due too
+- whether the contact of the run is in HubSpot, whether HubSpot has each property, whether each owner is active, and whether the Slack channel and the lemlist campaign can be read
+- whether the message is a [question that waits for an answer](#send-a-missing-slack-message), which Dexraflow does not send
+- which steps that the policy covers go on after an error while [`workflow.check_successful`](#runs-that-n8n-calls-successful) is off
+- which other steps can write, as far as their settings tell. Dexraflow does not check those. What code in a step does is not known
+
+| Word | Meaning | Exit code of the command |
+|---|---|---|
+| `fits` | This is as the policy says | 0, when nothing is wrong or not checked |
+| `wrong` | This policy does not work for this run | 1 |
+| `not checked` | Dexraflow could not look: no key for that service, no answer, no contact, or the step did not finish in this run | 4, when nothing is wrong |
+| `look at` | Nothing wrong, but you should know it | does not count |
+
+"Fits this run" does not mean that the policy is right. Another run can go another way, and nobody can tell from a run
+whether the values are the ones you want. It needs `N8N_API_URL` and `N8N_API_KEY`. Without the key of another service,
+what only that service knows is "not checked". Tested with simulated services only.
+
+### The settings
 
 | Setting | Meaning |
 |---|---|
@@ -121,15 +169,18 @@ dexraflow recovery validate policy.yaml
 | `workflow.id` | The workflow's id in n8n |
 | `workflow.fingerprint` | Optional. Refuse executions of any other version of the workflow. `recovery inspect --execution-id <id> --json` shows it (without `--policy`) |
 | `workflow.check_successful` | Optional, `false` by default. `true`: `detect` also checks the runs that n8n calls successful. [What this means](#runs-that-n8n-calls-successful) |
+| `workflow.accept_failures_of` | Optional. A list of steps outside of `outcome` that may fail without anybody having to look. [What this means](#steps-that-the-policy-does-not-cover) |
+| `workflow.expect_run_every_hours` | Optional, 1 to 336. `detect` says when no run started for longer than this. [What this means](#a-workflow-that-stopped-running) |
 | `sources` | A short name for each n8n node a value may come from |
 | `subject.key`, `from` | How the contact is found: `hubspot_contact_id` (best), `email`, or `contact_property` |
 | `subject.correlation` | A value, such as the email, that tells later executions about other leads apart. Take it from the first node, so that an execution that stops early has it too. Recommended |
 | `outcome.step` | The n8n node that should have written the properties |
-| `outcome.required_fields` | Each property, its source, and optionally `type`, `min`, `max`, `one_of` |
-| `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes` |
-| `outcome.task` | The node, and the task's fixed `subject` and `body` |
+| `outcome.required_fields` | Each property, its source (`expected_from`) or a fixed `value`, and optionally `type`, `min`, `max`, `one_of`, `when_empty`, `when_changed`, `when_filled`. [What the last three mean](#each-field-by-itself) |
+| `outcome.owner` | The node, and either `expected_from` or `route_by` with `routes`, and optionally `otherwise`. [An owner for all other values](#an-owner-for-all-other-values) |
+| `outcome.task` | The node, the task's `subject` or `subject_parts`, and optionally its fixed `body` and `due_in_days`. [The follow-up task](#the-follow-up-task) |
 | `outcome.enrollment` | The lemlist campaign: see [below](#add-a-missing-lead-to-a-lemlist-campaign) |
 | `outcome.message` | The Slack message: see [below](#send-a-missing-slack-message) |
+| `only_when` | Optional, for each of these and for the properties: the leads that it is done for. [How it works](#a-step-that-is-done-only-for-some-leads) |
 | `preconditions` | Properties that must have a given value, or nothing is proposed. Not one that the plan itself sets, when there is also an owner, a task, an enrollment or a message |
 | `recovery.max_batch_size` | How many leads one execution may have, 1 to 1000 (default 1). More than 1 needs `subject.correlation`. A line of `outcome.message.include` cannot be called `Lead` then. With 1, nothing says how many items were refused in front of the lead. [How it works](#several-leads-in-one-execution) |
 | `recovery.max_attempts` | 1 to 5, counted per operation, across plans. What was stopped before it was sent does not count |
@@ -139,6 +190,185 @@ dexraflow recovery validate policy.yaml
 
 A policy holds no code: no expressions, templates or commands. Some properties cannot be set by a
 recovery, such as the email and the lifecycle stage. An unknown setting is an error, not ignored.
+
+### Each field by itself
+
+Without more words, one field stops all of them: when a source is empty, or somebody changed one of the properties in HubSpot, a person has to look at the contact. With these words the other fields can still be repaired:
+
+```yaml
+  required_fields:
+    jobtitle:    {expected_from: lead.title, when_empty: leave_out}
+    phone:       {expected_from: lead.phone, when_changed: keep_theirs}
+    company:     {expected_from: lead.company, when_filled: keep_theirs}
+    lead_source: {value: "Website form"}
+```
+
+| Words | Meaning |
+|---|---|
+| `when_empty: leave_out` | The source step ended well and has no value there: the property stays as it is in HubSpot. It is not cleared |
+| `when_changed: keep_theirs` | The property was changed or cleared in HubSpot after the execution started, by anybody: that stays |
+| `when_filled: keep_theirs` | HubSpot has any other value already, also an old one: that stays. Only an empty property is filled. Alone, a property that somebody cleared after the execution started still needs a person |
+| `value: "..."` | The same value for every lead, instead of `expected_from`. Put text in quotes. No templates |
+
+Each of them has only this one word. Without it, all is as before. In `include` of a [lemlist enrollment](#add-a-missing-lead-to-a-lemlist-campaign) or a [Slack message](#send-a-missing-slack-message) a line can have `when_empty` or a fixed value too:
+
+```yaml
+    include:
+      Score: source.qualification_score
+      LinkedIn: {from: lead.linkedin, when_empty: leave_out}
+      Source: {value: "Website form"}
+```
+
+**Do not leave out a variable that the text of a lemlist email uses.** The email could then be sent with a hole in it.
+
+What you can count on:
+
+- **The plan names each field that it leaves as it is, and why**, under "Not fixed by this plan". That is a part of what you approve. When it is not the same any more at `apply`, nothing is written and you plan again.
+- **An empty value and a missing one are two things.** "is empty" means the field is there, with nothing in it. "is not in the output of" means the step gave no such field: it can have another name now, and then it is left out for every lead. `detect` also names a missing field for runs that are otherwise complete.
+- **A failed step is never "empty".** When the source step, or any step that began before it, failed or may have failed, the value is "not known", and nothing is proposed for that change. That holds also for a step in `accept_failures_of`.
+- When no field at all has a value, the contact is "not known" and never complete.
+- **To keep wins over `correct_mapping`.** A property with a keep word is left alone also when this step itself wrote it wrongly.
+- What Dexraflow writes has to be there when it reads it back. When something else overwrites it right away, the plan has failed, also for a property with a keep word.
+- **When the plan is done, the contact counts as finished for this execution and this policy.** What was left out is not written later, when the source has a value. A property that you add to the policy afterwards is not written either. The plan says so.
+
+It was tested with simulated services only, not with a real account.
+
+### The follow-up task
+
+Many teams have the lead's name in the title of the task, and a due date:
+
+```yaml
+  task:
+    step: Create follow-up task
+    subject_parts:
+      - {text: "Follow up with"}
+      - {from: lead.First name}
+    body: Qualified lead. Reply within one business day.
+    due_in_days: 1
+```
+
+| Words | Meaning |
+|---|---|
+| `subject` | The same title for every lead |
+| `subject_parts` | In place of `subject`: 1 to 10 parts, in this order. `text` is fixed, in quotes. `from` is a value from `sources`. There is one space between two parts, and none before a text that begins with a sign such as `:` or `)`. No templates |
+| `when_empty: leave_out` | Next to `from`: the title is made without this part when the value is empty. The plan names it. Without these words an empty value is "not known", and no task is proposed |
+| `due_in_days` | 0 to 365. The task is due so many times 24 hours after Dexraflow makes it. Without it, and with 0, it is due at once |
+
+The plan shows the whole title and when the task is due. Both are a part of what you approve.
+
+**How Dexraflow finds the task that n8n made.** One of these is enough:
+
+- n8n's record has the id that HubSpot gave the task, and the contact has a task with this id. Its title can be another one, also one that somebody changed later.
+- The contact has a task with the title from the policy, made after the execution began. Capitals, more than one space and the kind of apostrophe make no difference.
+- The task has Dexraflow's own line in its note. So it is found again after a lost answer, on a later day and under another title.
+
+When n8n's record has an id and the contact has no such task, a person has to look: somebody may have deleted it.
+
+**Another task on the contact.** Somebody may have made a task by hand, in other words. Dexraflow cannot know whether it is for the same work. It says so: `please check: the contact has 1 other task from after this execution began, with another title`. Look at the contact before you approve. When such a task comes after the plan was made, `apply` writes nothing and you plan again.
+
+What `due_in_days` does not do:
+
+- It counts from the moment of the write, not from when the lead came in, and not from your approval.
+- It knows no time of day, no time zone, no weekend and no holiday. A task made on Friday with `due_in_days: 1` is due on Saturday.
+- Dexraflow reads back that the task is there. It does not compare the due date, and does not correct the due date or the owner of a task that exists.
+
+**A task without an owner.** It is in nobody's own list, so it is not "done" when it should have an owner. Dexraflow then shows `CONFLICT` with exit code 5, and a person has to look. What tells that it should have one:
+
+- the policy has `outcome.owner`, and it is due for this lead. Or
+- the step is n8n's own HubSpot node, and an owner is filled in there.
+
+n8n's HubSpot node can be the cause. It leaves the owner out, without an error, when `Owner ID` comes as text or is empty, and HubSpot's ids in n8n are text. Put `Number(...)` around it: `{{ Number($json.properties.hubspot_owner_id) }}`. When the contact has no owner, the id stays empty, and the task gets none. Nodes older than version 2.2 do not send it as the task's owner at all. This was read in the source of n8n 2.50.21, not tried there.
+
+| The task | Dexraflow says |
+| --- | --- |
+| has any owner, also another one than the policy names | done. A colleague may have taken it, and it is never changed |
+| is completed | done, with or without an owner |
+| has no owner, and neither the policy nor n8n's HubSpot node names one | done, and the line says that it has no owner. This is for teams that share their tasks |
+| has no owner, n8n's HubSpot node takes it from the data of the run (`{{ ... }}`), the contact has none either, and the policy names none | not known, exit code 4, a person has to look |
+| has no owner, and for another reason it is not known that it should have one | not known, a person has to look |
+| HubSpot does not say whether it has one | not known, when it should have one |
+
+- **Your tasks have no owner on purpose, but your contacts do?** Put the task into a policy of its own, without `outcome.owner`.
+- **You leave the task to everybody when the contact has no owner?** No word in the policy says that this is meant, so Dexraflow asks at each look. Give the task an owner or complete it. Or make those tasks in n8n with
+  a HubSpot node of their own, without an owner, behind an IF node.
+- An HTTP Request node is not read for an owner. There only the policy tells.
+- Until the task has an owner, a Slack message and a lemlist enrollment of the same policy wait.
+- Dexraflow does not fill in the owner. Do it in HubSpot. The next look then says done.
+- A task that Dexraflow makes gets the owner that the plan shows. It is read back: when HubSpot shows no owner, the result says so, and the task is not made again.
+
+### An owner for all other values
+
+```yaml
+  owner:
+    step: Assign owner
+    route_by: lead.region
+    routes: {emea: "101", amer: "102"}
+    otherwise: "103"
+```
+
+`otherwise` is the owner for a value that no route names. The plan then says so, with the value: `no route in the policy names 'apac', so this is the owner for all other values`. It is not used when the value is empty or missing, or when it differs from a route only in capitals or spaces, such as `EMEA`: that stays "not known". A route with the name `default` is not this. It is only for leads whose value is the word "default". Use `otherwise` only when your workflow does the same.
+
+### Names of fields with spaces
+
+A form can have a field called "First name". Write it as it is: `lead.First name`. Each space has to be a single one, between two words. Besides letters from a to z, digits, `_`, `-` and these spaces nothing is allowed: a field such as "What is your budget?" needs another name in n8n first, for example with a Set node.
+
+All of this was tested with simulated services only, not with a real account.
+
+### A step that is done only for some leads
+
+Many workflows tell sales about hot leads only. When something before the IF node fails, the message is missing, and n8n does not say whether it was wanted: the IF node never ran. Then Dexraflow leaves it to a person. Write your own rule into the policy, and it can tell:
+
+```yaml
+  message:
+    destination: slack
+    step: Tell sales about a hot lead
+    only_when:
+      decided_at: ["Hot?"]
+      all:
+        - {value: lead.tier, is: hot}
+        - {value: lead.score, at_least: 80}
+```
+
+`only_when` can stand in `outcome.owner`, `task`, `enrollment` and `message`. For the properties it stands in `outcome` itself, next to `outcome.step`. Each has its own.
+
+| Words | Meaning |
+|---|---|
+| `decided_at` | The steps of the n8n workflow that decide whether this one runs: the IF, Switch or Filter node, and every other step before it that can hand on nothing, such as a Code node or a request that reads. `inspect` prints the names that it found. Put them in quotes: YAML cannot read `[Hot?]` |
+| `all` | The lines of the rule. Each one has to hold. There is no "or" and no formula |
+| `value` | A value from `sources`, such as `lead.tier` |
+| `is`, `is_not`, `one_of` | Exactly this text, number, or true or false |
+| `at_least`, `at_most` | A number, with the limit itself |
+| `filled` | `true`: there is a value. `false`: the field is there and empty |
+
+There are three answers:
+
+- **Due**: every line holds. The step is checked and planned like any other, also when the IF node never ran. The plan shows the rule and the values: `only when lead.tier is hot (here: "hot"). Decided in n8n at 'Hot?'.` They are a part of what you approve, and are read again before the write. When one is another by then, nothing is written.
+- **Not due**: a line clearly does not hold, the step did not run, and a step in `decided_at` was on its way. That is a good end, like "complete": exit code 0, no alert, and nothing to do. In a plan for the rest it stands under "Not due for this lead, so not done".
+- **Not known**: all else. A person has to look.
+
+"Not known" is the answer more often than you may think, so that no guess is ever written:
+
+- **Your rule and the workflow do not agree.** The rule says no, and the step ran or failed. Or the rule says yes, and the IF node ran and sent the lead another way. Dexraflow says so and proposes nothing.
+- A value differs only in upper and lower case or in spaces, such as `Hot` and `hot`. n8n can have taken them for the same or not.
+- A value is missing, is of another kind, or looks like a key. An empty value is only an answer for `filled`. The step that gives it failed, or may have failed.
+- "Nobody was found" and "no address" are often a missing field, not an empty one: the step gives `{}`, or no item at all. Then each such run is "not known", with exit code 4. Name a value that the step always gives.
+- `decided_at` leaves out a step that could have kept the workflow from this one, or names one that the workflow does not have.
+- Two steps in `decided_at` decide, one of them had the value that your rule says no to and let the lead go on, and something failed before the other could decide. Your rule and the one in n8n may not be the same.
+  In a run that n8n calls successful, that is a step that failed and went on, and from which the other step can be reached. A step that is set to never fail, such as an HTTP Request node with "Never Error",
+  does not count: n8n's record shows it as one that worked.
+
+**What to take care of:**
+
+- **The rule is a copy.** When somebody changes the IF node in n8n, change the policy too. Dexraflow does not read what the IF node asks. It only sees when the two do not agree about a run.
+  So [compare the policy](#compare-a-policy-with-a-real-run) with a run of a hot lead and one of a cold lead, now and after each change of the workflow.
+- **A wrong rule can send a real message or start a real email** for a lead that should have none, after a failure before the IF node. Your approval is the last stop: read the line "For this lead".
+- A step before it that writes to a CRM and that the policy does not cover [still holds the message back](#nobody-is-told-about-a-record-that-was-not-written), also behind the same IF node.
+- A failed step that the policy does not cover still needs a person, also when nothing is due for the lead.
+- Leads that were open before you wrote the rule are closed when they are looked at again. `detect` looks back 24 hours. For older ones, use `inspect` with the execution.
+
+With [`check_successful`](#runs-that-n8n-calls-successful) this is what keeps healthy runs quiet: a cold lead without a message is "not due", and no longer a skipped step that somebody has to look at.
+
+It was tested with simulated services only, not with a real account.
 
 ## Add a missing lead to a lemlist campaign
 
@@ -185,6 +415,7 @@ that one person, after the same approval.
 | The campaign has ended, is archived or has errors, or the key sees no campaign with this id | Not proposed |
 | lemlist refused n8n's request because of the address or the campaign | Not proposed. When it refuses Dexraflow's own request, you can plan and approve it again, up to `max_attempts` |
 | lemlist cannot be read completely | Nothing is proposed for the lead. The contact can still be repaired |
+| A step before it that writes to a CRM failed, and the policy does not cover it | The lead waits: [why](#nobody-is-told-about-a-record-that-was-not-written) |
 | The contact cannot be repaired | The lead waits: nobody is written to on wrong data |
 | The execution is more than 30 days old | Not proposed |
 
@@ -194,6 +425,7 @@ that one person, after the same approval.
 - It is done after the changes in HubSpot and before the Slack message.
 - lemlist refuses a lead that is in the campaign already, or in another one. So even when n8n's own request
   arrives late, there is one enrollment.
+- A variable can be [left out when it is empty, or have a fixed value](#each-field-by-itself). Do not leave out one that the text of an email uses.
 - The lead carries a variable `dexraflowRecovery`, by which it is found again. A request whose answer was
   lost is looked up, and never sent again.
 - Values that lemlist already has for the person are kept, and empty ones are filled. A value whose name starts
@@ -243,7 +475,9 @@ read the channel, so nobody could check what is there.
 ```
 
 `text` and `about` do two things. They are the first two lines of the message, and they are how Dexraflow
-recognises the one n8n sent: **a message from an app that has both counts as sent.** So use words and a
+recognises the one n8n sent: **a message from an app that has both counts as sent, when `about` is the lead's
+own email address.** With a name, a company or a deal it can be about another lead, so a person has to look, unless n8n kept
+Slack's id of the message. So use words and a
 value that your n8n message really has. If they differ, Dexraflow may not see that message. An email
 address is the best `about`: a name can be a part of a longer one, and then a person has to look.
 
@@ -251,14 +485,17 @@ address is the best `about`: a name can be a part of a longer one, and then a pe
 |---|---|
 | The message is there | Nothing. More than one is reported as a conflict |
 | Not there, and the step never ran, or Slack refused it for its key, permissions or rate limit | Proposes it |
-| One there may be it, for example because a person wrote the same words, or the name goes on | A person has to look |
+| One there may be it, for example because a person wrote the same words, or `about` is not the lead's email address | A person has to look |
 | Not there, but others mention the lead | Proposes it, and says so. One more of them after the approval stops the plan |
 | Not there, and the step timed out, or Slack's answer leaves it open | A person has to look. It is never proposed |
+| Not there, and the step of n8n is "send and wait for response" | A person has to look. A message from Dexraflow has no buttons, and the workflow would not go on after it. Run the workflow again in n8n |
 | n8n says it was sent, and it is not there | A person has to look. Someone may have deleted it |
 | The channel cannot be read completely | Nothing is proposed for the message. The contact can still be repaired |
+| A step before it that writes to a CRM failed, and the policy does not cover it | The message waits: [nobody is told about a record that was not written](#nobody-is-told-about-a-record-that-was-not-written) |
 | The contact cannot be repaired | The message waits: nobody is told about a record that is wrong |
 | The execution is more than 30 days old | Not proposed |
 
+- A line of `include` can be [left out when it is empty, or have a fixed value](#each-field-by-itself).
 - The message is always the last step of a plan. If a write to HubSpot or lemlist fails, it is not sent.
 - It says that Dexraflow sent it, and carries an id by which it is found again.
 - A message whose answer was lost is looked for, and never sent again.
@@ -309,6 +546,50 @@ What that plan wrote then stays unknown, so look at the contact first.
 
 The approver's name is the computer's user name or what `--by` says. It is a record, not a login:
 anyone who can run the command and read the keys can approve.
+
+## Steps that the policy does not cover
+
+A workflow has more steps than a policy describes: a row in a sheet, a deal, a lookup. Dexraflow does not repair those. When one of them failed, it says so, with n8n's error:
+
+```text
+  n8n step Log to sheet: failed, and the policy does not cover it. n8n says: The sheet has no more rows (HTTP 400).
+```
+
+- **Such a run is never called complete.** `inspect`, `detect` and `plan` name the step and end with exit code 4 when all else is there. In a batch the lead counts as "not known".
+- A plan for the rest names it under "Not fixed by this plan", and that is a part of what you approve.
+- Only a step that failed is named in this way. One that did not run is listed in the plan only: the workflow may have gone another way.
+- When a step of a batch failed and n8n does not say for which leads, it is named for each lead it can be about.
+- n8n's error is shown without keys and email addresses. It can still have another value of the lead in it.
+- A run that n8n calls successful is only looked at with [`check_successful`](#runs-that-n8n-calls-successful) or `--include-success`. Without that, a failed step that n8n went on after stays unseen.
+
+If you do not care about a step, say so in the policy:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  accept_failures_of: [Log to sheet]
+```
+
+This holds for every run. A step that `outcome` describes cannot be in the list.
+
+### Nobody is told about a record that was not written
+
+"New deal" in Slack is wrong when the deal was never made. So a Slack message or a lemlist enrollment **waits for a person** when a step before it in the workflow writes to a CRM, the policy does not cover that step, and it
+
+- failed, or
+- may have worked or not, and n8n does not say which, or
+- was due and never ran, because something before it failed.
+
+What counts as a CRM: n8n's nodes for HubSpot, Salesforce, Pipedrive, Zoho CRM, Copper, Freshworks CRM, Keap, Salesmate, Microsoft Dynamics and HighLevel, and a request to one of them, to Attio or to Close. A read or a search does not count.
+A GraphQL request, a request whose server is an expression, a script and a sub-workflow cannot be read, so they are only named with "please check".
+A step behind a branch that was not taken does not count either.
+
+- **Another step that writes**, such as a sheet, a database or a request to another address, holds nothing back. The plan names it with "please check".
+- The contact is still repaired when nothing else is wrong. Only the message or the enrollment is left out of the plan.
+- **A plan that you approved before this version and that is now held waits as a whole.** Nothing of it is written, also not its repair of the contact. It stays approved until it runs out. Plan again to have the contact repaired.
+- **A plan from before this version that does not name the failed step is made again when you plan again**, and needs a new approval. This holds for each plan of a batch too. `apply` refuses one whose message or enrollment has such a "please check" now.
+- Look at the record first. If the step does not matter for the message, name it in `accept_failures_of`.
 
 ## Several leads in one execution
 
@@ -458,7 +739,8 @@ workflow:
   check_successful: true
 ```
 
-- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say.
+- **A step that was skipped is shown to you and never planned**, when nothing that failed leads to it. An IF node may have left it out on purpose, and n8n does not say. [`only_when`](#a-step-that-is-done-only-for-some-leads) says for which leads it is due: the others are then "not due", and the run counts as fine.
+- **A workflow with two triggers**: a run that the other trigger started did not go through the steps of the policy, so it is "not known" at each look.
 - What is planned: a step that failed while the run went on, and a change to the contact that n8n reports as done and HubSpot does not show.
 - A task, a message or an enrollment that was reported as made is never made again, whichever step made it.
 - A run of which some items were refused before they were on the list of leads is never "confirmed". Dexraflow tells how many, at each look.
@@ -488,6 +770,32 @@ Making it as well would give the lead two.
   behind a step that continues on error. Nor of a Code node, or a request to another service, behind a Code node that lets only failed leads through. A POST request counts as one that hands on every
   lead, also when it only looks something up. If your workflow repairs failures in such a step, look in HubSpot, Slack or lemlist before you approve.
 
+## A workflow that stopped running
+
+A trigger that broke, or a workflow that somebody switched off, leaves no failed execution. So all looks well. Say how often the workflow has to run, and `detect` checks it:
+
+```yaml
+workflow:
+  connector: n8n
+  id: lead_qualification
+  expect_run_every_hours: 24
+```
+
+| `detect` says | When |
+|---|---|
+| The workflow runs | A run started in that time, also one that failed or still runs |
+| No run started in the last 24 hours | The newest run that n8n shows is older, and n8n was seen to keep this workflow's successful runs |
+| It cannot be told | n8n shows no run at all, is told not to save the successful or the failed ones, shows no successful one among the newest 10, has one in its queue, or could not be read |
+
+- **Write the longest time that is normal**, not the usual one. For a workflow that runs on working days, that is about 72, because of the weekend.
+- Runs that a person started do not count: a test in the editor or a retry says nothing about the trigger.
+- **A workflow that you switch off on purpose** is reported too: Dexraflow cannot see the switch, because its n8n key may only read executions. Take the line out of the policy for that time.
+  This changes the policy, so what was approved and not applied has to be planned again.
+- If somebody turns off the saving of successful runs after the last one, it looks the same as a workflow that stopped. The text says so: look in n8n first.
+- Exit code 5 when it did not run, 4 when it cannot be told. With `--json` it is under `last_run`.
+- With `--notify`, your channel is told that it did not run, again after about a day. What cannot be told is only printed.
+- Tested with simulated services only.
+
 ## Let Dexraflow find and plan by itself
 
 With `--plan`, `detect` also proposes a plan for each execution it can correct, so that only the decision is left to you:
@@ -501,7 +809,7 @@ dexraflow recovery detect --policy policy.yaml --every 60 --plan --notify
 - With `--notify`, your Slack channel gets one message for each new plan or batch, without contacts and values. When it
   cannot be sent, the next look tries again.
 - The same plan is not proposed or told twice. A plan that waits is replaced only when something else would be written now, when what was seen
-  in Slack or lemlist changed, when the policy changed, or after 24 hours without a decision. The message names the plan it replaces.
+  in Slack or lemlist changed, when it is from an earlier version and does not name a step that failed, when the policy changed, or after 24 hours without a decision. The message names the plan it replaces.
 - **What a person decided is left to the person.** When any plan for an execution was approved, rejected, cancelled or
   applied, `detect --plan` leaves that execution alone, also after the approval ran out. In a batch this holds for all its leads. Each execution
   left alone is named, with the command that asks for another plan.
@@ -520,9 +828,9 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 | Command | Writes to HubSpot | What it does |
 |---|---|---|
 | `dexraflow recovery demo` | never | The whole flow on simulated servers |
-| `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line |
+| `dexraflow recovery validate <file>` | never | Checks a policy and names each wrong line. `--execution-id <id>` also [compares it with a real run](#compare-a-policy-with-a-real-run) |
 | `dexraflow recovery inspect --execution-id <id> [--policy <file>]` | never | What n8n did and what HubSpot shows |
-| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. `--plan` also [proposes plans](#let-dexraflow-find-and-plan-by-itself) |
+| `dexraflow recovery detect --policy <file>` | never | Recent unfinished executions. `--lookback-hours`, `--limit`, `--include-success`, `--every <minutes>`. `--notify` sends an [alert](#get-an-alert-when-a-step-keeps-failing) when a step keeps failing. `--plan` also [proposes plans](#let-dexraflow-find-and-plan-by-itself). Says when a workflow [stopped running](#a-workflow-that-stopped-running), if the policy asks for it |
 | `dexraflow recovery plan --execution-id <id> --policy <file>` | never | Proposes a correction. `--notify` tells your Slack channel that one waits |
 | `dexraflow recovery show <plan>` | never | Shows a plan again |
 | `dexraflow recovery approve <plan>` | never | Approves it. `--by`, `--confirm` |
@@ -535,8 +843,10 @@ It looks only while the command runs, or when cron starts it, and at most at `--
 
 All but `demo` take `--json`.
 
-**Exit codes:** 0 done, or nothing left to recover. 1 an error, or a refused or failed correction.
-4 not enough evidence, or an outcome that could not be confirmed. 5 unfinished outcomes found, or leads of a batch still waiting.
+**Exit codes:** 0 done, or nothing left to recover. 1 an error, a refused or failed correction, or a policy that does not fit the run.
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or a policy with `expect_run_every_hours` when nobody can tell whether the workflow ran.
+It is also 4 when n8n shows no execution at all of `workflow.id`, and successful runs were asked for (`check_successful` or `--include-success`). Without them it is 0, and only the text says it.
+5 unfinished outcomes found, leads of a batch still waiting, or a workflow that [did not run](#a-workflow-that-stopped-running).
 `apply RB-1` ends with 0 only when no lead of the batch is waiting, uncertain or failed. Leads you rejected or cancelled do not count,
 and neither do leads without a plan, nor what a plan lists as `not fixed`: `apply RB-1` names how many there are.
 
@@ -614,7 +924,7 @@ Fixed rules, no AI. Every write needs an approval, whatever the class.
 | Class | Evidence | Can be recovered | Look again first | A person must decide |
 |---|---|---|---|---|
 | Temporary API failure | 5xx, or never sent | yes | yes | no |
-| Rate limiting | 429 | yes | no | no |
+| Rate limiting | 429, or n8n's own sentence for it when it dropped the number | yes | no | no |
 | Timeout or lost answer | timeout, reset, 408, 504, crash | when proven missing | yes | for a task or a message |
 | Expired or invalid credentials | 401 | yes, with Dexraflow's key | no | no |
 | Insufficient permissions | 403 | yes, with Dexraflow's key | no | no |
@@ -656,7 +966,8 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | "redacted" | The workflow's redaction policy hides values | Allow the key to see them, or repair by hand |
 | "it is not clear which contact it is about: …" | The reason follows. Often a later execution stopped before the step `subject.correlation` points to | Point it at the first node. If the later execution began at another trigger of the same workflow, such as its own Error Trigger, that does not help: look at it, and correct the lead by hand. Put the Error Trigger into a workflow of its own to avoid it. An approval you gave stands until it expires |
 | "more than 1000 later executions" | Too many to rule out a newer value | Repair by hand |
-| "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted |
+| "may have skipped this step on purpose" | A branch, or no failed step before it | Decide by hand whether it was wanted. If it is done only for some leads, [say so in the policy](#a-step-that-is-done-only-for-some-leads): `inspect` prints the names for `decided_at` |
+| "the rule of the policy and the one in n8n are not the same" | `only_when` says no, and the workflow came to the step all the same | Look at the IF node in n8n and at `only_when`, and correct the one that is wrong |
 | "looks like a password or key" | The value resembles a secret | Set it by hand if it is right |
 | "several items" | A step handled a batch | Allow it with [`max_batch_size`](#several-leads-in-one-execution), or repair by hand |
 | "the policy allows 200" | The execution had more leads | Raise `max_batch_size` if that is right |
@@ -674,7 +985,8 @@ Opt-in, by hand, and never on a production account. No test in this repository d
 | `DX209` | lemlist rejected the API key | Create a new one and put it into `LEMLIST_API_KEY` |
 | `DX305` | lemlist does not allow this | The key's user needs the permission to create contacts, or another plan is needed |
 | `DX304` | The app may not use the channel | Invite it, and check its scopes and the channel's id |
-| "nobody is told yet", "the lead is not added yet" | Something about the contact is not settled | Settle that first, then plan again |
+| "nobody is told yet", "the lead is not added yet" | Something about the contact is not settled, or [a record before it was not written](#nobody-is-told-about-a-record-that-was-not-written) | Settle that first, then plan again |
+| "This execution did not save it" | HubSpot has no contact with this address, because the step that makes it failed or never ran. Dexraflow never creates a contact | Correct the cause, then save the contact by hand. When the text names n8n's own retry, no step before it wrote anything that n8n shows, and you can [retry the execution](https://docs.n8n.io/workflows/executions/all-executions/) |
 | "sent, but not verified yet" | HubSpot could not be read back | Run the same `apply` again: it only reads |
 | "The outcome is uncertain" | The write's answer was lost and nothing shows | Look at the contact in HubSpot |
 

@@ -103,9 +103,10 @@ def use_everywhere():
     atexit.register(server.drop)
 
     def ledger(path, clock=L.utcnow):
-        if str(path) not in customers:
+        if str(path) not in customers or str(path) == ":memory:":       # in SQLite each of these is another one, and empty
             customers[str(path)] = server.tenant(str(path))
-        connect = lambda: Direct(server.worker, customers[str(path)], server.schema)      # noqa: E731
+        tenant = customers[str(path)]
+        connect = lambda: Direct(server.worker, tenant, server.schema)      # noqa: E731
         jobs = Jobs(connect)
         job = jobs.add("test", {})[0]["id"]
         number = jobs.take(job, "a test")

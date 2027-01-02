@@ -1,7 +1,8 @@
 """`dexraflow recovery ...`: look, propose, approve, apply.
 
-Exit codes: 0 done, or nothing left to recover; 1 an error, or a refused or failed correction;
-4 not enough evidence, or an outcome that could not be confirmed; 5 unfinished outcomes found.
+Exit codes: 0 done, or nothing left to recover; 1 an error, a refused or failed correction, or a policy that does not fit the run;
+4 not enough evidence, an outcome that could not be confirmed, a failed step that the policy does not cover, or nobody can
+tell whether the workflow ran as often as the policy expects; 5 unfinished outcomes found, leads of a batch still waiting, or the workflow did not run.
 """
 from __future__ import annotations
 
@@ -21,11 +22,13 @@ from ..errors import DexraflowError
 from ..util import parse_ts, spelled
 from . import alerts
 from . import classify as c
+from . import fit, lastrun
 from . import ledger as L
 from . import policy as policies
-from .batch import BAD_DATA, CONFLICT, FINE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
+from .batch import BAD_DATA, CONFLICT, DONE_WITH, FINE, LEFT_ALONE, OK, TO_RECOVER, UNSURE, counts, progress, state_of
 from .engine import NOT_KNOWN
-from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, PLACE, REPORTED_SUCCESS, TASK, UNKNOWN, Execution, place
+from .model import COMPLETE, CREATES, ENROLL, INCOMPLETE, LOOK_AT, MESSAGE, NOT_DUE, PLACE, REPORTED_SUCCESS, SETTLED, TASK, UNKNOWN, UPDATE, Execution, place
+from .reconcile import LABEL, MISSING
 from .service import APPLY, DECIDED, LEFT, LIMITS, LOOK, STORED, Detected, Planned, RecoveryService, batch_id, from_env, plan_id, text
 from .service import as_json as _as_json
 
@@ -37,11 +40,19 @@ DOES = {"HubSpot": "repairs the HubSpot record", "lemlist": "adds the missing le
 DATABASE_ONLY = ("show", "approve", "reject", "cancel", "status", "history", "report", "purge")
 
 
+class _Once(argparse.Action):
+    """Of two policies one would be left out without a word, and its workflow would look healthy."""
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} can be given once, so name one policy. Each is for one workflow: run the command once for each")
+        setattr(namespace, self.dest, values)
+
+
 def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("action", choices=ACTIONS, help="what to do; `demo` needs no account")
     p.add_argument("target", nargs="?", metavar="RP-ID|RB-ID|FILE", help="the plan, such as RP-1001, or all plans of a batch, such as RB-1; for validate, the policy file")
-    p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at")
-    p.add_argument("--policy", metavar="FILE", help="the recovery policy")
+    p.add_argument("--execution-id", metavar="ID", help="the n8n execution to look at; with validate, a real run to compare the policy with")
+    p.add_argument("--policy", action=_Once, metavar="FILE", help="the recovery policy")
     p.add_argument("--by", metavar="NAME", help="who asks for, decides or applies a plan, for the history (default: your user name on this computer)")
     p.add_argument("--confirm", metavar="CODE", help="approve without a question: the code printed under the plan")
     p.add_argument("--remote", action="store_true", help="approve: a plan of the server you are logged in to (`dexraflow login`), signed on this computer. In development")
@@ -101,7 +112,9 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
         from ..remote import approve
         return approve(a.target, a.signing_key, out=out, ask=ask)
     if a.action == "validate":
-        return cmd_validate(a.target or a.policy, a.json, out)
+        if a.target and a.policy:
+            raise DexraflowError("DX602", "Name one policy file", cause="Two were given, and only one would be checked.", fix="dexraflow recovery validate policy.yaml")
+        return cmd_validate(a.target or a.policy, a.json, out, a.execution_id, engine)
     if a.action == "inspect" and not a.policy:
         _need(a, "execution_id")
         from .n8n import N8nEvidence
@@ -153,7 +166,7 @@ def run(a: argparse.Namespace, out: Out = print, ask: Callable[[str], str] = inp
     return cmd_status(service.ledger, a.json, out) if a.action == "status" else cmd_report(service.ledger, a.json, out)
 
 
-def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
+def cmd_validate(path: str | None, as_json: bool, out: Out, execution_id: str | None = None, engine: Any = None) -> int:
     if not path:
         raise DexraflowError("DX602", "Name the policy file: dexraflow recovery validate policy.yaml")
     try:
@@ -165,15 +178,31 @@ def cmd_validate(path: str | None, as_json: bool, out: Out) -> int:
         out(json.dumps({"valid": False, "problems": rows}, indent=2) if as_json else
             "\n".join([ui.verdict(f"The policy is not valid: {ui.plural(len(rows), 'problem')}.", ui.BAD), ""] + [f"  {text(x.text(path), 400)}" for x in e.problems]))
         return 1
+    checks = fit.check(p, execution_id, fit.engine_for(engine)) if execution_id is not None else []
+    whole = fit.verdict(checks)
+    code = {fit.WRONG: 1, fit.NOT_CHECKED: EXIT_UNSURE}.get(whole, 0)
     if as_json:
-        out(json.dumps({"valid": True, "policy": p.name, "version": p.version, "digest": p.digest, "allowed_actions": p.allowed_actions, "allowed_fields": p.allowed_fields}))
-        return 0
+        found = {"run": {"execution": execution_id, "result": whole, "checks": [{"result": x.state, "about": x.about, "said": x.said} for x in checks]}} if execution_id is not None else {}
+        out(json.dumps({"valid": True, "policy": p.name, "version": p.version, "digest": p.digest, "allowed_actions": p.allowed_actions, "allowed_fields": p.allowed_fields, **found}))
+        return code
     out(ui.verdict(f"The policy {p.name} (version {p.version}) is valid.", ui.GOOD))
     out(f"  It can propose: {', '.join(p.allowed_actions)}" + (f" ({', '.join(p.allowed_fields)})" if p.allowed_fields else ""))
     out("  It writes nothing by itself. " + ("Every write needs an approval." if p.mode == "approval_required" else "Its plans cannot be approved (read_only)."))
     if not p.correlation:
         out("  Tip: set `subject.correlation`, so that later executions about other leads can be told apart.")
-    return 0
+    if execution_id is not None:
+        _tell_fit(whole, checks, execution_id, out)
+    return code
+
+
+def _tell_fit(whole: str, checks: list[fit.Check], execution_id: str, out: Out) -> None:
+    unsure = sum(x.state == fit.NOT_CHECKED for x in checks)
+    said, tone = {fit.WRONG: ("does not fit this run", ui.BAD), fit.FITS: ("fits this run", ui.GOOD)}.get(
+        whole, (f"was not checked in full: {ui.plural(unsure, 'thing')} could not be looked at", ui.WARN))
+    out("\n" + ui.verdict(f"Execution {text(execution_id)}: the policy {said}.", tone))
+    for x in checks:
+        out(f"  {x.state:<12} {text(x.said, 500)}")
+    out("\nNothing was changed or stored. One run that fits does not prove that the next one does.")
 
 
 def _steps(ex: Execution) -> list[str]:
@@ -198,22 +227,63 @@ def show_evidence(ex: Execution, as_json: bool, out: Out) -> int:
     return 0 if ex.readable else EXIT_UNSURE
 
 
-MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN)}
+MARK = {COMPLETE: ("done", ui.GOOD), INCOMPLETE: ("missing", ui.WARN), UNKNOWN: ("unknown", ui.WARN), "CONFLICTED": ("conflict", ui.BAD), "OUT_OF_SCOPE": ("not covered", ui.WARN), NOT_DUE: ("not due", ui.GOOD)}
 
 
-def _found(result: Any, once: bool = False) -> list[str]:
-    """What was found for each change. `once`: the reason is the same for all of them, so it is said without their names."""
+def _found(result: Any, one: bool = True) -> list[str]:
+    """What was found for each change. Without a contact they all have one reason. Then it is said once, without their names. `one`: the execution was about one lead."""
+    once = len({f.reason for f in result.findings}) == 1 and not result.object_id and (len(result.findings) > 1 or not one)
     rows = []
     for f in result.findings[:1] if once else result.findings:
         word, tone = MARK[f.verification]
         rows.append(f"  {ui.status(word.upper(), tone)}  {'' if once else f.label + ': '}{text(f.reason, 600)}." + (f" {place(f.kind)} said: {text(f.detail, 300)}" if f.detail else ""))
-        if f.failure_class and f.verification != COMPLETE:
+        if f.failure_class and f.verification not in SETTLED:
             rows.append(f"        cause: {c.CLASSES[f.failure_class].title.lower()}" + (". A person has to look at this" if f.human_required else ""))
+        if f.only_when and (f.verification == NOT_DUE or f.verification != COMPLETE and result.object_id):        # without a contact it decided nothing
+            rows.append(f"        {_rule(f.only_when)}")
+        if f.could_stop:
+            rows.append(f"        is this step only for some leads? Then say so in the policy, with `only_when` and `decided_at: {text(json.dumps(f.could_stop, ensure_ascii=False), 400)}`")
+        rows += [f"        {_left(f.kind, x)}" for x in f.left_out]
         if f.wait_until:
             rows.append(f"        look again after {f.wait_until:%Y-%m-%d %H:%M} UTC")
         if f.recovery not in ("NONE", ""):
             rows.append(f"        recovery so far: {f.recovery.replace('_', ' ').lower()}")
     return rows
+
+
+def _rule(x: dict[str, Any]) -> str:
+    """The policy's `only_when` and the values it saw."""
+    return "only when " + " and ".join(f"{text(y['value'])} {text(y['rule'], 400)} (here: {shown(y['saw']) if y['saw'] else 'no value'})" for y in x["all"]) + f". Decided in n8n at {_and([repr(text(n)) for n in x['decided_at']])}."
+
+
+def _not_due(b: dict) -> list[tuple[str, str]]:
+    """What a plan leaves out because the policy's own rule says so: (the change, the sentence)."""
+    return [(LABEL[x["kind"]], _rule(x)) for x in b.get("not_due", [])]
+
+
+def _left(kind: str, x: dict[str, str]) -> str:
+    """One field that the policy does not write, and why."""
+    return f"{x['field']} is {'left as it is' if kind == UPDATE else 'left out'}: {text(x['why'], 400)}."
+
+
+def _not_written(b: dict) -> list[tuple[str, str]]:
+    """What a plan leaves out: (the change, the sentence). The last one is about what that means later."""
+    rows = b.get("left_out", [])
+    return [(LABEL[x["kind"]], _left(x["kind"], x)) for x in rows] + ([("Later", FINISHED)] if {x["kind"] for x in rows} & {a["kind"] for a in b["actions"]} else [])
+
+
+FINISHED = "when this plan is done, this execution counts as finished for the contact. What is left out here is not written later, and neither is a field that is added to the policy afterwards."
+
+
+def _renamed(results: list) -> list[str]:
+    """Fields that the source did not have at all, each once. A run that is otherwise complete is not listed, and nobody would see it."""
+    seen: dict[str, list[str]] = {}
+    for r in results:
+        for f in r.findings:
+            for x in f.left_out if r.confirmed else ():
+                if x["because"] == MISSING and r.execution.id not in seen.setdefault(_left(f.kind, x), []):
+                    seen[_left(f.kind, x)].append(r.execution.id)
+    return [f"{line} Seen in {ui.plural(len(ids), 'execution')}: {', '.join(text(i) for i in ids[:5])}{' and others' if ids[5:] else ''}." for line, ids in seen.items()]
 
 
 def _which(result: Any) -> str:
@@ -224,7 +294,7 @@ def _which(result: Any) -> str:
 
 def _code(results: list) -> int:
     states = {f.verification for r in results for f in r.findings}
-    return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {COMPLETE} else 0
+    return EXIT_FOUND if INCOMPLETE in states or "CONFLICTED" in states else EXIT_UNSURE if states - {*SETTLED} or any(r.failed_elsewhere for r in results) else 0
 
 
 def _seen(kinds: Any) -> list[str]:
@@ -232,7 +302,7 @@ def _seen(kinds: Any) -> list[str]:
     return ["HubSpot", *(PLACE[k] for k in PLACE if k in kinds)]
 
 
-COUNTED = {FINE: "complete", TO_RECOVER: "can be recovered", BAD_DATA: "with invalid data", CONFLICT: "in conflict", UNSURE: "not known"}
+COUNTED = {FINE: "complete", TO_RECOVER: "can be recovered", BAD_DATA: "with invalid data", CONFLICT: "in conflict", UNSURE: "not known", LEFT_ALONE: "not due"}
 
 
 def _counted(found: dict[str, int]) -> str:
@@ -256,15 +326,14 @@ def _not_listed(refused: dict[str, int]) -> list[str]:
 def _batch_found(results: list, out: Out) -> None:
     ex, seen = results[0].execution, _seen([f.kind for r in results for f in r.findings])
     out(ui.verdict(f"n8n execution {text(ex.id)} ({ex.status}) handled {len(results)} leads: {_counted(counts(results))}.",
-                   ui.GOOD if counts(results)[FINE] == len(results) and not _refused(ex) else ui.WARN))
+                   ui.GOOD if all(state_of(r) in DONE_WITH for r in results) and not _refused(ex) else ui.WARN))
     for line in _not_listed(_refused(ex)):
         out(line)
     for r in results:
-        if state_of(r) != FINE:
+        if any(f.verification not in SETTLED for f in r.findings):
             out(f"\nLead {r.execution.position}" + (f", contact {r.object_id}" if r.object_id else ""))
-            whys = {f.reason for f in r.findings}           # one reason for all of it is said once
-            out("\n".join(_found(r, once=len(whys) == 1 and not r.object_id)))
-    if undone := _undone((r.execution.position, r.not_covered) for r in results):
+            out("\n".join(_found(r, one=False)))
+    if undone := _undone((r.execution.position, r.not_covered, r.failed_elsewhere) for r in results):
         out("\n" + "\n".join(undone))
     out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
 
@@ -288,7 +357,7 @@ def cmd_inspect(service: RecoveryService, policy: Any, execution_id: str, as_jso
         out("\n" + line)
     seen = _seen([f.kind for f in r.findings])
     out("\n" + ui.heading(f"What {_and(seen)} show{'s' if len(seen) == 1 else ''}{f' (contact {r.object_id})' if r.object_id else ''}"))
-    out("\n".join(_found(r)))
+    out("\n".join(_found(r) + _failed(r)))
     out(f"\nRead-only: nothing was written to {', '.join(seen)} or n8n.")
     if any(f.recoverable for f in r.findings):
         out(ui.next_line(f"dexraflow recovery plan --execution-id {text(r.execution.id)} --policy {text(policy.path)}", "propose a correction"))
@@ -319,6 +388,23 @@ def _alert(service: RecoveryService, policy: Any, found: list, complete: bool, n
 TOLD = {"none": "No step keeps failing in the same way.", "already_sent": "A step keeps failing. An alert about it came before, and is not repeated yet.",
         "unsure": "No step was seen to keep failing, but not everything could be looked at.", "printed": "A step keeps failing. The alert was only printed here.",
         "sent": "A step keeps failing. The channel was told.", "failed": "An alert could not be sent, or not be noted. The next look tries again."}
+
+
+QUIET_TOLD = {"already_sent": "That the workflow did not run was told before, and is not repeated yet.", "sent": "The channel was told that the workflow did not run.",
+              "printed": "That the workflow did not run was only printed here.", "failed": "The message that the workflow did not run could not be sent. The next look tries again."}
+
+
+def _tell_quiet(service: RecoveryService, policy: Any, seen: Detected, notifier: Any) -> str:
+    """What became of the message that the workflow did not run. "": there is nothing to tell. It never raises, as `_alert`."""
+    from ..notify import ConsoleNotifier
+    if not seen.last_run or seen.last_run.state != lastrun.NOT_RUN:
+        return ""
+    try:
+        said = lastrun.tell(seen.last_run, policy, service.ledger, notifier)
+        return "printed" if said == "sent" and isinstance(notifier, ConsoleNotifier) else said
+    except Exception as e:
+        print(f"The message failed: {text(e, 260)}", file=sys.stderr)
+        return "failed"
 
 
 def _channel(as_json: bool) -> Any:
@@ -378,10 +464,18 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
             time.sleep(a.every * 60)
             continue
         first = False
-        code = _code(found) or (0 if complete else EXIT_UNSURE)
+        quiet = seen.last_run and seen.last_run.state != lastrun.RAN
+        strange = bool(seen.never_listed)
+        unseen = strange and (a.include_success or policy.check_successful)          # asked for the successful runs too, and there is not one
+        code = EXIT_FOUND if seen.last_run and seen.last_run.state == lastrun.NOT_RUN else _code(found) or (0 if complete and not quiet and not unseen else EXIT_UNSURE)
         problems, told = _alert(service, policy, found, complete, channel, after, a.lookback_hours) if channel else ([], "")
+        quiet_told = _tell_quiet(service, policy, seen, channel) if channel else ""
         if a.json:
             more = {"recurring": [p.as_json() for p in problems], "alert": told} if channel else {}
+            if seen.last_run:
+                more["last_run"] = {**seen.last_run.as_json(), **({"alert": quiet_told} if quiet_told else {})}
+            if strange:
+                more["workflow_not_known"] = True
             if a.plan:
                 more["planned"] = [{"execution": x.results[0].execution.id, "id": x.id, "new": x.new, "held": [str(e) for e in x.held]} for x in planned]
                 more["left"] = [{"execution": eid, "reason": why} for eid, why in seen.left]
@@ -389,21 +483,27 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 more["refused_before_the_list"] = lost
             out(json.dumps({"complete": complete, "unfinished": seen.unfinished, "executions": [_as_json(r) for r in found], **more}, indent=2))
         else:
-            open_ones = [r for r in found if any(f.verification != COMPLETE for f in r.findings)]
+            open_ones = [r for r in found if not r.confirmed]
             lost = {r.execution.id: _refused(r.execution) for r in found if _refused(r.execution)}
             ids = lambda rows: len({r.execution.id for r in rows})     # noqa: E731
             out(ui.verdict(f"{ui.plural(ids(found), 'execution')} looked at in the last {a.lookback_hours} hours, {ids(open_ones)} not confirmed complete.",
-                           ui.WARN if open_ones or lost else ui.GOOD))
+                           ui.WARN if open_ones or lost or quiet or strange else ui.GOOD))
+            if seen.last_run and not strange:           # that says the same
+                out(f"\n{text(lastrun.said(seen.last_run), 600)}")
             for eid, refused in lost.items():
                 out(f"\nExecution {text(eid)}: " + " ".join(_not_listed(refused)))
             for r in open_ones:
                 out(f"\nExecution {text(r.execution.id)}{_which(r)}")
-                out("\n".join(_found(r)))
+                out("\n".join(_found(r) + _failed(r)))
+            for line in _renamed(found):
+                out("\n" + line)
             if not complete:
                 out(f"\nThere were more than {a.limit} executions, so some were not looked at. Raise --limit, or look back less far.")
             if seen.unfinished:
                 out(f"\n{ui.plural(seen.unfinished, 'execution')} still running, queued or waiting in n8n, so not looked at.")
-            if not found:
+            if strange:
+                out(f"\n{text(lastrun.nothing_listed(seen.never_listed), 600)}")
+            elif not found:
                 out("\nn8n listed nothing to look at. It lists only what it saves: check in the workflow's settings that failed executions are saved.")
             if not (a.include_success or policy.check_successful):
                 out("\nOnly executions that did not succeed were checked. --include-success checks the others too.")
@@ -411,6 +511,8 @@ def cmd_detect(service: RecoveryService, a: argparse.Namespace, by: str, out: Ou
                 _say_planned(seen, policy, a.policy, out)
             if channel:
                 out("\n" + TOLD[told])
+                if quiet_told:
+                    out(QUIET_TOLD[quiet_told])
         if a.plan and a.notify and policy.mode != "read_only":
             _tell_all(service, policy, channel)
         if not a.every:
@@ -429,6 +531,9 @@ def _change(a: dict) -> list[str]:
         out.append(f"  create the task {shown(a['expected']['subject'])}" + (f" for owner {text(a['task_owner'])}" if a.get("task_owner") else ", without an owner"))
         if a["expected"]["body"]:
             out.append(f"  with the note {shown(a['expected']['body'])}")
+        if "due_in_days" in a["expected"]:
+            days = int(a["expected"]["due_in_days"])
+            out.append(f"  due {24 * days} hours ({ui.plural(days, 'day')}) after it is made" if days else "  due at once")
     if a["kind"] == ENROLL:
         out.append(f"  add {shown(a['expected']['email'])} to the lemlist campaign {text(a['expected']['campaign'])}, with")
         out += [f"    {k}: {shown(v)}" for k, v in a["expected"].items() if k not in ("campaign", "email")] or ["    no other values"]
@@ -456,14 +561,19 @@ def proposal(p: dict) -> list[str]:
         cls = c.CLASSES[a["failure_class"]]
         out += ["", ui.heading(f"Change {i}: {a['label']}")]
         out += _change(a)
+        out += [f"  {'For this lead':<18} {_rule(a['only_when'])}"] if a.get("only_when") else []
         out += [f"  {'Why it is needed':<18} {text(a['explanation'], 600)}.", f"  {'What went wrong':<18} {cls.title}. {'; '.join(text(x, 400) for x in a['evidence'])}",
                 f"  {'Side effects':<18} {a['side_effects']}", f"  {'Reversible':<18} {a['reversible']}"]
     out += ["", ui.heading("Why this is considered safe")] + _safe(b)
     if b["preconditions"]:
         out.append(f"  It also requires: {', '.join(f'{k} = {text(v)}' for k, v in b['preconditions'])}.")
-    if b["remaining"] or b["not_covered"]:
+    left = _not_written(b)
+    if b["remaining"] or b["not_covered"] or left:
         out += ["", ui.heading("Not fixed by this plan")] + [f"  {r['label']}: {text(r['why'], 260)}." for r in b["remaining"]]
-        out += [f"  n8n step {text(n)}: did not finish, and the policy does not cover it." for n in b["not_covered"]]
+        out += [f"  {label}: {why}" for label, why in left]
+        out += _undone([(None, b["not_covered"], b.get("failed_elsewhere", []))])
+    if rules := _not_due(b):
+        out += ["", ui.heading("Not due for this lead, so not done")] + [f"  {label}: {why}" for label, why in rules]
     out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for a in b["actions"])]
     if p["approval"]:
         out += ["", f"Approved by {text(p['approval']['by'])} at {p['approval']['at'][:16]} UTC, valid until {p['approval']['expires_at'][:16]} UTC."]
@@ -504,13 +614,20 @@ def _who(leads: list[str]) -> str:
     return f"lead {leads[0]}" if len(leads) == 1 else f"leads {', '.join(leads)}" if len(leads) <= 20 else f"{len(leads)} leads: {', '.join(leads[:20])} and {len(leads) - 20} more"
 
 
-def _undone(leads: Iterable[tuple[Any, list[str]]]) -> list[str]:
-    """The steps that did not finish and that no rule covers, each once, with the leads it is about."""
-    steps: dict[str, list[str]] = {}
-    for lead, names in leads:
+def _undone(leads: Iterable[tuple[Any, list[str], list[dict[str, str]]]]) -> list[str]:
+    """The steps that failed or did not run and that no rule covers, each once, with the leads it is about. What failed comes first."""
+    steps: dict[tuple[str, str], list[str]] = {}
+    for lead, names, failed in leads:
+        why = {x["step"]: x["error"] for x in failed}
         for name in names:
-            steps.setdefault(name, []).append(str(lead))
-    return [f"  n8n step {text(name)}: did not finish, and the policy does not cover it ({_who(who)})." for name, who in steps.items()]
+            steps.setdefault((name, why.get(name, "")), []).extend([str(lead)] if lead else [])
+    return [f"  n8n step {text(name)}: " + ("failed" if why else "did not run, or not to its end") + ", and the policy does not cover it" + (f" ({_who(who)})" if who else "")
+            + (f". n8n says: {text(why, 300).rstrip('.')}." if why else ".")
+            for (name, why), who in sorted(steps.items(), key=lambda x: not x[0][1])]
+
+
+def _failed(result: Any) -> list[str]:
+    return _undone([(None, [x["step"] for x in result.failed_elsewhere], result.failed_elsewhere)])
 
 
 def _in_part(plans: list[dict]) -> list[dict]:
@@ -539,15 +656,17 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
             out.append("  Its values were removed by `recovery purge`.")
             continue
         for a in b["actions"]:
-            out += _change(a)
+            out += _change(a) + ([f"    {_rule(a['only_when'])}"] if a.get("only_when") else [])
             out.append(f"    why: {text(a['explanation'], 600)}. {'; '.join(text(x, 400) for x in a['evidence'])}")
         out += [f"  not fixed: {r['label']}: {text(r['why'], 260)}" for r in b["remaining"]]
+        out += [f"  not fixed: {label}: {why}" for label, why in _not_written(b)[:len(b.get("left_out", []))]]
+        out += [f"  not due: {label}: {why}" for label, why in _not_due(b)]
         out += [f"  Outcome: {text(p['result'], 300)}."] if p["result"] else []
         out += [f"  Written all the same: {_and(written[p['id']])}."] if (written or {}).get(p["id"]) else []
     if batch["others"]:
         out += ["", ui.heading("Not recovered, and why")]
         out += [f"  lead {x['lead']}" + (f", contact {x['contact']}" if x["contact"] else "") + f", {COUNTED[x['state']]}: {text(x.get('why') or 'see `recovery report`', 400)}" for x in batch["others"]]
-    if undone := _undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"]) for p in whole):
+    if undone := _undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"], p["body"].get("failed_elsewhere", [])) for p in whole):
         out += ["", ui.heading("Not fixed by these plans"), *undone]
     kinds = {a["kind"]: a for p in whole for a in p["body"]["actions"]}
     if kinds:
@@ -557,6 +676,7 @@ def batch_proposal(batch: dict, plans: list[dict], code: str, written: dict[int,
         every = {"actions": list(kinds.values()), **{k: True for k in ("channel", "outreach") if any(p["body"].get(k) for p in whole)}}
         out += ["", ui.heading("Why this is considered safe, for each lead")] + _safe(every)
         out += EACH_ALONE
+        out += [f"  {FINISHED[0].upper()}{FINISHED[1:]}"] if any(len(_not_written(p["body"])) > len(p["body"].get("left_out", [])) for p in whole) else []
         needed = {f"{k} = {text(v)}" for p in whole for k, v in p["body"]["preconditions"]}
         out += [f"  It also requires: {', '.join(sorted(needed))}."] if needed else []
         out += ["", ui.heading("To fix in n8n for good")] + [f"  {d}." for d in dict.fromkeys(c.defect(a["failure_class"], a["kind"]) for p in whole for a in p["body"]["actions"])]
@@ -728,11 +848,13 @@ def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: 
         return 0 if plan or not _code([result]) else EXIT_UNSURE
     if plan is None:
         done, seen, lost = _code([result]) == 0, _seen(policy.kinds()), _not_listed(_refused(result.execution))
-        out(ui.verdict(f"Nothing to recover{' for the one lead on the list' if lost else ''}: {_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome{' of it' if lost else ''}." if done
+        off = [f.verification == NOT_DUE for f in result.findings]
+        shown = "nothing that the policy describes was due for this lead" if all(off) else f"{_and(seen)} show{'s' if len(seen) == 1 else ''} every outcome{' of it' if lost else ''}{' that was due' if any(off) else ''}"
+        out(ui.verdict(f"Nothing to recover{' for the one lead on the list' if lost else ''}: {shown}." if done
                        else "No plan: there is nothing Dexraflow can safely propose.", ui.GOOD if done and not lost else ui.WARN))
         for line in lost:
             out(line)
-        out("\n".join(_found(result)))
+        out("\n".join(_found(result) + _failed(result)))
         return 0 if done else EXIT_UNSURE
     out("\n".join(proposal(plan)))
     out("")
@@ -831,7 +953,7 @@ def cmd_status(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     for name, n in (("Operations seen", len(ops)), ("Verified complete", sum(o["verification"] == COMPLETE for o in ops)),
                     ("Verified incomplete", sum(o["verification"] == INCOMPLETE for o in ops)), ("Unknown or conflicting", sum(o["verification"] in (UNKNOWN, "CONFLICTED") for o in ops)),
                     ("Leads not told apart", sum(map(len, ledger.unclear().values()))), ("Plans proposed", len(plans)), ("Plans approved", done("approved")), ("Writes attempted", attempted),
-                    ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
+                    *([("Not due", n)] if (n := sum(o["verification"] == NOT_DUE for o in ops)) else []), ("Recovered by Dexraflow", sum(o["recovery"] == "RECOVERED" for o in ops))):
         out(f"  {name:<24} {n}")
     if waiting:
         out("\n" + ui.heading("Open plans"))
@@ -855,7 +977,7 @@ def cmd_report(ledger: L.Ledger, as_json: bool, out: Out) -> int:
     row = lambda o: {"operation": o["key"], "what": o["kind"], "contact": o.get("object_id"), "execution": o.get("execution_id"),      # noqa: E731
                      "verification": o["verification"], "recovery": o["recovery"], "why": o["reason"]}
     repaired = [row(o) for o in ops if o["recovery"] == "RECOVERED"]
-    still = [row(o) for o in ops if o["verification"] not in (COMPLETE, "OUT_OF_SCOPE")]
+    still = [row(o) for o in ops if o["verification"] not in (*SETTLED, "OUT_OF_SCOPE")]
     defects: dict[tuple, int] = {}
     for o in ops:
         k = c.CLASSES.get(o.get("failure_class") or "")

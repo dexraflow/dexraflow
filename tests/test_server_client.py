@@ -11,6 +11,7 @@ import requests  # noqa: E402
 from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from server_world import ISSUER, ServerWorld, ssh_key  # noqa: E402
+from test_recovery_only_when import score_and_task  # noqa: E402
 
 from dexraflow import client as sdk  # noqa: E402
 from dexraflow import remote  # noqa: E402
@@ -68,6 +69,25 @@ def waits(w, job, **more):
         return job.wait(timeout=60, **more)
     finally:
         t.join()
+
+
+def test_a_program_sees_which_fields_a_plan_leaves_as_they_are(w):
+    c = w.ready()
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text().replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")}).status_code == 201
+    c.gtm.batch(2, fails=(1, 2), leads=[lead(1), lead(2, status=None)])
+    w.work()
+    plans = [program(w, c).recovery.get(f"RP-{p['id']}") for p in c.ledger().plans()]
+    assert {p.lead: p.left_out for p in plans} == {1: [], 2: ["qualification_status"]}
+
+
+def test_a_program_sees_what_is_not_due_for_a_lead(w):
+    c = w.ready()
+    score_and_task(c.gtm, "warm")
+    assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+    job = c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7001"})
+    p = program(w, c).recovery.get(job["result"]["approve_with"])
+    assert p.not_due == ["Create the follow-up task"] and p.not_fixed == [] and "not_due" in sdk.GOOD
+    assert p.raw["review"]["not_due"] == [{"label": "Create the follow-up task", "why": "only when source.tier is hot (here: \"warm\"). Decided in n8n at 'Hot?'."}]
 
 
 def test_the_command_that_the_console_shows_finds_the_key_of_the_guide(w, monkeypatch, tmp_path):

@@ -7,12 +7,20 @@ State of 2026-12-30. The level of each capability, and the evidence behind it, i
 | Capability | State | Gap |
 |---|---|---|
 | Find failed n8n executions | Works | Polls. n8n does not list what it does not save |
+| Compare a policy with a real run, also each `only_when` with what n8n did | Works in simulation: `validate --execution-id` | One run only, and only on the command line. Does not know what code in a step writes, and never says that a policy is right |
+| Say that a workflow stopped running | Works in simulation: `workflow.expect_run_every_hours` | Cannot see whether it was switched off on purpose. "Cannot be told" when n8n does not keep successful runs |
 | Propose plans for what was found, without being asked | Works in simulation: `detect --plan` | Polls while the command runs. A person still approves each plan |
 | Rebuild what each step did | Works | Also for each lead of a batch, when the policy allows several. What happens inside a sub-workflow is not seen |
+| Name a failed step that the policy does not cover | Works in simulation | It is named with n8n's error, never repaired. A policy can accept it |
 | Check the outcome in HubSpot | Works | Contacts only |
 | Tell a lost answer from a failure | Works | |
 | Propose the smallest correction | Works | One contact per plan, one plan for each lead |
 | Correct properties, owner, follow-up task | Works | On a HubSpot test account so far, not on real leads. Text properties there, numbers in simulation |
+| Repair some properties when another is empty or was changed | Works in simulation | Only where the policy says so for that property: [the words](README.md#each-field-by-itself). What is left out is not written later |
+| Tell for which leads a step is due | Works in simulation | Only by the rule in the policy, which has to be kept the same as the one in n8n: [`only_when`](README.md#a-step-that-is-done-only-for-some-leads). All lines have to hold, there is no "or" |
+| Put the lead's name into the title of the follow-up task, and give it a due date | Works in simulation | [Fixed texts and values, no templates](README.md#the-follow-up-task). Due in whole days of 24 hours: no time of day, time zone or weekend. The due date is not read back |
+| Say that a follow-up task has no owner | Works in simulation | [When the policy or n8n's own HubSpot node names one](README.md#the-follow-up-task). A person gives it one: Dexraflow does not |
+| Know a follow-up task under another title | Works in simulation | By the id in n8n's record, or by Dexraflow's own line. Without them another task is only shown to you |
 | Approve one exact plan, for a limited time | Works | The approver's name is not a login |
 | Write once, read back, keep a record | Works | SQLite, one computer |
 | Send a missing Slack message | Works in a real test channel | One message per policy, no threads |
@@ -45,11 +53,11 @@ tried):
 
 | Operation | Supported when | Otherwise |
 |---|---|---|
-| Set contact properties | HubSpot shows them missing and unchanged since the execution started | Conflict or unknown |
-| Assign an owner | The contact has none, and the policy's table names an active owner | Left alone |
+| Set contact properties | HubSpot shows them missing and unchanged since the execution started. A property can be left out when the policy says so | Conflict or unknown |
+| Assign an owner | The contact has none, and the policy's table, or its `otherwise`, names an active owner | Left alone |
 | Create a follow-up task | n8n provably did not create it, and its owner is active. With no owner rule and no owner, the task has none | Left to a person |
-| Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and the contact is right or put right first | Left to a person |
-| Send a Slack message | n8n provably did not send it, the channel has no such message, and the contact is right or put right first | Left to a person |
+| Add a lead to a lemlist campaign | The person is in no campaign and has not opted out, n8n's record does not say it was added, and no write to a CRM before it is open, and the contact is right or put right first | Left to a person |
+| Send a Slack message | n8n provably did not send it, the channel has no such message, the step does not wait for an answer, no write to a CRM before it is open, and the contact is right or put right first | Left to a person |
 
 A failed sub-workflow or script counts as a lost answer, because it may have done part of its work:
 properties, the owner and a lemlist enrollment can be proposed after the settle time, a task or a message never.

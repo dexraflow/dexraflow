@@ -1,5 +1,6 @@
 """A Slack message that a workflow did not send, against simulated n8n, HubSpot and Slack servers."""
 import json
+import re
 import time
 from datetime import timedelta
 
@@ -11,6 +12,7 @@ from dexraflow.errors import DexraflowError
 from dexraflow.recovery import classify as c
 from dexraflow.recovery import cli
 from dexraflow.recovery import ledger as L
+from dexraflow.recovery import n8n
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.engine import Refused
 from dexraflow.recovery.model import COMPLETE, CONFLICTED, INCOMPLETE, MESSAGE, RECOVERED, REPORTED_SUCCESS, UNKNOWN, UPDATE
@@ -169,13 +171,16 @@ def by_name(w, name):
     ("+1 555 010", "New qualified lead\n+1 555 010\nada"), ("https://acme.example", "New qualified lead: https://acme.example"), ("R&D <Lab>", "New qualified lead: R&amp;D &lt;Lab&gt;"),
     ("Foo * Bar", "New qualified lead: Foo * Bar"), ("Pat O'Brien", "New qualified lead: Pat O\u2019Brien"), ("अनिल", "New qualified lead: अनिल, score 87")])
 def test_a_name_is_recognised_however_slack_shows_it(w, name, said):
+    """It is no proof: another lead can have the same name. So nobody is told twice, and nobody calls it done."""
     by_name(w, name)
     ran(w, lead=w.lead)
     plan = w.approved()
     w.slack.add(CHANNEL, said)
-    assert look(w).verification == COMPLETE
-    out = w.engine().apply(plan["id"])
-    assert out["results"][1]["outcome"] == "not_needed" and w.slack.writes == []
+    f = look(w)
+    assert (f.verification, f.recoverable) == (UNKNOWN, False) and "has these words" in f.reason
+    with pytest.raises(Refused, match="can be about another lead"):
+        w.engine().apply(plan["id"])
+    assert w.slack.writes == []
 
 
 @pytest.mark.parametrize("name,said", [
@@ -270,6 +275,31 @@ def test_a_step_that_only_hands_on_an_earlier_error_may_have_sent_it(w):
     assert (f.verification, f.recoverable, f.human_required) == (UNKNOWN, False, True)
     node["parameters"], node["disabled"] = {}, True
     assert look(w).verification == UNKNOWN
+
+
+@pytest.mark.parametrize("message", [None, slack_error("not_in_channel")])
+def test_a_question_with_buttons_is_not_replaced_by_a_message(w, message):
+    e = ran(w, message)
+    node = next(n for n in e["workflowData"]["nodes"] if n["name"] == TELL)
+    node["parameters"] = {**(node.get("parameters") or {}), "operation": "sendAndWait"}
+    f = look(w)
+    assert (f.verification, f.recoverable, f.human_required, f.changes) == (UNKNOWN, False, True, [])
+    assert f"{TELL!r} asks a question and waits for the answer" in f.reason and "no buttons" in f.reason
+    if message is None:                                       # the record is still repaired
+        assert [a["kind"] for a in w.approved()["body"]["actions"]] == [UPDATE]
+    w.slack.add(CHANNEL, SENT_BY_N8N, T0 + timedelta(seconds=7))
+    assert look(w).verification == COMPLETE
+
+
+def test_a_plan_for_a_question_from_before_sends_nothing(w, monkeypatch):
+    e = ran(w, slack_error("not_in_channel"))
+    next(n for n in e["workflowData"]["nodes"] if n["name"] == TELL)["parameters"] = {"operation": "sendAndWait"}
+    with monkeypatch.context() as before:                     # a version that did not know such a step made the plan
+        before.setattr(n8n, "_ASKS", re.compile(r"(?!)"))
+        plan = w.approved()
+    with pytest.raises(Refused):
+        w.engine().apply(plan["id"])
+    assert w.slack.writes == []
 
 
 @pytest.mark.parametrize("text", ["New lead for sales@example.com", "New lead from https://example.com/demo", "'*** New lead ***'", "New lead ~ call now"])

@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -23,7 +24,8 @@ from ..errors import CATALOG, DexraflowError, mask, own_secrets
 from ..recovery import ledger as L
 from ..recovery.destinations import DestinationError
 from ..recovery.engine import ACCOUNT_SILENT, NotSent, RecoveryEngine, not_said
-from ..recovery.model import COMPLETE
+from ..recovery.model import SETTLED
+from ..recovery.reconcile import MISSING
 from ..recovery.service import APPLY as WRITE
 from ..recovery.service import LOOK, STORED, RecoveryService, as_json, batch_id, name, plan_id, within
 from ..util import utcnow
@@ -421,7 +423,7 @@ class Run:
                 return FINISHED, {"service": service, "withdrawn": False, "tries": tries, "why": said["why"]}, 60 * 4 ** (tries - 1)
             return _forgotten(self.store, service, said)
         if self.job["kind"] == DETECT:
-            return FINISHED, {"problem": said["why"], "code": said["code"], "confirmed": (self.job["result"] or {}).get("confirmed", [])}, self.every()
+            return FINISHED, {"problem": said["why"], "code": said["code"], **_noted(self.job["result"])}, self.every()
         if self.job["kind"] == APPLY and self.passes(said):       # the approved leads are still to be done, and an interrupted one is only read then
             return self.later(said["why"], self.job["result"] or {"target": self.job["request"]["target"]})
         if self.job["kind"] == APPLY and (looks := int((self.job["result"] or {}).get("looks", 0))) < MOST_LOOKS:
@@ -432,7 +434,8 @@ class Run:
     def detect(self, r: dict) -> tuple[str, dict, float | None]:
         """Look for executions that need a recovery, and propose. It never approves. Then it waits until the next look."""
         every = self.every()
-        before = (self.job["result"] or {}).get("confirmed", [])      # this job is for one version of the policy, so it stays true
+        noted = _noted(self.job["result"])
+        before = noted["confirmed"]             # this job is for one version of the policy, so it stays true
         try:
             policy = self.store.usable_policy(r["policy"])
             found = self.service.detect(policy, r.get("lookback_hours", LOOKBACK_HOURS), 200, confirmed=before)
@@ -443,12 +446,14 @@ class Run:
             said = _said(e)
             slow, self.over = self.over is not None, None                             # it is told here
             every = every * SLOWER if every and slow else every
-            return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), "confirmed": before}, every
-        return FINISHED, {"looked_at": found.at.isoformat(), "problem": "" if found.complete else "There were more executions than one look can take", "unfinished": found.unfinished,
+            return FINISHED, {"problem": said["why"], "code": said["code"], "looked_at": self.setup.clock().isoformat(), **noted}, every
+        absent = [x for x in noted.get("missing_fields", []) if x["execution"] in found.confirmed] + self.missing_fields(found)          # a confirmed one is not read again
+        return FINISHED, {"looked_at": found.at.isoformat(), "problem": found.problem, "quiet": found.quiet, "unfinished": found.unfinished,
                           "waiting": [p.id for p in self.service.waiting(policy)], "planned": [p.id for p in planned if p.new], "left": [{"execution": x, "why": why} for x, why in found.left],
                           "refused_before_the_list": [{"execution": x, "step": step, "items": n} for x, steps in found.refused.items() for step, n in steps.items()][:100],
+                          "failed_elsewhere": self.failed_elsewhere(found),
                           "for_a_person": self.undone(found, False), "only_seen": self.undone(found, True) if policy.mode != "approval_required" else [],
-                          "confirmed": sorted(found.confirmed)}, every
+                          **({"missing_fields": absent[-100:]} if absent else {}), "confirmed": sorted(found.confirmed)}, every
 
     @staticmethod
     def undone(found: Any, recoverable: bool) -> list[dict]:
@@ -457,10 +462,22 @@ class Run:
         rows: dict[tuple, int] = {}
         for r in found.results:
             for f in r.findings:
-                if f.verification != COMPLETE and f.recoverable == recoverable:
+                if f.verification not in SETTLED and f.recoverable == recoverable:
                     at = (r.execution.id, f.step, f.kind, f.verification)
                     rows[at] = rows.get(at, 0) + 1
         return [{"execution": x, "step": step, "action": kind, "state": state, "leads": n} for (x, step, kind, state), n in list(rows.items())[:100]]
+
+    @staticmethod
+    def failed_elsewhere(found: Any) -> list[dict]:
+        """The steps that failed and that the policy does not cover, with n8n's error. Keys and addresses are taken out of it."""
+        rows = Counter((r.execution.id, x["step"], x["error"]) for r in found.results for x in r.failed_elsewhere)
+        return [{"execution": x, "step": step, "error": error, "leads": n} for (x, step, error), n in list(rows.items())[:100]]
+
+    @staticmethod
+    def missing_fields(found: Any) -> list[dict]:
+        """What the policy left out because the source did not have the field at all: it can have another name now, and then it is left out for every lead."""
+        rows = Counter((r.execution.id, x["field"], x["why"]) for r in found.results for f in r.findings for x in f.left_out if x["because"] == MISSING)
+        return [{"execution": x, "field": name, "why": why, "leads": n} for (x, name, why), n in rows.items()]
 
     def apply(self, target: str, by: str) -> tuple[str, dict, float | None]:
         rb, looks, ids = batch_id(target), int((self.job["result"] or {}).get("looks", 0)), self.plans()
@@ -517,6 +534,11 @@ class Run:
             return [{"plan": f"RP-{n}", "why": said["why"], "reason": said["reason"], "code": said["code"]}]
 
 
+def _noted(result: dict | None) -> dict[str, Any]:
+    """What a look knows of executions that it does not read again. The next look goes on from it, also after one that failed."""
+    return {"confirmed": [], **{k: v for k, v in (result or {}).items() if k in ("confirmed", "missing_fields")}}
+
+
 def _said(e: Exception) -> dict[str, str]:
     """For a job's result. The text of an error that is not Dexraflow's own can hold a value, so only its kind is told."""
     code = getattr(e, "code", "")
@@ -556,7 +578,7 @@ def do(setup: Setup, tenant: int, job: int) -> bool:
         if found["died"] > MOST_DEATHS.get(found["kind"], MOST_DEATHS_LOOKING):
             why = "its worker stopped again and again"
             if found["kind"] == DETECT:         # the next look has to come all the same, and nobody must think that all is well
-                return jobs.finish(job, number, FINISHED, {"problem": why, "code": "DX901", "confirmed": (found["result"] or {}).get("confirmed", [])}, None if found["request"].get("once") else setup.look_every)
+                return jobs.finish(job, number, FINISHED, {"problem": why, "code": "DX901", **_noted(found["result"])}, None if found["request"].get("once") else setup.look_every)
             if found["kind"] == REVOKE:
                 return jobs.finish(job, number, *_forgotten(store, found["request"]["service"], {"why": why, "code": "DX901"}))
             return jobs.finish(job, number, FAILED, {"why": why, "code": "DX901"})

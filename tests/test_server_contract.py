@@ -346,6 +346,13 @@ SOMETIMES = {
     "POST /v1/jobs/{number}/cancel.request.service": "a job about a connection",
     "GET /v1/session.api": "a server with an address of its own for programs (tests/test_server_names_console.py)",
     "GET /v1/login.reason": "such a server, asked at the address for people (tests/test_server_names.py)",
+    "GET /v1/jobs/{number}.result.leads[].operations[].left_out": "a field that the policy leaves as it is (tests/test_server_console_truth.py)",
+    "GET /v1/jobs/{number}.result.leads[].operations[].only_when": "a step that the policy wants only for some leads (the same file)",
+    "GET /v1/recovery/plans/{target}.review.changes[].only_when": "the same, in a plan",
+    "GET /v1/recovery/plans/{target}.review.not_due": "what such a rule leaves out for this lead",
+    "GET /v1/recovery/batches/{target}.plans[].review.changes[].only_when": "the same, of a batch",
+    "GET /v1/recovery/batches/{target}.plans[].review.not_due": "the same, of a batch",
+    "GET /v1/policies.policies[].last_look.missing_fields": "one that the step in n8n did not give at all (the same file)",
 }
 
 

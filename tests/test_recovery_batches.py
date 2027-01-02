@@ -588,7 +588,7 @@ def test_no_address_is_kept_and_a_purge_takes_the_reasons_too(w):
 def test_the_steps_that_stay_undone_are_named_for_a_batch_as_for_one_lead(tmp_path):
     w = BatchWorld(tmp_path, "qualification.yaml")
     w.batch(3, fails=(2, 3), wrote=[1])
-    owner, task = "n8n step Assign owner: did not finish, and the policy does not cover it", "n8n step Create follow-up task: did not finish"
+    owner, task = "n8n step Assign owner: did not run, or not to its end, and the policy does not cover it", "n8n step Create follow-up task: did not run"
     said = look(w, "plan")[1]
     assert "Not fixed by these plans" in said and f"{owner} (leads 2, 3)." in said and task in said
     said = run(w, "approve", "RB-1")[1]

@@ -16,6 +16,8 @@ from batch_world import lead  # noqa: E402
 from pg_server import owner_dsn  # noqa: E402
 from playwright.sync_api import expect  # noqa: E402
 from server_world import Person  # noqa: E402
+from test_recovery_elsewhere import with_sheet  # noqa: E402
+from test_recovery_only_when import score_and_task  # noqa: E402
 from test_server_client import person as sdk_of  # noqa: E402
 from test_server_console import browser, c, everybody, tab, w, words  # noqa: E402, F401
 
@@ -79,6 +81,67 @@ def test_all_is_well_is_said_only_when_it_is_known(tab, w, c):
     w.pg.sql("update jobs set result = (result::jsonb - 'only_seen')::text where kind='detect'")          # as an older version noted it
     said = words(t.go("overview"))
     assert FINE not in said and "The next look says it." in said
+
+
+def test_a_workflow_that_did_not_run_is_no_problem_of_the_look_and_hides_nothing_that_was_found(tab, w, c):
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  expect_run_every_hours: 24\n").replace("mode: approval_required", "mode: read_only")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    w.work()
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert "Did it run? Whether the workflow ran in the last 24 hours cannot be told" in said
+    assert "The look had a problem" not in said and "not known whether something has to be recovered" not in said and FINE not in said
+    c.gtm.batch(2, fails=(2,))
+    c.gtm.n8n.executions["7001"]["mode"] = "manual"
+    w.pg.sql("update jobs set not_before = clock_timestamp()")
+    w.work()
+    assert last_look(c)["quiet"] and last_look(c)["only_seen"]
+    number = w.pg.sql("select max(id) from jobs where kind='detect'")[0][0]
+    for page in ("overview", f"jobs/{number}"):
+        said = words(t.go(page))
+        assert "Did it run? Whether" in said and "Found undone. This policy only looks" in said and "Problem:" not in said, said
+
+
+def test_a_failed_step_that_the_policy_does_not_cover_is_not_all_is_well(tab, w, c):
+    c.gtm.batch(2, fails=(), goes_on=True)
+    with_sheet(c.gtm, executionStatus="error", error={"message": "<b>No more rows</b>", "httpCode": "400"}, data=None).update(status="error", finished=False)
+    w.work()
+    t = tab(c.operator)
+    said = words(t.open("overview"))
+    assert "Failed in n8n, and the policy does not cover it: Execution 7001: step Log to sheet, 2 leads. n8n says: <b>No more rows</b> (HTTP 400)" in said and FINE not in said
+    w.pg.sql("update jobs set result = (result::jsonb - 'failed_elsewhere')::text where kind='detect'")   # as an older version noted it
+    said = words(t.go("overview"))
+    assert FINE not in said and "The next look says it." in said
+
+
+def test_a_field_that_the_source_did_not_have_is_shown_and_so_is_what_a_plan_leaves_out(tab, w, c):
+    text = c.gtm.path.read_text().replace("  connector: n8n\n", "  connector: n8n\n  check_successful: true\n").replace("{expected_from: source.status", "{expected_from: source.status, when_empty: leave_out")
+    assert c.admin.call("POST", "/v1/policies", {"text": text}).status_code == 201
+    without = lead(1)
+    del without["status"]
+    c.gtm.batch(1, fails=(1,), leads=[without])
+    w.work()
+    t = tab(c.approver)
+    said = words(t.open("overview"))
+    assert "Left out, because the step in n8n did not give the field at all: Execution 7001: qualification_status, 1 lead. source.status is not in the output of 'Score lead'" in said and FINE not in said
+    assert "qualification_status is left as it is: source.status is not in the output" in words(t.go(f"recovery/RP-{c.ledger().plans()[0]['id']}"))
+    job = c.operator.call("POST", "/v1/recovery/inspect", {"policy": c.policy, "execution": "7001"}).json()["id"]
+    w.work()
+    assert "Left out: qualification_status. source.status is not in the output" in words(t.go(f"jobs/{job}"))
+
+
+def test_what_is_not_due_for_a_lead_is_shown_with_the_rule_and_its_value(tab, w, c):
+    t = tab(c.approver)
+    for n, tier in enumerate(("warm", "hot"), 1):
+        c.gtm.hubspot.contacts.clear()
+        score_and_task(c.gtm, tier)
+        assert c.admin.call("POST", "/v1/policies", {"text": c.gtm.path.read_text()}).status_code == 201
+        job = c.job(c.operator, "/v1/recovery/plans", {"policy": "hot_leads", "execution": "7001"})["result"]
+        said, rule = words((t.open if n == 1 else t.go)(f"recovery/{job['approve_with']}")), f'only when source.tier is hot (here: "{tier}"). Decided in n8n at \'Hot?\'.'
+        assert (f"Not due for this lead, so not done Create the follow-up task: {rule}" in said, f"For this lead {rule}" in said) == (tier == "warm", tier == "hot"), said
+    job = c.operator.call("POST", "/v1/recovery/inspect", {"policy": "hot_leads", "execution": "7001"}).json()["id"]
+    w.work()
+    assert "Only when source.tier is hot (here: hot)." in words(t.go(f"jobs/{job}"))
 
 
 # ------------------------------------------------------------ whom a tab shows

@@ -74,7 +74,8 @@ SLACK_REFUSED = {
 # What n8n 2.50.21's Slack node says: the bare word, or in its version 1 the whole answer. It drops the HTTP
 # status, so a 429, 401 or 403 is only told by the sentence n8n uses for it. So does any node of n8n that is set to continue on fail.
 _SLACK = re.compile(r'Slack error response: (?:"?|\{.*?"error":")([a-z_]+)"')
-_SAYS_STATUS = {"The service is receiving too many requests from you": RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
+_TOO_MANY = "The service is receiving too many requests from you"
+_SAYS_STATUS = {_TOO_MANY: RATE_LIMIT, "Authorization failed - please check your credentials": AUTHENTICATION,
                  "Forbidden - perhaps check your credentials?": PERMISSION}
 # lemlist: 409 since 2026-12-01, 400 with the same words before
 _IN_CAMPAIGN = re.compile(r"already in the campaign|LEAD_ALREADY_IN_CAMPAIGN", re.I)
@@ -166,7 +167,7 @@ def _classify(step: Step) -> tuple[str, bool]:
         return AUTHENTICATION, False
     if e.http_status == 403:
         return PERMISSION, False
-    if e.http_status == 429:
+    if e.http_status == 429 or e.http_status is None and e.message.strip().startswith(_TOO_MANY):     # n8n says so for HTTP 429 only
         return RATE_LIMIT, False
     if e.http_status == 409:
         return DUPLICATE, False

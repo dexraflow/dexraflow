@@ -161,9 +161,12 @@ Dexraflow by hand, at HubSpot under Settings, Integrations, Connected apps. **By
 ## Failures are found without anybody asking
 
 A stored policy is looked at every 15 minutes, and within about a minute after n8n sends an event to `/v1/executions/events`. After a look that took too long the next one comes an hour later. With `mode: approval_required`, what can be corrected becomes a plan that waits for an approver. With `read_only` there is no plan, and
-`only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, and under
+`only_seen` says how many leads are undone. Nothing is approved or written by itself. `dx.policies.list()` says under `last_look` when that was, whether something went wrong, under `for_a_person` what no plan can correct, under
+`failed_elsewhere` which [steps that the policy does not cover](README.md#steps-that-the-policy-does-not-cover) failed, with n8n's error, and under
+`missing_fields`, when there is one, which [field the policy left out](README.md#each-field-by-itself) because the step in n8n did not give it at all, and under
 `refused_before_the_list` how many items were refused before they were on the list of leads: check in n8n that no lead is missing there. With
-[`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too.
+[`check_successful`](README.md#runs-that-n8n-calls-successful) the runs that n8n calls successful are checked too. A step that is [not due for a lead](README.md#a-step-that-is-done-only-for-some-leads) counts as fine: no plan, and nothing for a person. `dx.recovery.get(...)` names it under `not_due`. With
+[`expect_run_every_hours`](README.md#a-workflow-that-stopped-running) the look also says, as `quiet`, that the workflow did not run, or that this cannot be told. Without it `quiet` is only filled when n8n shows no execution at all of the policy's `workflow.id`, which is often a wrong id: then nothing was checked. What the look found is shown beside it.
 
 The event is a hint and never evidence: it only makes the next look come earlier. It needs a key with the role `events`, which can do nothing else. `operator` alone is not enough. In n8n it is an *HTTP Request* step in the workflow for errors, with the numbers of the execution and of the workflow as n8n shows them:
 

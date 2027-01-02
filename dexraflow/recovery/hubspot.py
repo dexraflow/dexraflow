@@ -32,7 +32,7 @@ from .model import FieldState, Snapshot, Task, when
 
 CONTACT = f"{API}/crm/v3/objects/contacts"
 MAX_TASKS = 500
-GONE = "HubSpot has no such contact. It may have been deleted or merged"
+GONE = "HubSpot has no such contact. It was never saved, or it was deleted or merged"
 
 
 def _documented(read):
@@ -209,13 +209,14 @@ class HubSpotDestination(Destination):
                 raise DestinationError(UNAVAILABLE, f"the contact has more than {MAX_TASKS} tasks, so they were not all read")
         ids, out = list(dict.fromkeys(ids)), []
         for i in range(0, len(ids), 100):
-            body = {"inputs": [{"id": x} for x in ids[i:i + 100]], "properties": ["hs_task_subject", "hs_task_body", "hs_createdate", "hs_task_status"]}
+            body = {"inputs": [{"id": x} for x in ids[i:i + 100]], "properties": ["hs_task_subject", "hs_task_body", "hs_createdate", "hs_task_status", "hubspot_owner_id"]}
             for o in self._get("read_tasks", "POST", f"{API}/crm/v3/objects/tasks/batch/read", json=body).get("results") or []:
                 p = o.get("properties")
                 if not isinstance(p, dict) or "hs_task_subject" not in p or "hs_task_body" not in p:
                     raise DestinationError(INVALID, "HubSpot sent a task without its subject or note")
                 out.append(Task(str(o.get("id")), p.get("hs_task_subject") or "", p.get("hs_task_body") or "",
-                                when(p.get("hs_createdate") or o.get("createdAt")), p.get("hs_task_status") or ""))
+                                when(p.get("hs_createdate") or o.get("createdAt")), p.get("hs_task_status") or "",
+                                str(p["hubspot_owner_id"] or "") if "hubspot_owner_id" in p else None))
         if {t.id for t in out} != set(ids):
             raise DestinationError(UNAVAILABLE, "HubSpot returned only some of the contact's tasks")
         return out
@@ -267,9 +268,9 @@ class HubSpotDestination(Destination):
         action = "assign_contact_owner" if set(values) == {"hubspot_owner_id"} else "update_contact_properties"
         self._write(action, "PATCH", f"{CONTACT}/{object_id}", {"properties": dict(values)})
 
-    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str) -> str:
+    def create_task(self, object_id: str, owner_id: str | None, subject: str, body: str, due: datetime | None = None) -> str:
         props = {"hs_task_subject": subject, "hs_task_body": body, "hs_task_status": "NOT_STARTED", "hs_task_type": "TODO",
-                 "hs_timestamp": datetime.now(timezone.utc).isoformat()}
+                 "hs_timestamp": (due or datetime.now(timezone.utc)).isoformat()}         # when it is due
         if owner_id:
             props["hubspot_owner_id"] = owner_id
         made = self._write("create_follow_up_task", "POST", f"{API}/crm/v3/objects/tasks", {"properties": props, "associations": [

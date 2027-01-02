@@ -14,11 +14,12 @@ psycopg2 = pytest.importorskip("psycopg2")
 import pg_server  # noqa: E402
 from batch_world import STEPS, BatchWorld  # noqa: E402
 from recovery_world import World  # noqa: E402
+from test_recovery_elsewhere import CHECK, DEAL, FULL, MAIL, SAVE, SHEET, as_written_before, inquiry, with_sheet  # noqa: E402
 
 from dexraflow.errors import DexraflowError  # noqa: E402
 from dexraflow.recovery import ledger as L  # noqa: E402
 from dexraflow.recovery.engine import Refused  # noqa: E402
-from dexraflow.server import db  # noqa: E402
+from dexraflow.server import db, views  # noqa: E402
 from dexraflow.server.jobs import APPLY, CLOSE, DETECT, FINISHED, PLAN, STOPPED, Jobs, Lease, me, next_jobs  # noqa: E402
 from dexraflow.server.ledger import LeaseLost, PostgresLedger  # noqa: E402
 
@@ -450,6 +451,28 @@ def test_the_same_proposal_made_by_many_at_once_is_one_plan(s, a, tmp_path):
     ledgers = [worker(s, a, lambda: w.now) for _ in range(8)]
     made = together(8, lambda i: w.engine(writes=False, ledger=ledgers[i]).plan(w.policy, "7001"))
     assert {x[0]["id"] for x in made} == {1001} and sum(x[2] for x in made) == 1 and len(w.ledger.plans()) == 1
+
+
+def test_an_approval_that_did_not_name_a_failed_step_is_asked_for_again_and_the_review_names_it(s, a, tmp_path, monkeypatch):
+    w = in_postgres(s, a, inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal=dict(MAIL)))
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    with pytest.raises(Refused, match="the plan does not say that"):
+        w.engine().apply(old["id"])
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    plan, _, new = w.engine(writes=False).plan(w.policy, "7001")
+    assert new and (plan["status"], w.ledger.plan(old["id"])["status"]) == (L.WAITING, L.INVALIDATED) and not w.slack.writes
+    shown = views.review(w.ledger.plan(plan["id"]))
+    assert CHECK in str(shown["changes"][0]["evidence"]) and f"n8n step {DEAL}: failed" in shown["not_covered"][0]
+
+
+def test_an_approved_batch_that_did_not_name_a_failed_step_is_asked_for_again_and_the_review_names_it(s, a, tmp_path, monkeypatch):
+    w = in_postgres(s, a, BatchWorld(tmp_path))
+    w.batch(2, fails=(1, 2), goes_on=True)
+    with_sheet(w, executionStatus="error", error={**FULL, "context": {"itemIndex": 0}}, data=None).update(status="error", finished=False)
+    old, new = as_written_before(w, monkeypatch, lambda w: w.approved_batch()), w.proposed()
+    assert new["id"] != old["id"] and {w.ledger.plan(n)["status"] for n in old["plans"]} == {L.INVALIDATED}
+    shown = views.batch_review(w.engine(writes=False), new, [w.ledger.plan(n) for n in new["plans"]])
+    assert f"n8n step {SHEET}: failed" in shown["not_covered"][0]
 
 
 def test_many_different_plans_at_once_get_numbers_without_gaps(s, a, tmp_path):

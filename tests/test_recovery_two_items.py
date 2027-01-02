@@ -115,7 +115,8 @@ def test_every_command_tells_of_leads_that_were_refused_in_front_of_the_list(tmp
 @pytest.mark.parametrize("keep, size", [([0], 1), ([0, 1, 2, 3], 50)])
 def test_nothing_is_said_of_refused_leads_with_a_policy_for_one_or_when_there_were_none(tmp_path, keep, size):
     w = refused_before(tmp_path, keep, True, size)
-    assert "Nothing to recover" in run(w, "plan", "--execution-id", "7001", "--policy", w.path)[1]
+    code, said = run(w, "plan", "--execution-id", "7001", "--policy", w.path)
+    assert (code, "Nothing to recover" in said, "n8n step Check: failed" in said) == ((0, True, False) if len(keep) == 4 else (4, False, True))      # what failed there is named, without saying for whom
     assert not any("refused at" in run(w, *c, "--policy", w.path)[1] for c in (("inspect", "--execution-id", "7001"), ("plan", "--execution-id", "7001"), ("detect", "--include-success")))
     assert "refused_before_the_list" not in run(w, "detect", "--policy", w.path, "--include-success", "--json")[1]
 

@@ -8,9 +8,9 @@ from typing import Any, Callable, Iterable
 
 from ..recovery import classify, cli
 from ..recovery import ledger as L
-from ..recovery.batch import Batches
+from ..recovery.batch import LEFT_ALONE, Batches
 from ..recovery.engine import RecoveryEngine
-from ..recovery.model import COMPLETE, CONFLICTED, CREATES, RECOVERED, UPDATE
+from ..recovery.model import CONFLICTED, CREATES, RECOVERED, SETTLED, UPDATE
 from ..recovery.policy import PolicyError
 from ..recovery.service import Planned, text
 from ..util import parse_ts
@@ -75,7 +75,7 @@ def asking(engine: RecoveryEngine, rows: Callable[[str, tuple], list], plans: li
 
     def look(of: Iterable[dict]) -> None:
         for key, recovery, seen, execution in rows("select key, recovery_state, verification_state, (data::json->'execution_id')::text from recovery_operations where key = any(?)", (sorted({a["key"] for p in of for a in p["body"]["actions"]} - found.keys()),)):
-            found[key] = recovery == RECOVERED or seen == COMPLETE, seen == CONFLICTED
+            found[key] = recovery == RECOVERED or seen in SETTLED, seen == CONFLICTED
             executions.update([execution] if execution else [])       # a retry by n8n is another execution with the same operations
     look(asked.values())
     done: set[str] = set()
@@ -224,14 +224,16 @@ def review(p: dict, alone: bool = True) -> dict[str, Any]:
     if b.get("purged"):
         return {"purged": True, "changes": [], "not_fixed": []}
     out = {"purged": False, "changes": [{"label": a["label"], "writes": [line[2:] for line in cli._change(a)], "fields": _fields(a), "why": text(a["explanation"], 600), "cause": classify.CLASSES[a["failure_class"]].title,
-                                         "evidence": [text(x, 400) for x in a["evidence"]], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in b["actions"]],
-           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]]}
+                                         "evidence": [text(x, 400) for x in a["evidence"]], "side_effects": a["side_effects"], "reversible": a["reversible"],
+                                         **({"only_when": cli._rule(a["only_when"])} if a.get("only_when") else {})} for a in b["actions"]],
+           "not_fixed": [{"label": r["label"], "why": text(r["why"], 260)} for r in b["remaining"]] + [{"label": label, "why": why} for label, why in cli._not_written(b)],
+           **({"not_due": [{"label": label, "why": why} for label, why in cli._not_due(b)]} if b.get("not_due") else {})}
     if not alone:
         return out
     return {**out, "workflow": f"{text(w['name'] or w['id'])} ({text(w['id'])}), n8n execution {text(w['execution_id'])}" + (f", which was {cli.ENDED[w['status']]}" if w.get("status") in cli.ENDED else "")
             + (f", lead {w['lead']} of {w['of']}" if w.get("of") else ""), "record": f"HubSpot contact {b['record']['id']} in account {b['record']['account']}",
             "policy": f"{b['policy']['name']}, version {b['policy']['version']}", "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
-            "worked": [text(s) for s in b["succeeded"]], "not_covered": [f"n8n step {text(n)}: did not finish, and the policy does not cover it." for n in b["not_covered"]], "safe": _joined(cli._safe(b)), "requires": [f"{k} = {text(v)}" for k, v in b["preconditions"]],
+            "worked": [text(s) for s in b["succeeded"]], "not_covered": [x.strip() for x in cli._undone([(None, b["not_covered"], b.get("failed_elsewhere", []))])], "safe": _joined(cli._safe(b)), "requires": [f"{k} = {text(v)}" for k, v in b["preconditions"]],
             "fix_in_n8n": _defects([p]), "writes_to": cli._written(b), "scope": cli._scope(cli._written(b))}
 
 
@@ -246,7 +248,7 @@ def batch_review(engine: RecoveryEngine, b: dict, plans: list[dict]) -> dict[str
             "account": f"HubSpot {whole[0]['body']['record']['account']}" if whole else "", "when_planned": cli._counted(b["counts"]) + (f". {part} of the plans can do only a part" if part else ""),
             "now": cli._stand([stand(engine, p) for p in plans]), "refused_before_the_list": cli._not_listed(b.get("refused_before_the_list", {})),
             "not_recovered": [{"lead": x["lead"], "contact": x["contact"], "state": cli.COUNTED[x["state"]], "why": text(x.get("why") or "", 400)} for x in b["others"]],
-            "not_covered": [x.strip() for x in cli._undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"]) for p in whole)],
+            "not_covered": [x.strip() for x in cli._undone((p["body"]["workflow"].get("lead"), p["body"]["not_covered"], p["body"].get("failed_elsewhere", [])) for p in whole)],
             "kinds": [{"label": a["label"], "side_effects": a["side_effects"], "reversible": a["reversible"]} for a in kinds.values()],
             "safe": _joined(cli._safe(every) + cli.EACH_ALONE) if kinds else "", "requires": _asked(whole), "fix_in_n8n": _defects(whole), "writes_to": writes_to, "scope": cli._scope(writes_to),
             "written_all_the_same": {f"RP-{n}": labels for n, labels in Batches(engine).written(plans).items() if labels}}
@@ -274,7 +276,7 @@ def batch_view(engine: RecoveryEngine, b: dict) -> dict[str, Any]:
     ends = [ends_at(engine, p["status"], p["created_at"]) for p in waiting]
     return {"id": f"RB-{b['id']}", "code": code if waiting else "", "created_at": b["created_at"], "execution": b["execution"], "policy": b["policy"], "leads": b["leads"], "counts": b["counts"],
             "expires_at": min((e["expires_at"] for e in ends), default=None), "expired": any(e["expired"] for e in ends), "review": batch_review(engine, b, plans),
-            "waiting": [f"RP-{p['id']}" for p in waiting], "plans": [plan_view(engine, p, alone=False) for p in plans], "without_plan": b["others"], "complete": b.get("complete", []),
+            "waiting": [f"RP-{p['id']}" for p in waiting], "plans": [plan_view(engine, p, alone=False) for p in plans], "without_plan": b["others"], "complete": b.get("complete", []), **({"not_due": b["not_due"]} if b.get("not_due") else {}),
             "refused_before_the_list": b.get("refused_before_the_list") or {}, "batch": {k: v for k, v in b.items() if k not in ("id", "created_at")}}
 
 
@@ -287,7 +289,7 @@ def leads_view(engine: RecoveryEngine, target: str) -> list[dict[str, Any]]:
     b = engine.ledger.batch(int(target[3:]))
     rows = [one(p) for p in Batches(engine).plans(b)]
     rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": WITHOUT.get(o["state"], "unknown"), "why": o["why"], "actions": []} for o in b["others"]]
-    rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": "complete", "why": "", "actions": []} for o in b.get("complete", [])]
+    rows += [{"lead": o["lead"], "contact": o["contact"], "plan": None, "status": status, "why": "", "actions": []} for status in ("complete", LEFT_ALONE) for o in b.get(status, [])]
     return sorted(rows, key=lambda r: r["lead"] or 0)
 
 
@@ -301,9 +303,9 @@ def planned_view(p: Planned) -> dict[str, Any]:
         rest = [{"position": o["lead"], "state": WITHOUT.get(o["state"], "unknown"), "why": o["why"]} for o in p.batch["others"]]
     else:
         rest = [{"position": r.execution.position or None, "state": "complete" if state_of(r) == FINE else WITHOUT.get(state_of(r), "unknown"),
-                 "why": next((f.reason for f in r.findings if f.verification != "VERIFIED_COMPLETE"), "")} for r in p.results if not (p.plan and r.execution.item in with_plan)]
+                 "why": r.findings[0].reason if state_of(r) == LEFT_ALONE else r.why_open} for r in p.results if not (p.plan and r.execution.item in with_plan)]
     return {**out, "without_plan": rest}
 
 
-WITHOUT = {"complete": "complete", "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
+WITHOUT = {"complete": "complete", LEFT_ALONE: LEFT_ALONE, "invalid_data": "invalid_data", "conflict": "conflict"}      # everything else is not known, also when another plan is in the way
 __all__ = ["asking", "batch_view", "can_be_put_away", "ends_at", "leads_view", "plan_view", "planned_view", "settled", "text"]

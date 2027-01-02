@@ -99,9 +99,10 @@ class SimHubSpot(_Server):
         rows = self.contacts[cid].get(name)
         return (rows[-1]["value"] or None) if rows else None
 
-    def add_task(self, cid: str, subject: str, body: str = "", at: datetime | None = None) -> str:
+    def add_task(self, cid: str, subject: str, body: str = "", at: datetime | None = None, owner: str | None = "101") -> str:
+        """A task that n8n or a person made. `owner` None: nobody's, as n8n's HubSpot node makes it when the id is text."""
         tid = str(next(self._ids))
-        self.tasks[tid] = {"contact": cid, "properties": {"hs_task_subject": subject, "hs_task_body": body, "hs_task_status": "NOT_STARTED",
+        self.tasks[tid] = {"contact": cid, "properties": {"hs_task_subject": subject, "hs_task_body": body, "hs_task_status": "NOT_STARTED", "hubspot_owner_id": owner,
                                                           "hs_createdate": (at or self.clock()).isoformat()}}
         return tid
 
@@ -126,8 +127,8 @@ class SimHubSpot(_Server):
         if path == "/crm/v3/objects/tasks/batch/read":
             return FakeResponse(200, {"results": [{"id": i["id"], "properties": self.tasks[i["id"]]["properties"]} for i in body["inputs"] if i["id"] in self.tasks]})
         if path == "/crm/v3/objects/tasks" and method == "POST":
-            tid = self.add_task(str(body["associations"][0]["to"]["id"]), body["properties"]["hs_task_subject"], body["properties"].get("hs_task_body", ""))
-            self.tasks[tid]["properties"].update({k: v for k, v in body["properties"].items() if k == "hubspot_owner_id"})
+            tid = self.add_task(str(body["associations"][0]["to"]["id"]), body["properties"]["hs_task_subject"], body["properties"].get("hs_task_body", ""), owner=None)
+            self.tasks[tid]["properties"].update({k: v for k, v in body["properties"].items() if k in ("hubspot_owner_id", "hs_timestamp")})
             return FakeResponse(201, {"id": tid, "properties": self.tasks[tid]["properties"]})
         m = re.fullmatch(r"/crm/v4/objects/contacts/(\d+)/associations/tasks", path)
         if m:

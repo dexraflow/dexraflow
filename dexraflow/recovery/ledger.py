@@ -27,7 +27,7 @@ from ..errors import DexraflowError
 from ..lock import _alive
 from ..util import parse_ts, utcnow
 from .model import APPROVED as OP_APPROVED
-from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, RECOVERED, REPORTED_SUCCESS, TASK, Finding, digest, target_of, words_of
+from .model import AWAITING, ENROLL, HELD, INCOMPLETE, MESSAGE, NONE, NOT_DUE, RECOVERED, REPORTED_SUCCESS, TASK, UNCOVERED, Finding, digest, target_of, words_of
 
 # plan status
 WAITING, APPROVED, REJECTED, CANCELLED, EXPIRED, INVALIDATED = "awaiting_approval", "approved", "rejected", "cancelled", "expired", "invalidated"
@@ -50,11 +50,25 @@ OUTCOMES = "outcomes_noted"      # of a plan that is not over. When it ends, the
 SEEN = {TASK: "task_seen", ENROLL: "enrollment_seen", MESSAGE: "message_seen"}
 
 
+Words = str | tuple[str, ...]
+
+
+def _each(words: Words) -> tuple[str, ...]:
+    return (words,) if isinstance(words, str) else words
+
+
 def _writes(body: dict) -> list:
     """What a plan would write, and on what condition, without the words that explain it. For what is looked up in another tool
     the words stay: they say what was seen there, and `apply` refuses a plan that no longer matches them."""
     return [{k: v for k, v in body["policy"].items() if k != "path"}, {k: v for k, v in body["workflow"].items() if k != "status"}, body["record"], body["preconditions"], body.get("channel"), body.get("outreach"),
-            [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]]]
+            [[a.get(k) for k in ("key", "kind", "expected", "changes", "task_owner", "owner_before")] + [a["explanation"] if a["kind"] in HELD else ""] for a in body["actions"]],
+            [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])], [a.get("only_when") for a in body["actions"]], body.get("not_due")]
+
+
+def _named(body: dict) -> list:
+    """What a plan says about steps that the policy does not cover: those that failed, and those that a message or an enrollment should have waited for.
+    Whoever decides has to read it in the plan, and it does not change for a run that is over: only an older version did not say it."""
+    return [body.get("failed_elsewhere"), [[x for x in a["evidence"] if x.endswith(UNCOVERED)] for a in body["actions"]]]
 
 
 @dataclass
@@ -199,7 +213,7 @@ class Ledger:
             if was.get("execution_started") and was["execution_started"] > (identity.get("execution_started") or ""):
                 return {"recovery": state}
             identity = {**identity, "object_id": identity.get("object_id") or was.get("object_id")}      # one failed read does not make it unknown
-            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or was.get("failure_class"),
+            data = {**identity, "kind": f.kind, "step": f.step, "reason": f.reason, "failure_class": f.failure_class or (None if f.verification == NOT_DUE else was.get("failure_class")),
                     "silent": f.failure_class if f.verification == INCOMPLETE and f.execution_state == REPORTED_SUCCESS else was.get("silent"), "expected": f.expected,
                     "observed": {x.field: x.before for x in f.changes}, "evidence": f.evidence, "first_seen": was.get("first_seen") or self._now()}
             row = (f.execution_state, f.verification, state, self._now(), json.dumps(data, default=str), f.key)
@@ -254,7 +268,8 @@ class Ledger:
         for one of the same operations is withdrawn: only one can be approved.
 
         With `looked_at`, no person asked for this plan. Then it gives way (DX503): to what a person decided, and to a plan made
-        after that moment. An open plan that would write the same stays as it is, also when it is explained in other words."""
+        after that moment. An open plan that would write the same stays as it is, also when it is explained in other words,
+        unless it does not name a failed step that is known now."""
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
         same, keys = digest(proposal), {a["key"] for a in body["actions"]}
@@ -278,7 +293,7 @@ class Ledger:
                 except (TypeError, KeyError, ValueError, OverflowError, OSError):
                     until = None                    # an approval that cannot be read counts for nothing
                 old = json.loads(data)
-                if until and self._clock() < until and (same_as == same or looked_at and _writes(old) == _writes(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
+                if until and self._clock() < until and (same_as == same or looked_at and _writes(old) == _writes(body) and _named(old) == _named(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
                     return self.plan(pid), False
                 if looked_at and looked_at < parse_ts(made) <= self._clock():
                     raise DexraflowError("DX503", f"RP-{pid} was made in the meantime", fix="Look at that one.")
@@ -405,17 +420,20 @@ class Ledger:
         return [self.batch(r[0]) for r in self._read("select id from recovery_batches order by id desc").fetchall()]
 
     # -- tasks and messages that were there ---------------------------------------
-    def saw(self, op_key: str, words: str, kind: str = TASK) -> None:
+    def saw(self, op_key: str, words: Words, kind: str = TASK) -> None:
         """This task, message or enrollment was there, and nothing says Dexraflow made it. An event, because events outlive a purge."""
-        if not self.seen(op_key, words) and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
-            self.event(SEEN[kind], op_key=op_key, subject=digest([words]))
+        new = [x for x in _each(words) if not self.seen(op_key, x)]
+        if new and not any(a["result"] != NOT_APPLIED for a in self.attempts(op_key)):
+            self.event(SEEN[kind], op_key=op_key, subject=digest([new[0]]), **{"also": digest([x]) for x in new[1:]})
 
-    def seen(self, op_key: str, words: str, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
-        """With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
-        subject = digest([words])
+    def seen(self, op_key: str, words: Words, chain: tuple[str, str, str, str, set[str], str] | None = None) -> bool:
+        """Under any of its `words`. With `chain` (kind, step, account, workflow, executions, lead) also under the key of a renamed policy."""
+        return any(self._seen(op_key, digest([x]), chain) for x in _each(words))
+
+    def _seen(self, op_key: str, subject: str, chain: tuple[str, str, str, str, set[str], str] | None) -> bool:
         rows = self._read("select op_key, detail from recovery_events where event in (?,?,?) and instr(detail, ?) > 0", (*SEEN.values(), subject)).fetchall()
         for key, detail in rows:
-            if json.loads(detail).get("subject") == subject:
+            if subject in (json.loads(detail).get(x) for x in ("subject", "also")):
                 o = {} if key == op_key or not chain else self.operation(key) or {}
                 if key == op_key or chain and (o.get("kind"), o.get("step")) == chain[:2] and self._same_chain(o, *chain[2:]):
                     return True
@@ -464,7 +482,7 @@ class Ledger:
         r = self._read("select data from recovery_plans where id=?", (attempt["plan"],)).fetchone()
         return next((a for a in (json.loads(r[0])["actions"] if r else []) if a["key"] == op_key and "expected" in a), {})
 
-    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: str, kind: str = TASK,
+    def task_attempts(self, account: str, workflow_id: str, family: set[str], step: str, subject: Words, kind: str = TASK,
                       target: tuple = (None, None), item: str = "") -> list[dict]:
         """Every attempt to create this task, add this person or send this message, for this execution or a retry of it, under any key:
         a renamed policy or another spelling of n8n's address gives a new key, and it may be there all the same."""
@@ -474,7 +492,7 @@ class Ledger:
                 continue
             for x in self.attempts(key):
                 a = self.attempted(x, key)          # what was sent. The policy may ask for something else by now
-                if not a or a["step"] == step or (words_of(a["expected"]), target_of(kind, a["expected"])) == (subject, target):
+                if not a or a["step"] == step or set(_each(subject)) & set(words_of(a["expected"])) and target_of(kind, a["expected"]) == target:
                     out.append(x)
         return out
 

@@ -178,7 +178,7 @@ class RecoveryService:
         """Plans for what `detect` found, without a person asking for each. It only proposes: every plan still needs an approval.
 
         - What a person decided stays decided: an execution of which any plan was approved, rejected, cancelled or applied is left alone.
-        - A plan that waits is replaced only when something else would be written now, never because of other words.
+        - A plan that waits is replaced only when something else would be written now, or when it does not name a failed step that is known now, never because of other words.
         - A plan that waits is not replaced while a part of it cannot be read: that part would be missing in the new one, and after its approval
           for good. Without such a plan, what can be read is proposed an hour after the execution began, or now when the next look, after
           `next_look`, would not list it any more.

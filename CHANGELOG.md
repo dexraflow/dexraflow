@@ -42,7 +42,9 @@ All notable changes to this project are recorded here. The format follows
     that creates a deal or a company counts as wanted
   - **a run in which a step outside of the policy failed is not called complete any more.** `inspect`, `detect` and `plan` name the step with n8n's error,
     and end with exit code 4 where they ended with 0. So do plans, batches, the server's daily look and the console. This is about runs that are looked at: one that
-    n8n calls successful still needs `check_successful` or `--include-success`. A plan that was approved before stays approved. One that still waits is made again when you run `plan`, with the step in it
+    n8n calls successful still needs `check_successful` or `--include-success`. **A plan or a batch from before that does not name the step is made again
+    when you run `plan`, and has to be approved again**, so that whoever approves reads it wherever the plan is shown. The daily look does the same with one that still waits. Without a new plan, `apply` still
+    writes the values that were approved, but stops at a message or an enrollment whose plan does not name the step before it
   - n8n's sentence for HTTP 429 is understood for HubSpot without the number, which a step that goes on after an error leaves out. The cause was "unknown or unsupported", and nothing was repaired.
     It is "Rate limiting" now
   - "None." is not printed any more where Dexraflow has nothing to propose. The model, memory and output parser of an AI agent are no longer named as steps that can have done the work

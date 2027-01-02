@@ -7,13 +7,14 @@ from batch_world import STEPS, BatchWorld, Flow
 from n8n_flow import ON
 from recovery_world import ERROR_429, NODES, T0, World
 from test_recovery_batches import run
+from test_recovery_service import service
 
 from dexraflow.recovery import classify, reconcile
 from dexraflow.recovery import ledger as L
 from dexraflow.recovery import policy as policies
 from dexraflow.recovery.cli import EXIT_FOUND, EXIT_UNSURE
 from dexraflow.recovery.engine import Refused
-from dexraflow.recovery.model import COMPLETE, ENROLL, INCOMPLETE, MESSAGE, UNKNOWN, UPDATE
+from dexraflow.recovery.model import COMPLETE, ENROLL, INCOMPLETE, MESSAGE, UNCOVERED, UNKNOWN, UPDATE
 from dexraflow.recovery.n8n import _makes, _saves_contact, normalize
 from dexraflow.recovery.policy import PolicyError
 
@@ -343,34 +344,82 @@ def as_written_before(w, monkeypatch, make=lambda w: w.planned()):
     real = type(w.ledger).add_plan
 
     def add(self, body, **kw):
-        actions = [{**a, "evidence": [x for x in a["evidence"] if not x.startswith(f"please check: '{DEAL}' comes before")]} for a in body["actions"]]
+        actions = [{**a, "evidence": [x for x in a["evidence"] if not x.endswith(UNCOVERED)]} for a in body["actions"]]
         return real(self, {**{k: v for k, v in body.items() if k != "failed_elsewhere"}, "actions": actions}, **kw)
     with monkeypatch.context() as m:
         m.setattr(type(w.ledger), "add_plan", add)
         return make(w)
 
 
-def test_an_approval_from_before_the_update_is_kept_and_the_step_is_named_beside_it(tmp_path, monkeypatch):
-    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
+MAIL = {"kind": "gmail", "parameters": {"operation": "send"}}
+CHECK = f"please check: '{DEAL}' comes before it and failed, did not run, or is not known to have worked"
+
+
+@pytest.mark.parametrize("ran", [[(SAVE, None), (DEAL, FULL)], [(SAVE, LIMIT)]], ids=["failed", "skipped"])
+def test_an_approval_that_did_not_name_the_step_before_its_message_is_asked_for_again(tmp_path, monkeypatch, ran):
+    w = inquiry(tmp_path, ran, direct=True, deal=dict(MAIL))
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    assert CHECK not in run(w, "show", f"RP-{old['id']}")[1]
+    code, said = on(w, "plan")
+    new = w.ledger.plans()[0]
+    assert code == 0 and CHECK in said and (w.ledger.plan(old["id"])["status"], new["status"]) == (L.INVALIDATED, L.WAITING)
+    assert CHECK in run(w, "show", f"RP-{new['id']}")[1]
+    w.engine(writes=False).approve(new["id"], "Sam Sample", new["digest"][:12])
+    assert w.planned()["id"] == new["id"] and w.engine().apply(new["id"])["status"] == L.DONE and len(w.slack.writes) == 1
+
+
+@pytest.mark.parametrize("ran", [[(SAVE, None), (DEAL, FULL)], [(SAVE, LIMIT)]], ids=["failed", "skipped"])
+def test_apply_does_not_send_a_message_whose_approval_did_not_name_the_step(tmp_path, monkeypatch, ran):
+    w = inquiry(tmp_path, ran, direct=True, deal=dict(MAIL))
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    assert f"the plan does not say that '{DEAL}' comes before it and failed" in run(w, "apply", f"RP-{old['id']}", "--dry-run")[1]
+    with pytest.raises(Refused, match=f"no longer fits: the plan does not say that '{DEAL}' comes before it"):
+        w.engine().apply(old["id"])
+    assert (w.ledger.plan(old["id"])["status"], w.hubspot.writes, w.slack.writes) == (L.INVALIDATED, [], [])
+
+
+def test_values_that_were_approved_are_written_and_a_new_plan_names_what_failed_beside_them(tmp_path, monkeypatch):
+    """The plan of the version before had the step as one that did not run to its end, so what was approved is still what is done."""
+    w = World(tmp_path)
+    e = w.ran()
+    e["data"]["resultData"]["runData"]["Enrich"] = [{"startTime": 1, "executionTime": 1, "executionStatus": "error", "error": {"message": "No such company", "httpCode": "404"}}]
+    e["workflowData"]["nodes"][1]["onError"] = ON
+    old = as_written_before(w, monkeypatch, lambda w: w.approved())
+    assert "n8n step Enrich: did not run, or not to its end, and the policy does not cover it" in run(w, "show", f"RP-{old['id']}")[1]
+    assert "would not be written" not in run(w, "apply", f"RP-{old['id']}", "--dry-run")[1]
+    plan = w.planned()
+    assert (plan["id"], plan["status"], w.ledger.plan(old["id"])["status"]) == (old["id"] + 1, L.WAITING, L.INVALIDATED)
+    assert "n8n step Enrich: failed, and the policy does not cover it. n8n says: No such company (HTTP 404)." in run(w, "show", f"RP-{plan['id']}")[1]
+
+
+def test_an_approved_batch_is_asked_for_again_with_the_step_in_it(tmp_path, monkeypatch):
+    w = BatchWorld(tmp_path)
+    w.batch(2, fails=(1, 2), goes_on=True)
+    with_sheet(w, executionStatus="error", error={**FULL, "context": {"itemIndex": 0}}, data=None).update(status="error", finished=False)
+    old = as_written_before(w, monkeypatch, lambda w: w.approved_batch())
+    code, said = on(w, "plan")
+    new = w.ledger.batches()[0]
+    named = f"n8n step {SHEET}: failed, and the policy does not cover it"
+    assert code == 0 and new["id"] != old["id"] and named in said and named in run(w, "show", f"RB-{new['id']}")[1]
+    assert {w.ledger.plan(n)["status"] for n in new["plans"]} == {L.WAITING} and {w.ledger.plan(n)["status"] for n in old["plans"]} == {L.INVALIDATED}
+
+
+def test_the_daily_look_replaces_a_waiting_plan_that_does_not_name_the_step_once(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal=dict(MAIL))
+    s = service(w)
+
+    def look():
+        w.now += MINUTE
+        return [(p.id, p.new) for p in s.propose_found(w.policy, s.detect(w.policy), "watcher")]
+    old = as_written_before(w, monkeypatch)["id"]
+    assert [look(), look()] == [[(f"RP-{old + 1}", True)], [(f"RP-{old + 1}", False)]] and w.ledger.plan(old)["status"] == L.INVALIDATED
+
+
+def test_an_approval_stays_when_there_is_nothing_new_to_say(tmp_path, monkeypatch):
+    w = inquiry(tmp_path, [*FOUND, (DEAL, None), (TELL, NOT_IN)])
     old = as_written_before(w, monkeypatch, lambda w: w.approved())
     plan, _, new = w.engine(writes=False).plan(w.policy, "7001")
-    assert (plan["id"], plan["status"], new, "failed_elsewhere" in plan["body"]) == (old["id"], L.APPROVED, False, False)
-    assert f"n8n step {DEAL}: failed, and the policy does not cover it" in on(w, "plan")[1]
-    assert w.engine().apply(old["id"])["status"] == L.DONE and len(w.slack.writes) == 1
-
-
-def test_a_plan_from_before_the_update_that_nobody_approved_is_made_again_with_the_step_in_it(tmp_path, monkeypatch):
-    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
-    old = as_written_before(w, monkeypatch)
-    plan = w.planned()
-    assert plan["id"] != old["id"] and plan["body"]["failed_elsewhere"][0]["step"] == DEAL and w.ledger.plan(old["id"])["status"] == L.INVALIDATED
-
-
-def test_an_approval_from_before_the_update_does_not_stand_for_other_changes(tmp_path, monkeypatch):
-    w = inquiry(tmp_path, [(SAVE, None), (DEAL, FULL)], direct=True, deal={"kind": "gmail", "parameters": {"operation": "send"}})
-    old = as_written_before(w, monkeypatch, lambda w: w.approved())
-    w.edit("text: New deal", "text: Another deal")
-    assert w.planned()["id"] != old["id"] and w.ledger.plan(old["id"])["status"] == L.INVALIDATED
+    assert (plan["id"], plan["status"], new) == (old["id"], L.APPROVED, False)
 
 
 def test_what_a_step_leads_to_only_after_its_error_does_not_wait_for_it(tmp_path):

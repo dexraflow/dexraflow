@@ -866,8 +866,6 @@ def cmd_plan(service: RecoveryService, policy: Any, execution_id: str, as_json: 
         out("\n".join(_found(result) + _failed(result)))
         return 0 if done else EXIT_UNSURE
     out("\n".join(proposal(plan)))
-    if not new and "failed_elsewhere" not in plan["body"] and (failed := _failed(result)):
-        out("\nIt was approved before Dexraflow named what failed beside it:\n" + "\n".join(failed))
     out("")
     if policy.mode == "read_only":
         out("The policy is read_only, so this plan cannot be approved. Nothing was written.")

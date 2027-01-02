@@ -65,10 +65,10 @@ def _writes(body: dict) -> list:
             [[x["kind"], x["field"], x["because"]] for x in body.get("left_out", [])], [a.get("only_when") for a in body["actions"]], body.get("not_due")]
 
 
-def _before(body: dict) -> dict:
-    """`body` as an older version wrote it: without the failed steps that the policy does not cover. It writes the same."""
-    return {**{k: v for k, v in body.items() if k != "failed_elsewhere"},
-            "actions": [{**a, "evidence": [x for x in a["evidence"] if not x.endswith(UNCOVERED)]} for a in body["actions"]]}
+def _named(body: dict) -> list:
+    """What a plan says about steps that the policy does not cover: those that failed, and those that a message or an enrollment should have waited for.
+    Whoever decides has to read it in the plan, and it does not change for a run that is over: only an older version did not say it."""
+    return [body.get("failed_elsewhere"), [[x for x in a["evidence"] if x.endswith(UNCOVERED)] for a in body["actions"]]]
 
 
 @dataclass
@@ -268,10 +268,11 @@ class Ledger:
         for one of the same operations is withdrawn: only one can be approved.
 
         With `looked_at`, no person asked for this plan. Then it gives way (DX503): to what a person decided, and to a plan made
-        after that moment. An open plan that would write the same stays as it is, also when it is explained in other words."""
+        after that moment. An open plan that would write the same stays as it is, also when it is explained in other words,
+        unless it does not name a failed step that is known now."""
         # The execution's status was not part of a plan before: an approval from then still counts.
         proposal = {**body, "workflow": {k: v for k, v in body["workflow"].items() if k != "status"}}
-        same, before, keys = digest(proposal), digest(_before(proposal)), {a["key"] for a in body["actions"]}
+        same, keys = digest(proposal), {a["key"] for a in body["actions"]}
         about = " or ".join(["instr(data, ?) > 0"] * len(keys))          # found by the database: a batch has many open plans
         replaced: list[int] = []
         with self._tx() as c:
@@ -292,7 +293,7 @@ class Ledger:
                 except (TypeError, KeyError, ValueError, OverflowError, OSError):
                     until = None                    # an approval that cannot be read counts for nothing
                 old = json.loads(data)
-                if until and self._clock() < until and (same_as == same or status == APPROVED and same_as == before or looked_at and _writes(old) == _writes(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
+                if until and self._clock() < until and (same_as == same or looked_at and _writes(old) == _writes(body) and _named(old) == _named(body) and (old["policy"] == body["policy"] or usable(old["policy"]))):
                     return self.plan(pid), False
                 if looked_at and looked_at < parse_ts(made) <= self._clock():
                     raise DexraflowError("DX503", f"RP-{pid} was made in the meantime", fix="Look at that one.")

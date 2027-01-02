@@ -20,7 +20,7 @@ from . import ledger as L
 from . import policy as policies
 from .destinations import EXISTS, NOT_SENT, RATE_LIMITED, UNAVAILABLE, Destination, DestinationError, MessageDestination, OutreachDestination
 from .model import (APPROVED, AWAITING, COMPLETE, CONFLICTED, CREATES, ENROLL, FAILED, HELD, INCOMPLETE, LOOK_AT, MESSAGE, NONE, NOT_DUE, OWNER, RECOVERED, RECOVERING, RECOVERY_FAILED,
-                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SETTLED, SIDE_EFFECTS, TASK, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
+                    OUT_OF_SCOPE, REJECTED, REPORTED_SUCCESS, SETTLED, SIDE_EFFECTS, TASK, UNCOVERED, UNKNOWN, UPDATE, Execution, Finding, at_path, digest, operation_key, place, target_of, words_of)
 from .policy import Policy
 from .reconcile import OWNER_FIELD, SKEW, Reconciliation, Unresolved, _about, _asked, _plain, expected_of, hold, marker, needed_fields, reconcile, subject_of, value_of
 from .items import Split, address_of, addresses, may_be_one, rerouted, split
@@ -1088,6 +1088,8 @@ class RecoveryEngine:
             return "changed", "what the policy leaves out is not the same as when the plan was made"
         if f.kind in HELD and f.reason != action["explanation"]:
             return "changed", f"{WHERE[f.kind]} is not as it was when the plan was made: {f.reason}"
+        if f.kind in HELD and not sent and (unsaid := [x for x in f.evidence if x.endswith(UNCOVERED) and x not in action["evidence"]]):       # approved with a version that did not know it
+            return "changed", f"the plan does not say that {unsaid[0].removeprefix('please check: ')}"
         if f.kind == TASK and fresh.owner_id not in (action["task_owner"], *(() if strict else (action["owner_before"],))):
             return "changed", "the contact has another owner than the one the task is planned for"
         if f.kind == TASK and not strict and not sent and any(at > parse_ts(plan["created_at"]) for at in f.other_tasks):        # only before the first write, which can make HubSpot itself add a task

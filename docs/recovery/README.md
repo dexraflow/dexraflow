@@ -583,6 +583,7 @@ A step behind a branch that was not taken does not count either.
 - **Another step that writes**, such as a sheet, a database or a request to another address, holds nothing back. The plan names it with "please check".
 - The contact is still repaired when nothing else is wrong. Only the message or the enrollment is left out of the plan.
 - **A plan that you approved before this version and that is now held waits as a whole.** Nothing of it is written, also not its repair of the contact. It stays approved until it runs out. Plan again to have the contact repaired.
+- **A plan from before this version that does not name the failed step is made again when you plan again**, and needs a new approval. This holds for each plan of a batch too. `apply` refuses one whose message or enrollment has such a "please check" now.
 - Look at the record first. If the step does not matter for the message, name it in `accept_failures_of`.
 
 ## Several leads in one execution
@@ -803,7 +804,7 @@ dexraflow recovery detect --policy policy.yaml --every 60 --plan --notify
 - With `--notify`, your Slack channel gets one message for each new plan or batch, without contacts and values. When it
   cannot be sent, the next look tries again.
 - The same plan is not proposed or told twice. A plan that waits is replaced only when something else would be written now, when what was seen
-  in Slack or lemlist changed, when the policy changed, or after 24 hours without a decision. The message names the plan it replaces.
+  in Slack or lemlist changed, when it is from an earlier version and does not name a step that failed, when the policy changed, or after 24 hours without a decision. The message names the plan it replaces.
 - **What a person decided is left to the person.** When any plan for an execution was approved, rejected, cancelled or
   applied, `detect --plan` leaves that execution alone, also after the approval ran out. In a batch this holds for all its leads. Each execution
   left alone is named, with the command that asks for another plan.

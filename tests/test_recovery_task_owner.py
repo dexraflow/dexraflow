@@ -57,13 +57,26 @@ def test_a_task_without_an_owner_is_not_done_when_the_policy_has_one(tmp_path, o
     assert task(w).verification == COMPLETE
 
 
-@pytest.mark.parametrize("field", ["ownerId", "ownerIds"])
+EMPTY = "That node leaves it out without an error when the id is "
+
+
 @pytest.mark.parametrize("contact", ["101", None])
-@pytest.mark.parametrize("given", ["={{ $json.owner }}", "101", 101])
-def test_a_node_that_names_an_owner_is_enough_and_the_sentence_says_where_it_is_lost(tmp_path, field, contact, given):
+@pytest.mark.parametrize("version, field, given, how", [
+    (2.2, "ownerId", "={{ $json.owner }}", EMPTY + "text or empty. Put Number(...) around the id"), (2.2, "ownerId", "101", EMPTY + "text or empty. Put Number(...) around the id"),
+    (2.2, "ownerId", "={{ Number($json.owner) }}", EMPTY + "empty. Look where the id comes from"),
+    (2.1, "ownerIds", "101", "A node older than version 2.2 does not send it as the owner of the task. Use a newer one")])
+def test_a_node_that_names_an_owner_is_enough_and_the_sentence_says_how_it_is_lost(tmp_path, contact, version, field, given, how):
+    """Not "put Number(...) around it" where it is there already, and the contact just has no owner."""
     w = native(handoff(tmp_path, rule=False, contact=contact), **{field: given})
+    next(n for n in w.n8n.executions["7001"]["workflowData"]["nodes"] if n["name"] == STEP)["typeVersion"] = version
     f = task(w)
-    assert unowned(f) and "That node leaves it out without an error when the id is text or empty, or when the node is older than version 2.2. Put Number(...) around the id" in f.reason
+    assert unowned(f) and f.reason.endswith("The HubSpot node 'Create follow-up task' in n8n names an owner. " + how)
+
+
+@pytest.mark.parametrize("of", [{"ownerId": "="}, {"ownerId": " "}, {"ownerId": "={{ }}"}, {"ownerId": "0"}, {"ownerIds": []}])
+def test_a_field_with_nothing_in_it_names_no_owner(tmp_path, of):
+    f = task(native(handoff(tmp_path, rule=False, contact=None), **of))
+    assert (f.verification, f.reason) == (COMPLETE, "the contact already has the task. It has no owner, and the policy names none for this lead")
 
 
 def test_a_node_that_names_no_owner_is_said_when_the_policy_has_one(tmp_path):

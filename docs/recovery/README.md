@@ -277,7 +277,7 @@ What `due_in_days` does not do:
 - the policy has `outcome.owner`, and it is due for this lead. Or
 - the step is n8n's own HubSpot node, and an owner is filled in there.
 
-n8n's HubSpot node is a common cause. It leaves the owner out, without an error, when `Owner ID` comes as text or is empty, and HubSpot's ids in n8n are text. Put `Number(...)` around it: `{{ Number($json.properties.hubspot_owner_id) }}`. Nodes older than version 2.2 do not send it as the task's owner at all. This was read in the source of n8n 2.50.21, not tried there.
+n8n's HubSpot node can be the cause. It leaves the owner out, without an error, when `Owner ID` comes as text or is empty, and HubSpot's ids in n8n are text. Put `Number(...)` around it: `{{ Number($json.properties.hubspot_owner_id) }}`. When the contact has no owner, the id stays empty, and the task gets none. Nodes older than version 2.2 do not send it as the task's owner at all. This was read in the source of n8n 2.50.21, not tried there.
 
 | The task | Dexraflow says |
 | --- | --- |

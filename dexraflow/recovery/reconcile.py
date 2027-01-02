@@ -710,9 +710,8 @@ def _task_without_owner(out: Reconciliation, asked: Asked | None) -> None:
         f.reason += f", but it has no owner, and it is not known that it should have one. {asked.why[:1].upper()}{asked.why[1:]}"
     else:
         by_n8n = not ours and f.execution_state == REPORTED_SUCCESS
-        where = ("" if not by_n8n else f"The HubSpot node {f.step!r} in n8n names an owner. That node leaves it out without an error when the id is text or empty, or when the node is older than version 2.2. "
-                 "Put Number(...) around the id" if gives else
-                 f"The HubSpot node {f.step!r} in n8n names no owner" if gives is False else f"Look at the owner that {f.step!r} sends in n8n")
+        where = ("" if not by_n8n else f"The HubSpot node {f.step!r} in n8n names an owner. {gives}" if gives else
+                 f"The HubSpot node {f.step!r} in n8n names no owner" if gives == "" else f"Look at the owner that {f.step!r} sends in n8n")
         f.verification, f.failure_class = CONFLICTED, c.INVALID_MAPPING if by_n8n else c.UNSUPPORTED
         f.reason = ("Dexraflow made the task, but it has no owner now" if ours else "the contact has the task, but it has no owner") + ", so it is in nobody's own list. Give it one in HubSpot" + (f". {where}" if where else "")
 

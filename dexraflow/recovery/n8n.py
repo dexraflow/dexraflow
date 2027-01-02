@@ -262,14 +262,23 @@ def _behind(links: dict[str, list[list[str]]], start: Iterable[str]) -> set[str]
     return seen
 
 
-def _gives_owner(node: dict) -> bool | None:
-    """Does n8n's HubSpot node name an owner for the task it makes? None for any other node. The field is `ownerId` from version 2.2 on, and `ownerIds` before."""
+def _gives_owner(node: dict) -> str | None:
+    """Does n8n's HubSpot node name an owner for the task it makes? "" when it names none, else how this node can lose it. None for any other node.
+    The field is `ownerId` from version 2.2 on, and `ownerIds` before."""
     p = _parameters(node)
     if _kind(node) != "hubspot" or p.get("resource") != "engagement" or p.get("type") != "task":
         return None
     more = p.get("additionalFields")
     to = more.get("associations") if isinstance(more, dict) else None
-    return isinstance(to, dict) and any(to.get(k) not in (None, "", 0) for k in ("ownerId", "ownerIds"))
+    given = [x for k in ("ownerId", "ownerIds") if isinstance(to, dict) and (x := to.get(k)) and re.sub(r"[\s={}]", "", str(x)) not in ("", "0")]      # an expression without anything in it names nobody
+    if not given:
+        return ""
+    version = node.get("typeVersion")
+    if isinstance(version, (int, float)) and version < 2.2:
+        return "A node older than version 2.2 does not send it as the owner of the task. Use a newer one"
+    if "Number(" in str(given[0]):
+        return "That node leaves it out without an error when the id is empty. Look where the id comes from"
+    return "That node leaves it out without an error when the id is text or empty. Put Number(...) around the id"
 
 
 # Where a request can make it, and what its path then has. A path with an expression in it can be any.

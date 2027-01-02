@@ -731,6 +731,9 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.steps = {str(k): _step(str(k), list(v)) for k, v in runs.items() if v}
         ex.due, ex.likely, ex.blocked = _due(workflow, runs, ex.steps, status, one, joins)
         ex.feeds = _feeds(workflow, runs, ex.steps, one, joins)
+        ex.leads_to = {str(n.get("name")): set() for n in workflow.get("nodes") or [] if isinstance(n, dict)}
+        for name, outputs in _links(workflow).items():
+            ex.leads_to.setdefault(name, set()).update(x for nexts in outputs for x in nexts)
         ex.ended_by = "" if status == "success" else _ended_by({str(n.get("name")): n for n in nodes}, runs, ex.steps)
         ex.several = _several(workflow, runs, one)
         ex.cut = set() if status == "success" else _cut(_links(workflow), runs, {str(n.get("name")): n for n in nodes})
@@ -740,6 +743,8 @@ def _normalize(raw: dict, instance: str, one: bool, joins: Collection[tuple[str,
         ex.asks = {str(n.get("name")) for n in nodes if _ASKS.search(str(_parameters(n).get("operation") or ""))}
         ex.instead, ex.beside = _instead({str(n.get("name")): n for n in nodes}, _links(workflow), runs, ex.steps, status != "success")
         by_name = {str(n.get("name")): n for n in nodes}
+        ex.sent_back = {n for n in ex.steps if by_name.get(n, {}).get("onError") == "continueErrorOutput" and any(
+            len(main) > 1 and main[-1] for r in runs[n] if isinstance(main := (r.get("data") or {}).get("main"), list))}          # that output is the last one
         ex.before = _before(by_name, _links(workflow))
         wrote = {n for n in ex.steps if n in by_name and (_writes(by_name[n]) is not None or _makes(by_name[n]))}
         ex.saves = {n: way == "upsert" and not wrote - {n} for n, x in by_name.items() if (way := _saves_contact(x))}

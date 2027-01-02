@@ -329,15 +329,33 @@ def _asked(kind: str, policy: Policy, execution: Execution) -> Asked | None:
             return Asked(None, f"{says}, but n8n has no reliable record of whether this step ran", seen, c.UNSUPPORTED, True)
         if step.name in execution.due or not set(every) & set(rule.decided_at):
             return Asked(None, f"{says}, but no step that `only_when.decided_at` names kept the workflow from it. So the rule of the policy and the one in n8n may not be the same", seen, c.UNSUPPORTED, True)
-        failed = execution.status != "success" or any(x.state in (FAILED, UNKNOWN) for x in execution.steps.values())          # a run that ended well was sent another way on purpose
+        undecided = [n for n in rule.decided_at if n in every]
+        failed = "the workflow failed" if execution.status != "success" else _off_the_way(undecided, execution)          # a run that ended well was sent another way on purpose
         if failed and AWAY not in [every.get(n) for n in rule.decided_at] and (passed := _let_on(rule, rows, policy, execution, every)):
-            return Asked(None, f"{says}, but {passed!r} had this value and let the lead go on, and the workflow failed before {next(n for n in rule.decided_at if n in every)!r} could decide. "
+            return Asked(None, f"{says}, but {passed!r} had this value and let the lead go on, and {failed} before {undecided[0]!r} could decide. "
                                "So the rule of the policy and the one in n8n may not be the same. A person has to look", seen, c.UNSUPPORTED, True)
         return Asked(False, f"{says}. The workflow did not do it either", seen)
     unnamed = [n for n in still or every if n not in rule.decided_at]
     against = next((n for n, says in every.items() if says == AWAY and n in rule.decided_at), "") if step.name not in execution.due else ""
     lifts = bool(still) and not unnamed and not against and execution.status != "success" and not execution.rerouted and not execution.ended_by
     return Asked(True, "", seen, lifts=lifts, against=against, unnamed=unnamed)
+
+
+def _off_the_way(undecided: list[str], execution: Execution) -> str:
+    """Of a run that n8n calls successful: did a step fail from which one of `undecided` can be reached? Then the lead may have gone another way because of that. A failure
+    that leads to none of them, such as that of a last note, decided nothing."""
+    for name, step in execution.steps.items():
+        if step.state not in (FAILED, UNKNOWN) and name not in execution.sent_back:
+            continue
+        reached, queue = set(), [name]
+        while queue:
+            n = queue.pop()
+            if n not in reached:
+                reached.add(n)
+                queue += execution.leads_to.get(n, ())
+        if reached & set(undecided) or name not in execution.leads_to or execution.rerouted:          # the last two: the ways of today's workflow are not those it took
+            return f"{name!r} failed, or may have failed,"
+    return ""
 
 
 def _let_on(rule: OnlyWhen, rows: list, policy: Policy, execution: Execution, every: dict[str, str]) -> str:

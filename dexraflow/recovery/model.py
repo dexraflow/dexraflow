@@ -154,6 +154,8 @@ class Execution:
     likely: dict[str, str] = field(default_factory=dict)      # as `due`, but behind this failed request, which could also have returned nothing
     blocked: dict[str, str] = field(default_factory=dict)     # behind this step, which can choose not to go on
     feeds: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)        # step that did not run -> each step that leads straight to it, and what that says: GIVEN and so on
+    leads_to: dict[str, set[str]] = field(default_factory=dict, repr=False)                  # every step of the workflow as it ran -> the steps it leads straight to, over any output
+    sent_back: set[str] = field(default_factory=set)          # steps that handed an item on over their output for errors. The item does not always hold the error
     rerouted: str = ""                   # a step that ran before a retry, and whose results would go another way in the workflow of today: see `items.rerouted`
     cut: set[str] = field(default_factory=set)                # steps that something was still on its way to when it stopped
     looped: set[str] = field(default_factory=set)             # steps that lead back to themselves

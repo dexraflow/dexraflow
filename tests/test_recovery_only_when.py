@@ -278,6 +278,70 @@ def test_a_run_that_ended_well_before_the_second_of_two_steps_is_not_due(tmp_pat
     assert (f.verification, cli(w, "detect")[0]) == ((NOT_DUE, 0) if done else (UNKNOWN, EXIT_UNSURE)), f.reason
 
 
+ANSWER = {"statusCode": 503, "statusMessage": "Service Unavailable"}
+
+
+@pytest.mark.parametrize("looked, item, done", [
+    ("over its error output", {"email": "ada@example.com", "error": "503"}, False), ("over its error output", {"email": "ada@example.com"}, False),
+    ("as if nothing happened", {"error": "503"}, False), ("well", {"ok": 1}, True), ("well", ANSWER, True)])
+def test_a_failure_that_n8n_calls_a_success_keeps_it_not_known_until_the_second_step_decided(tmp_path, looked, item, done):
+    """Found? between the two sends the lead away, perhaps only because Look up failed. An item on the output for errors does not always hold the error.
+    A step that is told never to fail answers as one that worked, and n8n's record does not tell them apart."""
+    w = two_gates(tmp_path, {"tier": "hot", "score": 50})
+    back = looked == "over its error output"
+    lead = {**ADA, "tier": "hot", "score": 50}
+    f = Flow(("Webhook", "webhook"), ("Score lead", "set"), ("Hot?", "if"), ("Look up", "httpRequest"), ("Found?", "if"), ("Enough?", "if"), (STEP, "slack"), ("Log", "noOp"), Do_it={"parameters": WRITES[MESSAGE]},
+             Look_up={"parameters": {"method": "GET", "url": "https://api.example.com/x"}, "onError": "continueErrorOutput" if back else "continueRegularOutput"})
+    f.link("Webhook", "Score lead", "Hot?", "Look up", "Found?", "Enough?", STEP).link("Found?", "Log", output=1)
+    f.ran("Webhook", [lead]).ran("Score lead", [lead], "Webhook").ran("Hot?", [lead], "Score lead")
+    if back:
+        f.link("Look up", "Log", output=1).ran("Look up", [item], "Hot?", on=1).ran("Log", [item], "Look up", output=1)
+    else:
+        f.ran("Look up", [item], "Hot?").ran("Found?", [item], "Look up", on=1).ran("Log", [item], "Found?", output=1)
+    w.n8n.executions["7001"] = f.raw(status="success")
+    w.edit("looked: Score again", "looked: Score lead")
+    x = seen(w)
+    assert (x.verification, cli(w, "detect")[0]) == ((NOT_DUE, 0) if done else (UNKNOWN, EXIT_UNSURE)), x.reason
+    assert done or "'Look up' failed, or may have failed, before 'Enough?' could decide" in x.reason
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_failure_that_leads_to_no_step_that_decides_changes_nothing(tmp_path, again):
+    """Found? sent the lead away, and only then the last note failed. `again`: the note leads back to where it is decided, so it can have mattered."""
+    w = two_gates(tmp_path, {"tier": "hot", "score": 50})
+    w.edit("[Look up]", "[Log]")
+    lead = {**ADA, "tier": "hot", "score": 50}
+    f = Flow(("Webhook", "webhook"), ("Score lead", "set"), ("Hot?", "if"), ("Found?", "if"), ("Enough?", "if"), (STEP, "slack"), ("Log", "httpRequest"), Do_it={"parameters": WRITES[MESSAGE]},
+             Log={"parameters": {"method": "GET", "url": "https://api.example.com/x"}, "onError": "continueRegularOutput"})
+    f.link("Webhook", "Score lead", "Hot?", "Found?", "Enough?", STEP, "Log").link("Found?", "Log", output=1)
+    if again:
+        f.link("Log", "Enough?")
+    f.ran("Webhook", [lead]).ran("Score lead", [lead], "Webhook").ran("Hot?", [lead], "Score lead").ran("Found?", [lead], "Hot?", on=1).ran("Log", [{"error": "down"}], "Found?", output=1)
+    w.n8n.executions["7001"] = f.raw(status="success")
+    x = seen(w)
+    assert x.verification == (UNKNOWN if again else NOT_DUE), x.reason
+    assert again or cli(w, "detect")[0] == 0
+
+
+def test_in_a_batch_only_the_lead_that_left_over_the_error_output_is_not_known(tmp_path):
+    """Look up sent the second of three leads over its output for errors, without the error in the item. The third one has no high score either, and was asked by Enough?."""
+    w = BatchWorld(tmp_path)
+    text = text_of(MESSAGE, rule=rule_of("{value: source.tier, is: hot}", "{value: source.score, at_least: 80}", at='["Hot?", "Enough?"]')).replace("lead: Webhook", "lead: Split leads")
+    w.path.write_text(text.replace("max_attempts: 2", "max_attempts: 2\n  max_batch_size: 50"), encoding="utf-8")
+    leads = [lead(n, tier="hot", score=90 if n == 1 else 50) for n in (1, 2, 3)]
+    f = Flow(("Webhook", "webhook"), ("Split leads", "splitOut"), ("Score lead", "set"), ("Hot?", "if"), ("Look up", "httpRequest"), ("Enough?", "if"), (STEP, "slack"), ("Log", "noOp"),
+             Do_it={"parameters": WRITES[MESSAGE]}, Look_up={"parameters": {"method": "GET", "url": "https://api.example.com/x"}, "onError": "continueErrorOutput"})
+    f.link("Webhook", "Split leads", "Score lead", "Hot?", "Look up", "Enough?", STEP).link("Look up", "Log", output=1).link("Enough?", "Log", output=1)
+    f.ran("Webhook", [{"leads": leads}]).ran("Split leads", leads, "Webhook", pairs=[{"item": 0}] * 3).ran("Score lead", leads, "Split leads").ran("Hot?", leads, "Score lead")
+    f.ran("Look up", [{"ok": 1}, {"ok": 3}], "Hot?", pairs=[{"item": 0}, {"item": 2}]).ran("Enough?", [{"ok": 1}], "Look up").ran(STEP, [{"ok": 1}], "Enough?")
+    f.data["Look up"][0]["data"]["main"].append([{"json": {"email": "lead2@example.com"}, "pairedItem": {"item": 1}}])
+    f.data["Enough?"][0]["data"]["main"].append([{"json": {"ok": 3}, "pairedItem": {"item": 1}}])
+    f.ran("Log", [{"email": "lead2@example.com"}], "Look up", output=1).into(w, 3)
+    w.n8n.executions["7001"] = f.raw(status="success")
+    write(w, MESSAGE, email="lead1@example.com")
+    assert [r.findings[0].verification for r in w.survey()] == [COMPLETE, UNKNOWN, NOT_DUE] and cli(w, "detect")[0] == EXIT_UNSURE
+
+
 # ---------------------------------------------------------------- every step that decides has to be named
 def two(tmp_path, at, way="early"):
     w = world(tmp_path, rule=rule_of("{value: source.tier, is: hot}", at=at))

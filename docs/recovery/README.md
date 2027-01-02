@@ -350,7 +350,9 @@ There are three answers:
 - A value is missing, is of another kind, or looks like a key. An empty value is only an answer for `filled`. The step that gives it failed, or may have failed.
 - "Nobody was found" and "no address" are often a missing field, not an empty one: the step gives `{}`, or no item at all. Then each such run is "not known", with exit code 4. Name a value that the step always gives.
 - `decided_at` leaves out a step that could have kept the workflow from this one, or names one that the workflow does not have.
-- Two steps in `decided_at` decide, one of them had the value that your rule says no to and let the lead go on, and the workflow failed before the other. Your rule and the one in n8n may not be the same.
+- Two steps in `decided_at` decide, one of them had the value that your rule says no to and let the lead go on, and something failed before the other could decide. Your rule and the one in n8n may not be the same.
+  In a run that n8n calls successful, that is a step that failed and went on, and from which the other step can be reached. A step that is set to never fail, such as an HTTP Request node with "Never Error",
+  does not count: n8n's record shows it as one that worked.
 
 **What to take care of:**
 
